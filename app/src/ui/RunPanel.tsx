@@ -2,6 +2,7 @@ import { Tabs } from "@base-ui/react/tabs";
 import { useContext, useEffect, useRef, useState } from "react";
 import { api, type RunRecord } from "../api";
 import { ago, fileName, money, readable, shortTokens } from "../flow/form";
+import { startedBy } from "../flow/runs";
 import { meterOf } from "../flow/spending";
 import { continueStep, errorDetails, explain, finalSteps, progress, type Fix } from "../flow/result";
 import type { LogLine, NodeRun, RunState } from "../flow/runState";
@@ -486,7 +487,7 @@ function Past(props: Props) {
               <span>{STATUS[run.status]}</span>
               <span>
                 {ago(run.started, now)}, {money(run.cost_usd)}
-                {run.trigger === "scheduled" && ", scheduled"}
+                {startedBy(run.trigger) && `, ${startedBy(run.trigger)}`}
               </span>
             </button>
           );

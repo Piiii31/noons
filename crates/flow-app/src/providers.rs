@@ -4,6 +4,7 @@
 //! A key lives in the system keychain, like a connector's, and goes no further
 //! than the engine: no function here hands one to the window.
 
+use std::net::ToSocketAddrs;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -14,7 +15,7 @@ use flow_agent::{AgentEngine, AnyChat, AnyEngine, Keys, Memory, Prices};
 use flow_runner::{split_model, ClaudeCli, Provider, Reach};
 use serde::Serialize;
 
-use crate::{Keychain, ModelCost, ProviderNote, Settings, Vault};
+use crate::{program_models, Keychain, ModelCost, ProviderNote, Settings, Vault};
 
 /// Where a key was found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -289,6 +290,13 @@ pub fn ready_for_plans(settings: &Settings, statuses: &[ProviderStatus]) -> Vec<
         .iter()
         .filter(|status| status.id != Provider::Claude.id())
         .filter(|status| {
+            // With this computer alone, each local server is told of, found or not, so that
+            // a plan knows when there is none.
+            if settings.model_cost == ModelCost::Local {
+                return Provider::ALL
+                    .into_iter()
+                    .any(|p| p.id() == status.id && p.is_local());
+            }
             let found = settings
                 .provider_models
                 .get(&status.id)
@@ -321,6 +329,8 @@ pub fn best_models(list: &[ModelInfo], cost: ModelCost) -> Vec<String> {
         ModelCost::Any => false,
         ModelCost::Free => model.free,
         ModelCost::Paid => !model.free,
+        // Only the providers on this computer are asked, and all of theirs are.
+        ModelCost::Local => true,
     };
     let mut fits: Vec<&ModelInfo> = list
         .iter()
@@ -357,10 +367,87 @@ pub fn with_catalogs(
             if !best.is_empty() {
                 note.models = best;
             }
-            note.catalog = list.into_iter().map(|model| model.id).collect();
+            // Noon's own lists are short, so a name outside them is not wrong.
+            if program_models::kept(provider).is_none() {
+                note.catalog = list.into_iter().map(|model| model.id).collect();
+            }
         }
     }
     notes
+}
+
+/// Adds the models on this computer to what a chat is told of: what each local
+/// server offers, asked with `running`, and the local model being talked to. What
+/// is already listed is left as it is.
+pub fn with_local_models(
+    mut notes: Vec<ProviderNote>,
+    settings: &Settings,
+    chat_model: Option<&str>,
+    running: impl Fn(Provider) -> Option<Vec<String>>,
+) -> Vec<ProviderNote> {
+    let used = [chat_model, settings.default_model.as_deref()];
+    for provider in Provider::ALL.into_iter().filter(|p| p.is_local()) {
+        let at = notes.iter().position(|note| note.id == provider.id());
+        if at.is_some_and(|at| !notes[at].models.is_empty()) {
+            continue;
+        }
+        let mut models = running(provider).unwrap_or_default();
+        models.truncate(MODELS_IN_A_PLAN);
+        for name in used.into_iter().flatten() {
+            let target = split_model(Some(name));
+            if target.provider != provider {
+                continue;
+            }
+            if let Some(model) = target.model {
+                if !models.contains(&model) {
+                    models.push(model);
+                }
+            }
+        }
+        if models.is_empty() {
+            continue;
+        }
+        match at {
+            Some(at) => notes[at].models = models,
+            None => notes.push(ProviderNote {
+                id: provider.id().into(),
+                models,
+                catalog: Vec::new(),
+                cost: settings.model_cost,
+            }),
+        }
+    }
+    notes
+}
+
+/// What a model server on this computer offers, asked briefly: nothing where
+/// none is listening, so that a chat does not wait for one that is not there.
+pub fn running_models(
+    settings: &Settings,
+    vault: &dyn Vault,
+    provider: Provider,
+) -> Option<Vec<String>> {
+    if !provider.is_local() {
+        return None;
+    }
+    let address = address_of(settings, provider)?;
+    if !listening(&address) {
+        return None;
+    }
+    models_of(settings, vault, provider).ok()
+}
+
+fn listening(address: &str) -> bool {
+    let rest = address.split_once("://").map_or(address, |(_, rest)| rest);
+    let host = rest.split('/').next().unwrap_or(rest);
+    let with_port = match host.rsplit_once(':') {
+        Some((_, port)) if port.parse::<u16>().is_ok() => host.to_string(),
+        _ => format!("{host}:80"),
+    };
+    let wait = std::time::Duration::from_millis(300);
+    with_port.to_socket_addrs().is_ok_and(|mut found| {
+        found.any(|one| std::net::TcpStream::connect_timeout(&one, wait).is_ok())
+    })
 }
 
 /// [`statuses`] with the real keychain and environment.
@@ -421,21 +508,67 @@ pub fn chat_for(data: &Path, settings: &Settings, claude: ClaudeCli) -> AnyChat 
 /// What the names in the output of `opencode models` are: one `company/model` a line.
 /// Colour codes, blank lines, notices and doubles are not models.
 pub fn parse_program_models(text: &str) -> Vec<String> {
-    let mut found: Vec<String> = Vec::new();
-    for line in text.lines() {
-        let line = without_colors(line);
+    parse_opencode_models(text)
+        .into_iter()
+        .map(|model| model.id)
+        .collect()
+}
+
+/// What `opencode models --verbose` says: a `company/model` line, then what is
+/// known of that model. Without the details, the names alone are read.
+pub fn parse_opencode_models(text: &str) -> Vec<ModelInfo> {
+    let text = without_colors(text);
+    let mut found: Vec<ModelInfo> = Vec::new();
+    let mut rest = text.as_str();
+    while !rest.is_empty() {
+        let (line, after) = rest.split_once('\n').unwrap_or((rest, ""));
+        rest = after;
         let name = line.trim();
-        if name.is_empty() || name.contains(char::is_whitespace) {
+        let named = !name.contains(char::is_whitespace)
+            && name
+                .split_once('/')
+                .is_some_and(|(company, model)| !company.is_empty() && !model.is_empty());
+        if !named {
             continue;
         }
-        let named = name
-            .split_once('/')
-            .is_some_and(|(company, model)| !company.is_empty() && !model.is_empty());
-        if named && !found.iter().any(|seen| seen == name) {
-            found.push(name.to_string());
+        let mut details = serde_json::Value::Null;
+        if rest.trim_start().starts_with('{') {
+            let mut values = serde_json::Deserializer::from_str(rest).into_iter();
+            if let Some(Ok(value)) = values.next() {
+                details = value;
+                rest = &rest[values.byte_offset()..];
+            }
+        }
+        if !found.iter().any(|seen| seen.id == name) {
+            found.push(opencode_model(name, &details));
         }
     }
     found
+}
+
+fn opencode_model(id: &str, details: &serde_json::Value) -> ModelInfo {
+    let input_price = details["cost"]["input"].as_f64();
+    let output_price = details["cost"]["output"].as_f64();
+    // The kinds it says yes to, in the order a person would say them.
+    let kinds = |side: &str| -> Vec<String> {
+        ["text", "image", "pdf", "audio", "video"]
+            .into_iter()
+            .filter(|kind| details["capabilities"][side][*kind] == true)
+            .map(str::to_string)
+            .collect()
+    };
+    ModelInfo {
+        takes: kinds("input"),
+        gives: kinds("output"),
+        id: id.into(),
+        name: details["name"].as_str().unwrap_or(id).into(),
+        free: input_price == Some(0.0) && output_price == Some(0.0),
+        tools: details["capabilities"]["toolcall"].as_bool(),
+        context: details["limit"]["context"].as_u64(),
+        input_price,
+        output_price,
+        note: None,
+    }
 }
 
 /// Text without the colour codes a terminal program writes.
@@ -462,7 +595,7 @@ fn without_colors(text: &str) -> String {
 
 /// The models a program lists itself, when it can: OpenCode prints them. Gemini
 /// and Codex do not, so those get the message that says so.
-fn program_models(provider: Provider) -> Result<Vec<String>, String> {
+fn program_models(provider: Provider) -> Result<Vec<ModelInfo>, String> {
     if provider != Provider::OpenCode {
         return Err(format!(
             "{} starts by itself and does not give a list. Type the model's name, or leave it empty for its own choice.",
@@ -472,7 +605,7 @@ fn program_models(provider: Provider) -> Result<Vec<String>, String> {
     let program = find_program(provider)?;
     let mut command = std::process::Command::new(program);
     command
-        .arg("models")
+        .args(["models", "--verbose"])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null());
@@ -504,7 +637,7 @@ fn program_models(provider: Provider) -> Result<Vec<String>, String> {
         }
     }
     let bytes = reader.join().unwrap_or_default();
-    let models = parse_program_models(&String::from_utf8_lossy(&bytes));
+    let models = parse_opencode_models(&String::from_utf8_lossy(&bytes));
     if models.is_empty() {
         return Err("OpenCode listed no models. Run opencode auth login first.".into());
     }
@@ -518,7 +651,10 @@ pub fn models_of(
     provider: Provider,
 ) -> Result<Vec<String>, String> {
     let Some(address) = address_of(settings, provider) else {
-        return program_models(provider);
+        return Ok(program_models(provider)?
+            .into_iter()
+            .map(|model| model.id)
+            .collect());
     };
     let key = find_key_with(vault, provider, from_environment).map(|(key, _)| key);
     if provider.needs_key() && key.is_none() {
@@ -537,19 +673,10 @@ pub fn catalog_with(
     env: impl Fn(&str) -> Option<String>,
 ) -> Result<Vec<ModelInfo>, String> {
     let Some(address) = address_of(settings, provider) else {
-        // A program that lists its own models has no more to say about each.
-        return Ok(program_models(provider)?
-            .into_iter()
-            .map(|id| ModelInfo {
-                name: id.clone(),
-                id,
-                free: false,
-                tools: None,
-                context: None,
-                input_price: None,
-                output_price: None,
-            })
-            .collect());
+        return match program_models::kept(provider) {
+            Some(list) => Ok(list),
+            None => program_models(provider),
+        };
     };
     let key = find_key_with(vault, provider, env).map(|(key, _)| key);
     if provider.needs_key() && key.is_none() && provider != Provider::OpenRouter {

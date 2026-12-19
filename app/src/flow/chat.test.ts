@@ -71,6 +71,13 @@ describe("a conversation", () => {
     expect(allowed.items.at(-1)).toMatchObject({ type: "ask", answer: "allowed" });
   });
 
+  it("says when a suggestion was sent back to be changed", () => {
+    const asked = run([said("hi"), question]);
+    const back = run([{ type: "answered", id: "a", allowed: false, revised: true }], asked);
+
+    expect(back.items.at(-1)).toMatchObject({ type: "ask", answer: "revised" });
+  });
+
   it("closes what was still open when the turn ends", () => {
     const chat = run([
       said("hi"),
@@ -105,6 +112,8 @@ describe("what Claude asks, in words", () => {
     expect(askWords("WebSearch")).toBe("search the web");
     expect(askWords("mcp__claude-in-chrome__navigate")).toBe("use your Chrome");
     expect(askWords("mcp__github__create_issue")).toBe("use mcp__github__create_issue");
+    expect(askWords("mcp__noon__schedule_flow")).toBe("set a flow to run on its own");
+    expect(askWords("add_trigger")).toBe("set a flow to run on its own");
   });
 });
 

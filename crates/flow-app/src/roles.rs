@@ -4,6 +4,7 @@
 use flow_core::{Flow, Node, NodeKind};
 use flow_runner::{split_model, Provider};
 
+use crate::rights::needs_internet;
 use crate::settings::Settings;
 
 /// Claude Code's smallest, for a person who has chosen nothing else.
@@ -35,6 +36,42 @@ pub fn fill_roles(flow: &mut Flow, settings: &Settings) {
     for worker in flow.flows.values_mut() {
         fill(&mut worker.nodes, &roles);
     }
+}
+
+/// Whether the flow runs without internet here: every step that calls a model calls one on
+/// this computer, and none reaches past it. The calls must be filled in.
+pub fn works_offline(flow: &Flow, settings: &Settings) -> bool {
+    let mut flow = flow.clone();
+    fill_roles(&mut flow, settings);
+    let here = |model: &Option<String>| {
+        model
+            .as_deref()
+            .is_some_and(|name| split_model(Some(name)).provider.is_local())
+    };
+    !needs_internet(&flow)
+        && all_here(&flow.graph.nodes, &here)
+        && flow.flows.values().all(|w| all_here(&w.nodes, &here))
+}
+
+fn all_here(nodes: &[Node], here: &impl Fn(&Option<String>) -> bool) -> bool {
+    nodes.iter().all(|node| match &node.kind {
+        NodeKind::Agent(agent) => {
+            here(&agent.model)
+                && agent
+                    .on_fail
+                    .as_ref()
+                    .is_none_or(|f| f.model.is_none() || here(&f.model))
+        }
+        NodeKind::Split(split) => here(&split.model),
+        NodeKind::Merge(merge) => here(&merge.model),
+        // A judge left unnamed is a Claude model.
+        NodeKind::Debate(debate) => {
+            here(&debate.judge_model) && debate.participants.iter().all(|p| here(&p.model))
+        }
+        NodeKind::Loop(looped) => here(&looped.judge_model) && all_here(&looped.body.nodes, here),
+        NodeKind::Flow(step) => all_here(&step.body.nodes, here),
+        NodeKind::Checkpoint(_) | NodeKind::Output(_) => true,
+    })
 }
 
 fn set(model: &mut Option<String>, roles: &Roles) {

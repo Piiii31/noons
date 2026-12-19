@@ -7,6 +7,7 @@ import {
   mentionEntries,
   mentionParts,
   nextMode,
+  picturesIn,
   tokens,
   triggerAt,
   USUAL_WINDOW,
@@ -16,6 +17,7 @@ import {
 import type { ChatMode } from "../../flow/chat";
 import { autoHint, chatAuto, chatModel, chatModelGroups } from "../../flow/chatModel";
 import { EFFORT_NAMES, effortsFor, modelName, validEffort } from "../../flow/models";
+import { readsImages } from "../../flow/modelSearch";
 import type { Talk } from "../../useChat";
 import {
   ArrowUp,
@@ -30,18 +32,15 @@ import {
   Mic,
   Paperclip,
   Plus,
-  Search,
   Square,
   SquareSlash,
   Workflow,
   X,
   Zap,
 } from "../icons";
-import { ModelMark } from "../art";
-import { ProviderArt } from "../brand";
-import { Menu, type MenuEntry } from "../kit/Menu";
+import { Menu } from "../kit/Menu";
 import { showToast } from "../kit/toasts";
-import { ModelFinder } from "../ModelFinder";
+import { ModelChooser } from "../pickers";
 import { ModelCatalog, ProviderModels } from "../providerModels";
 import type { SkillChoice } from "../Extras";
 import type { CanvasHand } from "./AgentPanel";
@@ -127,8 +126,8 @@ export function Composer({ talk, folder, defaultModel, canvas, skills, onRemote,
   const [files, setFiles] = useState<{ dir: string; entries: Entry[] } | null>(null);
   const found = useContext(ProviderModels);
   const catalogs = useContext(ModelCatalog);
-  /** The search of every model is open. */
-  const [searching, setSearching] = useState(false);
+  /** The window the model is chosen in is open. */
+  const [choosing, setChoosing] = useState(false);
 
   const model = options.model || defaultModel;
   const who = chatModel(model);
@@ -136,6 +135,8 @@ export function Composer({ talk, folder, defaultModel, canvas, skills, onRemote,
   const mode = options.mode === "auto" && !auto ? "ask" : options.mode;
   const current = MODES.find((each) => each.id === mode)!;
   const ModeIcon = current.icon;
+  /** Pictures in the message that the chosen model is known not to see. */
+  const unseen = readsImages(model, catalogs) === false ? picturesIn(draft) : [];
   /** What a mode means for this model: Auto is Claude Code's check or Noon's own. */
   const hintOf = (each: (typeof MODES)[number]) => (each.id === "auto" ? autoHint(model) : each.hint);
 
@@ -201,7 +202,7 @@ export function Composer({ talk, folder, defaultModel, canvas, skills, onRemote,
       words: "switch model find free paid openrouter gemini ollama",
       run: (rest) => {
         write(rest);
-        setSearching(true);
+        setChoosing(true);
       },
     },
     ...effortsFor(model).map((effort): Choice => ({
@@ -305,25 +306,6 @@ export function Composer({ talk, folder, defaultModel, canvas, skills, onRemote,
           }))
         : [];
   const chosen = Math.min(at, listed.length - 1);
-
-  /** The models in the footer's list: a few of each provider's, then the way to search them all. */
-  const modelEntries: (MenuEntry | null)[] = [
-    ...chatModelGroups(options.model, defaultModel, found, undefined, catalogs).flatMap((group, index): (MenuEntry | null)[] => [
-      ...(index ? [null] : []),
-      { label: group.name, head: true, icon: <ProviderArt provider={group.provider} />, run: () => {} },
-      ...group.models.map(
-        (each): MenuEntry => ({
-          id: each.id || "settings",
-          label: each.label,
-          hint: each.about,
-          icon: each.checked ? <Check size={16} /> : group.provider === "claude" ? undefined : <ModelMark model={each.id} />,
-          run: () => talk.change({ model: each.id }),
-        }),
-      ),
-    ]),
-    null,
-    { label: "Search all models…", icon: <Search size={16} />, run: () => setSearching(true) },
-  ];
 
   useEffect(() => setAt(0), [kind, query]);
   useEffect(() => {
@@ -445,6 +427,15 @@ export function Composer({ talk, folder, defaultModel, canvas, skills, onRemote,
         </ul>
       )}
 
+      {unseen.length > 0 && (
+        <p className="agent-unseen" role="status">
+          {`${modelName(model)} cannot read pictures, so it will not see ${unseen.join(", ")}.`}
+          <button type="button" className="btn btn-small btn-quiet" onClick={() => setChoosing(true)}>
+            Choose another model
+          </button>
+        </p>
+      )}
+
       <div className="agent-box">
         <textarea
           ref={box}
@@ -532,20 +523,17 @@ export function Composer({ talk, folder, defaultModel, canvas, skills, onRemote,
               <span className="sr-only">Claude may use your Chrome</span>
             </span>
           )}
-          <Menu
-            trigger={
-              <button
-                type="button"
-                className="foot-mode foot-model"
-                aria-label={`Model: ${modelName(model)}`}
-                title={`${who.name}: ${modelName(model)}. Switch to another model.`}
-              >
-                <Cpu size={15} aria-hidden="true" />
-                <span>{modelName(model)}</span>
-              </button>
-            }
-            entries={modelEntries}
-          />
+          <button
+            type="button"
+            className="foot-mode foot-model"
+            aria-label={`Model: ${modelName(model)}`}
+            aria-haspopup="dialog"
+            title={`${who.name}: ${modelName(model)}. Switch to another model.`}
+            onClick={() => setChoosing(true)}
+          >
+            <Cpu size={15} aria-hidden="true" />
+            <span>{modelName(model)}</span>
+          </button>
           <Menu
             trigger={
               <button
@@ -595,14 +583,14 @@ export function Composer({ talk, folder, defaultModel, canvas, skills, onRemote,
           )}
         </div>
       </div>
-      {searching && (
-        <ModelFinder
-          current={model}
-          onClose={() => setSearching(false)}
-          onPick={(next) => {
-            setSearching(false);
-            talk.change({ model: next });
-          }}
+      {choosing && (
+        <ModelChooser
+          label="Model"
+          value={options.model}
+          unset={`As in Settings (${modelName(defaultModel)})`}
+          standsFor={defaultModel}
+          onChange={(next) => talk.change({ model: next })}
+          onClose={() => setChoosing(false)}
         />
       )}
     </div>

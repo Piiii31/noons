@@ -59,6 +59,8 @@ export function standInModel(
   for (const status of connected) {
     const id = status.id as ProviderId;
     const info = providerInfo(id);
+    // With this computer alone, nothing that reaches past it stands in.
+    if (cost === "local" && !info.local) continue;
     // A program answers with the model it is set to.
     if (info.reach === "program") return joinModel(id, "");
     if (info.local) {

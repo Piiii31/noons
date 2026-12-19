@@ -92,3 +92,11 @@ describe("the colours", () => {
     });
   }
 });
+
+describe("the chat's scrolling box", () => {
+  it("holds its screen reader words, which would otherwise stretch the whole window", () => {
+    // Text that is only read out is placed absolutely: without this it is placed by the window.
+    const rule = css.slice(css.indexOf("\n.agent-log {"), css.indexOf("}", css.indexOf("\n.agent-log {")));
+    expect(rule).toContain("position: relative;");
+  });
+});

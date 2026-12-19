@@ -13,7 +13,13 @@ const MOST_ITEMS = 200;
 const MOST_TEXT = 20_000;
 const TITLE = 60;
 
-const ANSWERED = { allowed: "Allowed", denied: "Denied", unanswered: "Not answered", elsewhere: "Answered on another device" };
+const ANSWERED = {
+  allowed: "Allowed",
+  denied: "Denied",
+  revised: "Sent back with changes",
+  unanswered: "Not answered",
+  elsewhere: "Answered on another device",
+};
 
 /** A question keeps only what was asked for, never what a file held. */
 function saved(item: ChatItem): ChatItem {

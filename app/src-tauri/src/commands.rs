@@ -4,12 +4,12 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use flow_app::n8n;
 use flow_app::providers::{
-    catalog_of, chat_for, clean_address, engine_for, models_of, ready_for_plans, statuses_now,
-    test_of, with_catalogs, ProviderStatus, Tested,
+    catalog_of, chat_for, clean_address, engine_for, models_of, ready_for_plans, running_models,
+    statuses_now, test_of, with_catalogs, with_local_models, ProviderStatus, Tested,
 };
 use flow_app::recovery::{self, Recovery};
 use flow_app::tools::{
@@ -17,15 +17,15 @@ use flow_app::tools::{
     ToolSearch, ToolState,
 };
 use flow_app::{
-    account, available_skills, changed_flow, claude_settings_file, claude_status, claude_status_as,
-    filled_connector, global_skills, install_reviewed, keep_connector, list_folder, list_repo,
-    make_folder, newly_unlisted, parse_connector, pin_skills, problems, project_skills,
-    providers_named, read_claude_servers, read_flow, readiness, review, set_token, stored_token,
-    templates, web_hub, write_flow, Account, Api, Approved, Chat, ChatMessage, ChatUpdate,
-    ClaudeStatus, CreateOptions, Draft, Entry, Favorite, Favorites, History, Keychain, Library,
-    Listing, NewSchedule, Pasted, Pick, PlanTurn, PlanView, Planner, Readiness, Review, RunRecord,
-    Runs, SavedFlow, Schedule, Schedules, Settings, Shelf, Sink, StartRun, SystemScheduler,
-    Trusted, Unlisted, When,
+    about_connector, account, available_skills, changed_flow, claude_settings_file, claude_status,
+    claude_status_as, filled_connector, global_skills, install_reviewed, keep_connector,
+    list_folder, list_repo, make_folder, newly_unlisted, parse_connector, pin_skills, problems,
+    project_skills, providers_named, read_claude_servers, read_flow, readiness, ready_connectors,
+    review, set_token, stored_token, templates, web_hub, works_offline, write_flow, Account, Added,
+    Api, Approved, Chat, ChatMessage, ChatUpdate, ClaudeStatus, ConnectorNote, CreateOptions,
+    Draft, Entry, Favorite, Favorites, History, Keychain, Library, Listing, NewSchedule, Pasted,
+    Pick, PlanTurn, PlanView, Planner, Readiness, Review, RunRecord, Runs, SavedFlow, Schedule,
+    Schedules, Settings, Shelf, Sink, StartRun, SystemScheduler, Trusted, Unlisted, When,
 };
 use flow_app::{choose_token, is_claude_link, is_github_link, publish_gist, Published, TOKEN_PAGE};
 use flow_app::{find_python, AnyEngine, Saver};
@@ -35,6 +35,7 @@ use flow_app::{reading_choices, reading_model, reading_without_claude, ModelList
 use flow_app::{sign_in, Profile, Profiles, ProviderAccount, ProviderAccounts, OWN_ACCOUNT};
 use flow_app::{Bridge, Conductor, FlowJob, Launch, MissionView, Stop};
 use flow_app::{BuiltFile, Pack, PackChoices, Received};
+use flow_app::{FlowTrigger, NewTrigger, On, Scheduling, Triggers};
 use flow_core::{parse, to_markdown, Flow, McpServer, StepStyle};
 use flow_runner::{
     describe, is_removed_app, split_model, AccountChange, ClaudeCli, Description, Hooked,
@@ -94,13 +95,51 @@ pub fn conductor_for(
             let _ = window.emit(JOB_EVENT, job);
         }
     });
-    Conductor::new(data, launch, stop, changed)
+    let scheduling: Scheduling = {
+        let data = data.clone();
+        Arc::new(move |new| set_schedule(&data, new).map_err(|e| e.to_string()))
+    };
+    Conductor::new(data, launch, stop, changed).scheduling(scheduling)
+}
+
+/// How often the watched folders are looked at.
+const WATCH_EVERY: Duration = Duration::from_secs(3);
+
+/// Starts what new files in watched folders call for, for as long as the app is open.
+pub fn watch_folders(runs: Runs, data: PathBuf) {
+    tauri::async_runtime::spawn(async move {
+        let folder = data.clone();
+        let engine = move || {
+            let claude = claude_for_run(&folder);
+            Arc::new(engine_for(&folder, &Settings::load(&folder), claude))
+        };
+        runs.keep_watch(data, engine, WATCH_EVERY).await
+    });
+}
+
+/// Hands a flow to the system's scheduler. The app itself is what the system starts; see
+/// `scheduled_run` in main.
+fn set_schedule(data: &Path, new: NewSchedule) -> Result<Schedule, Box<dyn std::error::Error>> {
+    let new = NewSchedule {
+        claude: claude(data)
+            .ok()
+            .and_then(|claude| std::path::absolute(claude.program).ok()),
+        ..new
+    };
+    Ok(Schedules::new(data).add(new, &std::env::current_exe()?, &SystemScheduler)?)
 }
 
 /// The flows a model started in this chat, for the cards in it.
 #[tauri::command]
 pub fn jobs_list(state: State<'_, App>) -> Vec<FlowJob> {
     state.conductor.jobs()
+}
+
+/// Whether the flow, its calls filled in, runs on this computer alone.
+#[tauri::command(async)]
+pub fn flow_works_offline(state: State<'_, App>, mut flow: Flow) -> bool {
+    let library = Library::new(&state.data);
+    library.expand(&mut flow).is_ok() && works_offline(&flow, &Settings::load(&state.data))
 }
 
 /// What a model did in this chat, as one flow with its steps filled in, to open on the canvas
@@ -176,7 +215,7 @@ async fn finder(state: &App) -> Answer<(AnyEngine, String)> {
     };
     if model.is_empty() {
         return Err(
-            "Choose a model for reading skills in Settings, or install Claude Code.".into(),
+            "Choose a model for searching skills in Settings, or install Claude Code.".into(),
         );
     }
     Ok((engine_for(&state.data, &settings, claude), model))
@@ -359,9 +398,9 @@ pub fn open_flow(state: State<'_, App>, path: String) -> Answer<Flow> {
 }
 
 /// The flows the person saved or opened, most recently written first.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_list(state: State<'_, App>) -> Vec<SavedFlow> {
-    Library::new(&state.data).list()
+    Library::new(&state.data).marked(&Settings::load(&state.data))
 }
 
 /// Takes a flow off the list of the person's flows. The file stays where it is.
@@ -909,8 +948,6 @@ pub fn schedule_list(state: State<'_, App>) -> Vec<ScheduleView> {
 
 #[tauri::command]
 pub async fn schedule_add(state: State<'_, App>, request: ScheduleRequest) -> Answer<ScheduleView> {
-    // The app itself is what the system starts; see `scheduled_run` in main.
-    let program = std::env::current_exe().map_err(say)?;
     let new = NewSchedule {
         flow_text: to_markdown(&request.flow).map_err(say)?,
         when: request.when,
@@ -918,12 +955,9 @@ pub async fn schedule_add(state: State<'_, App>, request: ScheduleRequest) -> An
         inputs: request.inputs,
         auto_approve: request.auto_approve,
         user_settings: request.user_settings,
-        claude: claude(&state.data)
-            .ok()
-            .and_then(|claude| std::path::absolute(claude.program).ok()),
+        claude: None,
     };
-    Schedules::new(&state.data)
-        .add(new, &program, &SystemScheduler)
+    set_schedule(&state.data, new)
         .map(ScheduleView::from)
         .map_err(say)
 }
@@ -933,6 +967,60 @@ pub async fn schedule_remove(state: State<'_, App>, id: String) -> Answer<()> {
     Schedules::new(&state.data)
         .remove(&id, &SystemScheduler)
         .map_err(say)
+}
+
+#[derive(Serialize)]
+pub struct TriggerView {
+    #[serde(flatten)]
+    trigger: FlowTrigger,
+    on_text: String,
+}
+
+impl From<FlowTrigger> for TriggerView {
+    fn from(trigger: FlowTrigger) -> Self {
+        TriggerView {
+            on_text: trigger.on.to_string(),
+            trigger,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TriggerRequest {
+    flow: Flow,
+    folder: String,
+    inputs: BTreeMap<String, String>,
+    user_settings: bool,
+    on: On,
+    input: Option<String>,
+}
+
+#[tauri::command]
+pub fn trigger_list(state: State<'_, App>) -> Vec<TriggerView> {
+    let all = Triggers::new(&state.data).list();
+    all.into_iter().map(TriggerView::from).collect()
+}
+
+#[tauri::command(async)]
+pub fn trigger_add(state: State<'_, App>, request: TriggerRequest) -> Answer<TriggerView> {
+    let new = NewTrigger {
+        flow_text: to_markdown(&request.flow).map_err(say)?,
+        on: request.on,
+        input: request.input,
+        workdir: request.folder.into(),
+        inputs: request.inputs,
+        user_settings: request.user_settings,
+    };
+    Triggers::new(&state.data)
+        .add(new)
+        .map(TriggerView::from)
+        .map_err(say)
+}
+
+#[tauri::command]
+pub fn trigger_remove(state: State<'_, App>, id: String) -> Answer<()> {
+    Triggers::new(&state.data).remove(&id).map_err(say)
 }
 
 #[derive(Serialize)]
@@ -1337,6 +1425,27 @@ pub fn tool_env_save(flow: Flow, tool: String, var: String, value: String) -> An
 
 /// Sends a message to Claude in the working folder. It returns when the turn is
 /// over; what happens meanwhile arrives as events.
+/// The connectors a model is told of: those a step can name now, and Claude Code's others.
+fn connector_notes(data: &Path, folder: &str) -> Vec<ConnectorNote> {
+    let ready = ready_connectors(data, Path::new(folder));
+    let note = |name: &str, config: &serde_json::Value, ready| ConnectorNote {
+        name: name.to_string(),
+        about: about_connector(config),
+        ready,
+    };
+    let mut notes: Vec<ConnectorNote> = ready
+        .iter()
+        .map(|(name, config)| note(name, config, true))
+        .collect();
+    notes.extend(
+        known_to_claude(folder)
+            .iter()
+            .filter(|found| !ready.contains_key(&found.name))
+            .map(|found| note(&found.name, &found.config, false)),
+    );
+    notes
+}
+
 #[tauri::command]
 pub async fn chat_send(app: AppHandle, state: State<'_, App>, message: ChatMessage) -> Answer<()> {
     let by_claude = split_model(message.model.as_deref()).provider == Provider::Claude;
@@ -1352,8 +1461,29 @@ pub async fn chat_send(app: AppHandle, state: State<'_, App>, message: ChatMessa
         false => None,
     };
     let settings = Settings::load(&state.data);
-    // Whoever is chatting learns which models the person has connected.
-    message.providers = ready_for_plans(&settings, &statuses_now(&settings));
+    // Whoever is chatting learns which models the person has connected. A new conversation
+    // also asks the model servers on this computer what they have.
+    let ready = ready_for_plans(&settings, &statuses_now(&settings));
+    let new_talk = message.restart || message.resume.is_none();
+    let chat_model = message.model.clone();
+    message.providers = {
+        let settings = settings.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            with_local_models(ready, &settings, chat_model.as_deref(), |provider| {
+                new_talk
+                    .then(|| running_models(&settings, &Keychain, provider))
+                    .flatten()
+            })
+        })
+        .await
+        .map_err(say)?
+    };
+    message.connectors = connector_notes(&state.data, &message.folder);
+    message.saved_flows = Library::new(&state.data)
+        .flows_in(Path::new(&message.folder))
+        .into_iter()
+        .map(|flow| (flow.name, flow.description))
+        .collect();
     // A new conversation starts with nothing spent on flows.
     if message.restart {
         state.conductor.reset();
@@ -1551,6 +1681,12 @@ pub fn chat_answer(state: State<'_, App>, id: String, allow: bool, always: bool)
     state.chat.answer(&id, allow, always)
 }
 
+/// Sends a suggested flow back with what the person wants changed.
+#[tauri::command]
+pub fn chat_revise(state: State<'_, App>, id: String, words: String) -> bool {
+    state.chat.revise(&id, &words)
+}
+
 #[tauri::command]
 pub fn chat_stop(state: State<'_, App>) -> bool {
     // What the model started is not left running, and spending, behind its back.
@@ -1738,6 +1874,8 @@ pub fn connectors_of_claude(folder: String) -> Vec<KnownConnector> {
 #[tauri::command(async)]
 pub fn connector_keep(state: State<'_, App>, draft: Draft, folder: String) -> Answer<()> {
     keep_connector(&Keychain, &draft, &known_to_claude(&folder))?;
+    // So that a flow written later can use it by name.
+    Added::new(&state.data).add(&draft.name, &draft.config)?;
     Trusted::new(&state.data).add(&draft.config, Path::new(&folder))
 }
 

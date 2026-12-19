@@ -10,10 +10,11 @@ When a step needs a connector that is missing, ask Noon to look. Do not search y
 [{"step": "send", "service": "Gmail", "for": "send the finished report"}]
 
 - step: the id of a step in the open flow.
+- flow: only when no flow is open on the canvas: the name of the saved flow the step is in. Leave `flow` and `step` out when the flow is not written yet.
 - service: the name of the service, as people say it.
 - for: a few words for what the step does with it.
 
-Noon searches the official connector list, shows what it found, and asks before it connects anything. You are not told what was found, so do not say that anything was added. If nothing fits, say so plainly and say what the person can do by hand.
+Noon searches the official connector list, shows what it found, and asks before it connects anything. You are not told what was found, so do not say that anything was added. When no flow is open, you are told in the next message once the person has set one up. If nothing fits, say so plainly and say what the person can do by hand.
 
 Ask for a connector when a service needs the person's account. Plain thinking and writing needs none.
 

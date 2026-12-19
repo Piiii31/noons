@@ -53,6 +53,32 @@ pub(crate) fn rights_of(flow: &Flow) -> Vec<Right> {
     rights
 }
 
+/// The connectors the steps of a flow name, its workers' steps included.
+pub(crate) fn connectors_named(flow: &Flow) -> BTreeSet<String> {
+    let mut used = Used::default();
+    walk(&flow.graph, &mut used);
+    for worker in flow.flows.values() {
+        let graph = Graph {
+            nodes: worker.nodes.clone(),
+            edges: worker.edges.clone(),
+        };
+        walk(&graph, &mut used);
+    }
+    used.connectors
+}
+
+/// Whether any step may reach past this computer: the web, a browser, a connector, a program
+/// from GitHub, or whatever it picks in Auto mode. The calls must be filled in.
+pub(crate) fn needs_internet(flow: &Flow) -> bool {
+    let web = flow.meta.permissions.iter().any(|p| {
+        let tool = p.split('(').next().unwrap_or(p).trim();
+        tool == "WebSearch" || tool == "WebFetch"
+    });
+    let mut used = Used::default();
+    walk(&flow.graph, &mut used);
+    web || used.auto || used.browser || !connectors_named(flow).is_empty() || !used.tools.is_empty()
+}
+
 /// What the permissions of a flow let its steps do.
 pub(crate) fn permission_rights(permissions: &[String]) -> Vec<Right> {
     permissions

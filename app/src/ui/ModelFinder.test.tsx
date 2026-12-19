@@ -205,3 +205,14 @@ describe("the model search, by who made the models", () => {
     expect(shown({ models: LIST.slice(0, 0) })).not.toContain('aria-label="Made by"');
   });
 });
+
+describe("a program's models in the search", () => {
+  it("can be used, with no test to press: a program is not asked directly", () => {
+    const codex = { id: "codex" as const, label: "Codex", ready: true, browse: true };
+    const list = [model("gpt-6-luna", { free: true, note: "Free ChatGPT plan, with limits" })];
+    const html = shown({ providers: [codex], provider: "codex", models: list, chosen: "gpt-6-luna" });
+    expect(html).toContain("Free ChatGPT plan, with limits");
+    expect(html).not.toContain("Test it");
+    expect(html).not.toMatch(/<button[^>]*disabled=""[^>]*>Use this model</);
+  });
+});

@@ -91,6 +91,8 @@ fn the_conduct_skill_names_every_tool_and_the_rules() {
         "start_piece",
         "mission_status",
         "note_mission",
+        "schedule_flow",
+        "add_trigger",
     ] {
         assert!(text.contains(tool), "{tool}");
     }

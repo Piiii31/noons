@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod commands;
+mod launch;
 mod voice;
 
 use std::path::PathBuf;
@@ -62,15 +63,32 @@ fn main() -> ExitCode {
     let runs = Runs::default();
     let data = data_dir();
     let window = Arc::new(OnceLock::new());
+    commands::watch_folders(runs.clone(), data.clone());
     let conductor = commands::conductor_for(data.clone(), runs.clone(), window.clone());
     // The connector for Claude Code. If it cannot start, the rest of the app is unaffected.
     let bridge = tauri::async_runtime::block_on(flow_app::Bridge::start())
         .map_err(|e| eprintln!("the flow tools for Claude Code could not start: {e}"))
         .ok();
     let built = tauri::Builder::default()
+        .manage(launch::Launch::now())
         .setup(move |app| {
             let _ = window.set(app.handle().clone());
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(launch::MOST);
+                launch::open_main(&handle);
+            });
             Ok(())
+        })
+        // Closing the launch window while it is all there is means: do not start.
+        .on_window_event(|window, event| {
+            let closing = matches!(event, tauri::WindowEvent::CloseRequested { .. });
+            if closing
+                && window.label() == launch::SPLASH
+                && !window.state::<launch::Launch>().opened()
+            {
+                window.app_handle().exit(0);
+            }
         })
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
@@ -91,10 +109,12 @@ fn main() -> ExitCode {
             bridge,
         })
         .invoke_handler(tauri::generate_handler![
+            launch::app_ready,
             commands::default_folder,
             commands::jobs_list,
             commands::job_stop,
             commands::jobs_as_flow,
+            commands::flow_works_offline,
             commands::mission_get,
             commands::pack_flow,
             commands::save_pack,
@@ -103,6 +123,7 @@ fn main() -> ExitCode {
             voice::voice_typing,
             commands::chat_send,
             commands::chat_answer,
+            commands::chat_revise,
             commands::chat_stop,
             commands::chat_remote_on,
             commands::chat_remote_off,
@@ -166,6 +187,9 @@ fn main() -> ExitCode {
             commands::schedule_list,
             commands::schedule_add,
             commands::schedule_remove,
+            commands::trigger_list,
+            commands::trigger_add,
+            commands::trigger_remove,
             commands::github_token_state,
             commands::save_github_token,
             commands::github_account,

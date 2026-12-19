@@ -41,15 +41,18 @@ export interface Settings {
   modelPrices: Record<string, { input: number; output: number }>;
   /** The models looked up on each provider, by its name. */
   providerModels: Record<string, string[]>;
+  /** Models the person starred, listed first wherever a model is chosen. */
+  favoriteModels: string[];
 }
 
-export type ModelCost = "any" | "free" | "paid";
+export type ModelCost = "any" | "free" | "paid" | "local";
 
 /** The three answers, as the controls show them. */
 export const COSTS: readonly { value: ModelCost; label: string }[] = [
   { value: "any", label: "Any" },
   { value: "free", label: "Free only" },
   { value: "paid", label: "Paid" },
+  { value: "local", label: "This computer" },
 ];
 
 /** The same as Rust's, for the moment before the file has been read. */
@@ -78,6 +81,7 @@ export const DEFAULTS: Settings = {
   agentContextTokens: 32000,
   modelPrices: {},
   providerModels: {},
+  favoriteModels: [],
 };
 
 /** Works in `folder` from now on, or in none, and remembers the ones used. */

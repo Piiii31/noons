@@ -1,0 +1,102 @@
+//! The start: a small window with the logo in the middle of the screen, and the main
+//! window, loading hidden, that takes its place at full size once its page is ready.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use tauri::{AppHandle, Manager, Runtime};
+
+pub const MAIN: &str = "main";
+pub const SPLASH: &str = "splash";
+/// The story the launch window tells takes this long, so it is not cut short.
+const LEAST: Duration = Duration::from_millis(2200);
+/// A page that never says it is ready is shown anyway, so that its error can be seen.
+pub const MOST: Duration = Duration::from_secs(12);
+
+/// When the app started, and whether the main window has opened.
+pub struct Launch {
+    at: Instant,
+    opened: AtomicBool,
+}
+
+impl Launch {
+    pub fn now() -> Self {
+        Self {
+            at: Instant::now(),
+            opened: AtomicBool::new(false),
+        }
+    }
+
+    pub fn opened(&self) -> bool {
+        self.opened.load(Ordering::SeqCst)
+    }
+}
+
+/// How much longer the launch window stays once the page is ready.
+fn wait(up_for: Duration, reduced: bool) -> Duration {
+    match reduced {
+        // Someone who asked for less motion sees a still picture, and no wait.
+        true => Duration::ZERO,
+        false => LEAST.saturating_sub(up_for),
+    }
+}
+
+/// Shows the main window at full size and closes the launch window. Only the first
+/// call does anything.
+pub fn open_main<R: Runtime>(app: &AppHandle<R>) {
+    if app.state::<Launch>().opened.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    if let Some(main) = app.get_webview_window(MAIN) {
+        let _ = main.maximize();
+        let _ = main.show();
+        let _ = main.set_focus();
+    }
+    if let Some(splash) = app.get_webview_window(SPLASH) {
+        let _ = splash.close();
+    }
+}
+
+/// The main window's page has what it needs to be shown.
+#[tauri::command]
+pub async fn app_ready(app: AppHandle, reduced: bool) {
+    let left = wait(app.state::<Launch>().at.elapsed(), reduced);
+    tokio::time::sleep(left).await;
+    open_main(&app);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_launch_window_stays_for_its_story_and_no_longer() {
+        assert_eq!(wait(Duration::ZERO, false), LEAST);
+        let half = Duration::from_millis(500);
+        assert_eq!(wait(half, false), LEAST - half);
+        assert_eq!(wait(Duration::from_secs(9), false), Duration::ZERO);
+        // Someone who asked for less motion waits for nothing.
+        assert_eq!(wait(Duration::ZERO, true), Duration::ZERO);
+    }
+
+    /// The Windows file's list of windows replaces the common one, so both must say it.
+    #[test]
+    fn a_small_window_shows_first_and_the_main_one_waits_hidden() {
+        for config in [
+            include_str!("../tauri.conf.json"),
+            include_str!("../tauri.windows.conf.json"),
+        ] {
+            let config: serde_json::Value = serde_json::from_str(config).unwrap();
+            let windows = config["app"]["windows"].as_array().unwrap();
+            let of = |label: &str| windows.iter().find(|one| one["label"] == label).unwrap();
+            assert_eq!(of(MAIN)["visible"], false);
+            let splash = of(SPLASH);
+            assert_eq!(splash["url"], "splash.html");
+            assert_eq!(splash["center"], true);
+            assert_eq!(splash["decorations"], false);
+            assert!(splash["width"].as_u64().is_some_and(|wide| wide < 500));
+            assert!(splash["height"].as_u64().is_some_and(|high| high < 500));
+        }
+        assert!(include_str!("../../public/splash.html").contains("splash-logo"));
+    }
+}

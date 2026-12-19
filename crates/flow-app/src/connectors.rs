@@ -8,11 +8,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use flow_core::{Flow, McpServer};
-use flow_runner::RunOptions;
+use flow_runner::{is_removed_app, RunOptions};
 use keyring::Entry;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
+
+use crate::document::read_flow;
+use crate::library::Library;
+use crate::rights::connectors_named;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Secret {
@@ -235,6 +239,101 @@ pub fn filled_connector(vault: &impl Vault, draft: &Draft, claude: &[Pasted]) ->
         });
     });
     config
+}
+
+/// The connectors the person added in the app, by name, so that a flow written later can use
+/// one. Their settings hold no keys: those read `${NAME}`, and the keys are in the keychain.
+pub struct Added(PathBuf);
+
+impl Added {
+    pub fn new(data: &Path) -> Self {
+        Added(data.join("connectors.json"))
+    }
+
+    /// A list that cannot be read is empty.
+    pub fn list(&self) -> BTreeMap<String, Value> {
+        std::fs::read_to_string(&self.0)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn add(&self, name: &str, config: &Value) -> Result<(), String> {
+        let mut all = self.list();
+        all.insert(name.to_string(), config.clone());
+        let write = || -> std::io::Result<()> {
+            if let Some(parent) = self.0.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(&self.0, serde_json::to_string_pretty(&all)?)
+        };
+        write().map_err(|e| format!("The list of connectors could not be saved: {e}"))
+    }
+}
+
+/// A connector as a model is told of it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ConnectorNote {
+    pub name: String,
+    pub about: String,
+    /// A step can name it now. Otherwise it has to be set up first.
+    pub ready: bool,
+}
+
+/// What a connector is, for a model: the site it reaches or the program it runs. Nothing else
+/// of its settings, which can hold keys.
+pub fn about_connector(config: &Value) -> String {
+    if let Some(url) = config["url"].as_str() {
+        let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+        let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        return host.rsplit('@').next().unwrap_or_default().to_string();
+    }
+    let program = config["command"].as_str().unwrap_or_default();
+    let package = config["args"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .find(|arg| !arg.starts_with('-') && !arg.contains('=') && arg.contains("mcp"));
+    match package {
+        Some(package) => format!("{program} {package}"),
+        None => program.to_string(),
+    }
+}
+
+/// The connectors a step can name: those added in the app, and those a saved flow uses that
+/// the person has approved for this folder.
+pub fn ready_connectors(data: &Path, folder: &Path) -> BTreeMap<String, Value> {
+    let trusted = Trusted::new(data);
+    let mut ready = BTreeMap::new();
+    for saved in Library::new(data).list().into_iter().filter(|s| !s.missing) {
+        let Ok(flow) = read_flow(Path::new(&saved.path)) else {
+            continue;
+        };
+        for server in flow.meta.requires.mcp {
+            if trusted.has(&server.config, folder) {
+                ready.insert(server.name, server.config);
+            }
+        }
+    }
+    ready.extend(Added::new(data).list());
+    ready.retain(|_, config| !is_removed_app(config));
+    ready
+}
+
+/// Gives a flow the settings of each ready connector its steps name and it does not declare.
+pub(crate) fn fill_connectors(flow: &mut Flow, ready: &BTreeMap<String, Value>) {
+    for name in connectors_named(flow) {
+        if flow.meta.requires.mcp.iter().any(|s| s.name == name) {
+            continue;
+        }
+        if let Some(config) = ready.get(&name) {
+            flow.meta.requires.mcp.push(McpServer {
+                name,
+                config: config.clone(),
+            });
+        }
+    }
 }
 
 /// The connectors the person added or checked themselves. Checking one starts

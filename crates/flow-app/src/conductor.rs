@@ -30,8 +30,9 @@ use serde_json::{json, Value};
 use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
 
+use crate::connectors::{fill_connectors, ready_connectors};
 use crate::document::{problems, read_flow, write_flow};
-use crate::earlier::{alike, listed, named, Earlier, ALIKE, MOST_FOUND};
+use crate::earlier::{alike, alike_flows, listed, listed_flows, named, Earlier, ALIKE, MOST_FOUND};
 use crate::history::RunStatus;
 use crate::learned::{
     keep_progress, progress_of, record_written, section, sum, with_section, Attempt,
@@ -41,9 +42,11 @@ use crate::mission::{
     check_id, check_words, made_from, Call, Done, Mission, Piece, Planned, Progress, Proposal,
 };
 use crate::rights::{rights_of, said};
-use crate::roles::fill_roles;
+use crate::roles::{fill_roles, works_offline};
 use crate::runs::{Sink, StartRun, Update};
+use crate::schedule::{same_name, NewSchedule, Schedule, Schedules, When};
 use crate::settings::Settings;
+use crate::triggers::{NewTrigger, On, Triggers};
 
 /// How many flows run at once for one manager.
 pub const MOST_AT_ONCE: usize = 4;
@@ -68,6 +71,8 @@ pub type Stop = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 pub type Asker = Arc<dyn Fn(&str, Value) -> oneshot::Receiver<Reply> + Send + Sync>;
 /// Hears every change of a job, to show it in the window.
 pub type Changed = Arc<dyn Fn(FlowJob) + Send + Sync>;
+/// Sets a flow to run at set times, as the Schedules page does.
+pub type Scheduling = Arc<dyn Fn(NewSchedule) -> Result<Schedule, String> + Send + Sync>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -216,6 +221,7 @@ struct Inner {
     launch: Launch,
     stop: Stop,
     changed: Changed,
+    scheduling: Option<Scheduling>,
     state: Mutex<State>,
     /// Held while a mission's file is read and written again, so that no change is lost.
     files: Mutex<()>,
@@ -238,6 +244,7 @@ impl Conductor {
                 launch,
                 stop,
                 changed,
+                scheduling: None,
                 state: Mutex::new(State {
                     jobs: Vec::new(),
                     spent: 0.0,
@@ -252,6 +259,13 @@ impl Conductor {
                 wait_most: WAIT_MOST,
             }),
         }
+    }
+
+    /// Lets the model set flows to run at set times, once the person says yes.
+    pub fn scheduling(mut self, set: Scheduling) -> Self {
+        let inner = Arc::get_mut(&mut self.inner).expect("not shared yet");
+        inner.scheduling = Some(set);
+        self
     }
 
     /// For tests: how long a call may wait for a flow.
@@ -1192,7 +1206,7 @@ fn calls_of(graph: &Graph, found: &mut Vec<String>) {
 
 /// What a flow made: what its last Output step showed, and without one, what the steps nothing
 /// else reads answered.
-fn result_of(graph: &Graph, outputs: &BTreeMap<String, String>) -> String {
+pub(crate) fn result_of(graph: &Graph, outputs: &BTreeMap<String, String>) -> String {
     if let Some(shown) = graph
         .nodes
         .iter()
@@ -1308,6 +1322,26 @@ fn text_of(input: &Value, key: &str) -> Option<String> {
         .map(String::from)
 }
 
+/// What a yes to a flow that runs on its own allows: this very setting, and what its steps
+/// may do.
+fn setting_and_rights(
+    name: &str,
+    when: &str,
+    inputs: &BTreeMap<String, String>,
+    says: String,
+    flow: &Flow,
+) -> Vec<Right> {
+    let setting = Right {
+        key: format!(
+            "on its own:{}:{when}:{}",
+            name.to_lowercase(),
+            serde_json::to_string(inputs).unwrap_or_default()
+        ),
+        says,
+    };
+    std::iter::once(setting).chain(rights_of(flow)).collect()
+}
+
 /// The inputs a model gave, as text: a number or a yes is written the way it reads.
 fn inputs_of(input: &Value) -> Result<BTreeMap<String, String>, String> {
     let Some(object) = input.get("inputs").filter(|v| !v.is_null()) else {
@@ -1351,9 +1385,46 @@ fn tell(job: &FlowJob, over_note: &str) -> String {
     serde_json::to_string_pretty(&out).unwrap_or_default()
 }
 
+/// How many earlier versions of a flow are kept.
+const OLD_KEPT: usize = 10;
+
+/// Copies a flow aside, to `.old` beside it, before it is written over, so that the change
+/// can be taken back. Only the last [`OLD_KEPT`] of each are kept.
+fn keep_old(path: &Path) -> Result<PathBuf, String> {
+    let cannot = |e: std::io::Error| format!("the version before could not be kept: {e}");
+    let folder = path.parent().unwrap_or(Path::new(".")).join(".old");
+    std::fs::create_dir_all(&folder).map_err(cannot)?;
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("flow");
+    let stamp = |name: &str| -> Option<u128> {
+        let rest = name.strip_prefix(stem)?.strip_prefix('-')?;
+        rest.strip_suffix(".md")?.parse().ok()
+    };
+    let mut kept: Vec<u128> = std::fs::read_dir(&folder)
+        .map_err(cannot)?
+        .flatten()
+        .filter_map(|entry| stamp(entry.file_name().to_str()?))
+        .collect();
+    kept.sort_unstable();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    // Later than all there are, so two changes in one instant both stay.
+    let at = kept.last().map_or(now, |last| now.max(last + 1));
+    let copy = folder.join(format!("{stem}-{at}.md"));
+    std::fs::copy(path, &copy).map_err(cannot)?;
+    kept.push(at);
+    for gone in kept.iter().rev().skip(OLD_KEPT) {
+        let _ = std::fs::remove_file(folder.join(format!("{stem}-{gone}.md")));
+    }
+    Ok(copy)
+}
+
 impl Hands {
     fn list(&self) -> String {
         let library = self.conductor.library();
+        let settings = Settings::load(&self.conductor.inner.data);
+        let schedules = Schedules::new(&self.conductor.inner.data).list();
+        let triggers = Triggers::new(&self.conductor.inner.data).list();
         let mut flows = Vec::new();
         for saved in library.list().into_iter().filter(|s| !s.missing) {
             let Ok(flow) = read_flow(Path::new(&saved.path)) else {
@@ -1375,6 +1446,19 @@ impl Hands {
             let (mut models, mut calls) = (Vec::new(), Vec::new());
             models_of(&flow.graph, &mut models);
             calls_of(&flow.graph, &mut calls);
+            let mut whole = flow.clone();
+            let offline = library.expand(&mut whole).is_ok() && works_offline(&whole, &settings);
+            let alone: Vec<String> = schedules
+                .iter()
+                .filter(|s| same_name(&s.flow, &saved.name))
+                .map(|s| s.when.to_string())
+                .chain(
+                    triggers
+                        .iter()
+                        .filter(|t| same_name(&t.flow, &saved.name))
+                        .map(|t| t.on.to_string()),
+                )
+                .collect();
             flows.push(json!({
                 "name": saved.name,
                 "description": saved.description,
@@ -1384,18 +1468,53 @@ impl Hands {
                 "calls": calls,
                 "ends_with_output_step": flow.graph.nodes.iter().any(|n| matches!(n.kind, NodeKind::Output(_))),
                 "runs_from_here": !has_checkpoint(&flow.graph),
+                "works_offline": offline,
+                "runs_on_its_own": alone,
             }));
         }
         if flows.is_empty() {
             return "There are no saved flows yet. Write one with write_flow.".into();
         }
+        self.saw(library.list().into_iter().map(|s| s.path));
         serde_json::to_string_pretty(&flows).unwrap_or_default()
     }
 
     fn read(&self, input: &Value) -> ToolAnswer {
         let name = text_of(input, "name").ok_or("`name` is needed: the name of a saved flow")?;
         let flow = self.conductor.library().find(&name)?;
+        self.saw(self.saved_as(&name).map(|saved| saved.path));
         flow_core::to_markdown(&flow).map_err(|e| e.to_string())
+    }
+
+    /// Remembers which saved flows the model has been shown in this chat.
+    fn saw(&self, paths: impl IntoIterator<Item = String>) {
+        let paths = paths.into_iter().map(PathBuf::from);
+        self.conductor.lock().seen.extend(paths);
+    }
+
+    /// Refuses a new flow that does much the same as a saved one the model has not looked at.
+    fn not_a_copy(&self, flow: &Flow) -> Result<(), String> {
+        let goal = format!("{} {}", flow.meta.name, flow.meta.description);
+        let like: Vec<SavedFlow> = alike_flows(&self.conductor.library(), &goal)
+            .into_iter()
+            .filter(|(shared, _)| *shared >= ALIKE)
+            .take(MOST_FOUND)
+            .map(|(_, saved)| saved)
+            .collect();
+        let state = self.conductor.lock();
+        if like.is_empty() || like.iter().any(|s| state.seen.contains(Path::new(&s.path))) {
+            return Ok(());
+        }
+        let names: Vec<String> = like
+            .iter()
+            .map(|s| format!("`{}` ({})", s.name, s.description))
+            .collect();
+        Err(format!(
+            "it was not saved: a saved flow does much the same: {}. Read it with read_flow first. \
+             Then change it (same name, overwrite: true), call it from your flow (type: flow), \
+             or send write_flow again if yours does a different job",
+            names.join("; ")
+        ))
     }
 
     /// The flow in what the model wrote, as it will be saved and as it will run, if it is one
@@ -1403,7 +1522,10 @@ impl Hands {
     fn written(&self, input: &Value) -> Result<(Flow, Flow), String> {
         let text = text_of(input, "markdown")
             .ok_or("`markdown` is needed: the whole flow file, with its front matter and its ```flow block")?;
-        let flow: Flow = parse(&text).map_err(|e| format!("this is not a flow file: {e}"))?;
+        let mut flow: Flow = parse(&text).map_err(|e| format!("this is not a flow file: {e}"))?;
+        // A step may name a connector the person has; its settings are put in for it.
+        let ready = ready_connectors(&self.conductor.inner.data, &self.folder);
+        fill_connectors(&mut flow, &ready);
         // What is saved keeps its calls as calls; they are filled in only to check them.
         let mut whole = flow.clone();
         self.conductor.library().expand(&mut whole)?;
@@ -1415,12 +1537,15 @@ impl Hands {
             ));
         }
         // A name that is taken is only replaced when that was asked for.
-        let taken = self.saved_as(&flow.meta.name);
-        if let Some(saved) = taken.filter(|_| input["overwrite"].as_bool() != Some(true)) {
-            return Err(format!(
-                "a flow called {} is already saved ({}). To replace it send `overwrite: true`; otherwise give this one another name",
-                saved.name, saved.path
-            ));
+        match self.saved_as(&flow.meta.name) {
+            Some(saved) if input["overwrite"].as_bool() != Some(true) => {
+                return Err(format!(
+                    "a flow called {} is already saved ({}). To replace it send `overwrite: true`; otherwise give this one another name",
+                    saved.name, saved.path
+                ));
+            }
+            Some(_) => {}
+            None => self.not_a_copy(&flow)?,
         }
         Ok((flow, whole))
     }
@@ -1457,9 +1582,27 @@ impl Hands {
                 path
             }
         };
+        let before = match overwrite && path.exists() {
+            true => Some(keep_old(&path)?),
+            false => None,
+        };
         write_flow(&path, &flow)?;
         library.record(&path)?;
+        // What the model wrote itself, it knows.
+        self.saw(Some(path.to_string_lossy().into_owned()));
         let mut said = format!("Saved the flow {} at {}.", flow.meta.name, path.display());
+        if let Some(before) = before {
+            said.push_str(&format!(
+                "\nThe version before is kept at {}.",
+                before.display()
+            ));
+            let data = &self.conductor.inner.data;
+            let notes = Schedules::new(data).renew(&flow);
+            for note in notes.into_iter().chain(Triggers::new(data).renew(&flow)) {
+                said.push('\n');
+                said.push_str(&note);
+            }
+        }
         if !notes.is_empty() {
             said.push_str(&format!("\nIt may not run yet: {}", notes.join("; ")));
         }
@@ -1512,6 +1655,123 @@ impl Hands {
         }
     }
 
+    /// The schedule a call asks for, checked, with what the person is asked to allow. The
+    /// first of those is this very setting, which a yes allows once.
+    fn planned_schedule(&self, input: &Value) -> Result<(NewSchedule, Vec<Right>), String> {
+        if self.conductor.inner.scheduling.is_none() {
+            return Err("schedules cannot be set from here".into());
+        }
+        let name = text_of(input, "name").ok_or("`name` is needed: the name of a saved flow")?;
+        let when = text_of(input, "when")
+            .ok_or("`when` is needed, such as daily 09:00, mon@09:00 or every 4 hours")?;
+        let when = When::from_words(&when).map_err(|e| e.to_string())?;
+        let flow = self.conductor.library().find(&name)?;
+        let new = NewSchedule {
+            flow_text: flow_core::to_markdown(&flow).map_err(|e| e.to_string())?,
+            when,
+            workdir: self.folder.clone(),
+            inputs: inputs_of(input)?,
+            auto_approve: false,
+            user_settings: false,
+            claude: None,
+        };
+        let data = &self.conductor.inner.data;
+        let schedules = Schedules::new(data);
+        let (whole, _) = schedules.check(&new).map_err(|e| e.to_string())?;
+        let name = whole.meta.name.clone();
+        let there = schedules
+            .list()
+            .iter()
+            .any(|s| same_name(&s.flow, &name) && s.when == new.when && s.inputs == new.inputs);
+        if there {
+            return Err(format!("{name} already runs {} like this", new.when));
+        }
+        let says = format!(
+            "run {name} on its own {}, with nobody watching, even when Noon is closed",
+            new.when
+        );
+        let rights = setting_and_rights(&name, &new.when.to_string(), &new.inputs, says, &whole);
+        Ok((new, rights))
+    }
+
+    /// The trigger a call asks for, checked, with what the person is asked to allow.
+    fn planned_trigger(&self, input: &Value) -> Result<(NewTrigger, Vec<Right>), String> {
+        let name = text_of(input, "name").ok_or("`name` is needed: the name of a saved flow")?;
+        let on = match (text_of(input, "after"), text_of(input, "folder")) {
+            (Some(flow), None) => On::After { flow },
+            (None, Some(path)) => On::Folder { path: path.into() },
+            _ => return Err("give one of `after` (a flow) or `folder` (a path)".into()),
+        };
+        let library = self.conductor.library();
+        let flow = library.find(&name)?;
+        let new = NewTrigger {
+            flow_text: flow_core::to_markdown(&flow).map_err(|e| e.to_string())?,
+            on,
+            input: text_of(input, "input"),
+            workdir: self.folder.clone(),
+            inputs: inputs_of(input)?,
+            user_settings: false,
+        };
+        let triggers = Triggers::new(&self.conductor.inner.data);
+        let kept = triggers.check(&new).map_err(|e| e.to_string())?;
+        let mut whole = parse(&kept.text).map_err(|e| e.to_string())?;
+        library.expand(&mut whole)?;
+        let says = match &kept.on {
+            On::After { flow } => format!(
+                "start {} on its own each time {flow} ends well, with nobody watching",
+                kept.flow
+            ),
+            On::Folder { path } => format!(
+                "start {} on its own for each new file in {}, with nobody watching, while Noon is open",
+                kept.flow,
+                path.display()
+            ),
+        };
+        let rights =
+            setting_and_rights(&kept.flow, &kept.on.to_string(), &kept.inputs, says, &whole);
+        Ok((new, rights))
+    }
+
+    /// Uses up the yes for one setting, so that the next one is asked about again.
+    fn take_yes(&self, rights: &[Right]) -> Result<(), String> {
+        let setting = rights.first().map(|r| r.key.clone()).unwrap_or_default();
+        let others = rights.get(1..).unwrap_or_default().to_vec();
+        if !self.conductor.unallowed(others).is_empty()
+            || !self.conductor.lock().allowed.remove(&setting)
+        {
+            return Err("the person has not allowed this, so it was not set up".into());
+        }
+        Ok(())
+    }
+
+    fn schedule(&self, input: &Value) -> ToolAnswer {
+        let (new, rights) = self.planned_schedule(input)?;
+        self.take_yes(&rights)?;
+        let set = self
+            .conductor
+            .inner
+            .scheduling
+            .as_ref()
+            .ok_or("schedules cannot be set from here")?;
+        let schedule = set(new)?;
+        Ok(format!(
+            "{} now runs on its own {}. The person can remove it on the Schedules page.",
+            schedule.flow, schedule.when
+        ))
+    }
+
+    fn add_trigger(&self, input: &Value) -> ToolAnswer {
+        let (new, rights) = self.planned_trigger(input)?;
+        self.take_yes(&rights)?;
+        let added = Triggers::new(&self.conductor.inner.data)
+            .add(new)
+            .map_err(|e| e.to_string())?;
+        Ok(format!(
+            "{} now starts on its own {}. The person can remove it on the Schedules page.",
+            added.flow, added.on
+        ))
+    }
+
     /// What was built before that has to do with what the person wants now.
     fn find_work(&self, input: &Value) -> ToolAnswer {
         let goal = text_of(input, "goal")
@@ -1523,7 +1783,21 @@ impl Hands {
             .collect();
         let shown = found.iter().map(|e| e.kept.file.clone());
         self.conductor.lock().seen.extend(shown);
-        Ok(listed(&found))
+        let flows: Vec<SavedFlow> = alike_flows(&self.conductor.library(), &goal)
+            .into_iter()
+            .take(MOST_FOUND)
+            .map(|(_, saved)| saved)
+            .collect();
+        if flows.is_empty() {
+            return Ok(listed(&found));
+        }
+        self.saw(flows.iter().map(|s| s.path.clone()));
+        let mut text = listed_flows(&flows);
+        if !found.is_empty() {
+            text.push('\n');
+            text.push_str(&listed(&found));
+        }
+        Ok(text)
     }
 
     /// Refuses to plan over work much like it that the model has not looked at.
@@ -2178,7 +2452,7 @@ impl Toolbox for Hands {
             "inputs": { "type": "object", "description": "What the flow asks for, by input name, as text" },
             "model": { "type": "string", "description": "Optional: put every step of the flow on this model, such as \"sonnet\" or \"openrouter:meta-llama/llama-3.3-70b-instruct:free\". Leave it out to use the models the flow names" },
         });
-        vec![
+        let mut tools = vec![
             spec(
                 "list_flows",
                 "Lists the saved flows: name, what each does, what it asks for, how many steps, which models it uses and which flows it calls. Look here before writing a flow of your own.",
@@ -2246,7 +2520,7 @@ impl Toolbox for Hands {
             ),
             spec(
                 "find_work",
-                "Looks for work built before on this computer that has to do with a goal: what each mission made, how far it got and what it cost. Call it before propose_mission, so that nothing is planned and paid for twice.",
+                "Looks for work built before on this computer that has to do with a goal: saved flows, and missions with what each made, how far it got and what it cost. Call it before writing a flow or proposing a mission, so that nothing is made or paid for twice.",
                 json!({ "goal": { "type": "string", "description": "What the person wants, in a sentence" } }),
                 &["goal"],
                 true,
@@ -2356,7 +2630,34 @@ impl Toolbox for Hands {
                 &["job"],
                 true,
             ),
-        ]
+        ];
+        if self.conductor.inner.scheduling.is_some() {
+            tools.push(spec(
+                "schedule_flow",
+                "Sets a saved flow to run on its own at set times, even when Noon is closed. The person is asked first. For work that repeats; a flow that stops to ask at a checkpoint cannot be set.",
+                json!({
+                    "name": { "type": "string", "description": "The flow's name" },
+                    "when": { "type": "string", "description": "Such as \"daily 09:00\", \"mon@09:00\" (weekly) or \"every 4 hours\" (1, 2, 3, 4, 6, 8 or 12)" },
+                    "inputs": { "type": "object", "description": "What the flow is given each time, by input name" },
+                }),
+                &["name", "when"],
+                false,
+            ));
+        }
+        tools.push(spec(
+            "add_trigger",
+            "Sets a saved flow to start on its own: after another flow ends well (`after`), getting what it made, or for each new file in a folder (`folder`) while Noon is open, getting the file. The person is asked first.",
+            json!({
+                "name": { "type": "string", "description": "The flow that is to start" },
+                "after": { "type": "string", "description": "The saved flow it starts after" },
+                "folder": { "type": "string", "description": "Or a folder to watch, not the one the flow works in" },
+                "input": { "type": "string", "description": "Which of its inputs gets the result or the file; leave it out to use the first that can" },
+                "inputs": { "type": "object", "description": "What its other inputs are given each time" },
+            }),
+            &["name"],
+            false,
+        ));
+        tools
     }
 
     fn wants(&self, name: &str, input: &Value) -> Vec<Right> {
@@ -2372,6 +2673,14 @@ impl Toolbox for Hands {
             "continue_mission" => self
                 .kept(input)
                 .map(|(_, kept)| self.conductor.unallowed(kept.wants()))
+                .unwrap_or_default(),
+            "schedule_flow" => self
+                .planned_schedule(input)
+                .map(|(_, rights)| self.conductor.unallowed(rights))
+                .unwrap_or_default(),
+            "add_trigger" => self
+                .planned_trigger(input)
+                .map(|(_, rights)| self.conductor.unallowed(rights))
                 .unwrap_or_default(),
             "write_flow" if input["overwrite"].as_bool() == Some(true) => {
                 let library = self.conductor.library();
@@ -2391,6 +2700,8 @@ impl Toolbox for Hands {
     fn refuses(&self, name: &str, input: &Value) -> Option<String> {
         match name {
             "write_flow" => self.written(input).err(),
+            "schedule_flow" => self.planned_schedule(input).err(),
+            "add_trigger" => self.planned_trigger(input).err(),
             "propose_mission" => self.proposed(input).err(),
             "continue_mission" => self.kept(input).err(),
             _ => None,
@@ -2414,6 +2725,8 @@ impl Toolbox for Hands {
                 "list_flows" => Ok(self.list()),
                 "read_flow" => self.read(&input),
                 "write_flow" => self.write(&input),
+                "schedule_flow" => self.schedule(&input),
+                "add_trigger" => self.add_trigger(&input),
                 "start_flow" => {
                     let job = self.start(&input)?;
                     Ok(format!(

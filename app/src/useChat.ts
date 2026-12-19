@@ -4,6 +4,7 @@ import { sameFlow } from "./flow/agent";
 import { chatReducer, EMPTY_CHAT, type About, type ChatMode } from "./flow/chat";
 import { chatAuto, chatSettings } from "./flow/chatModel";
 import { conversationOf, remember, storedConversations, type Conversation } from "./flow/talks";
+import type { Draft } from "./flow/draft";
 import type { Flow } from "./flow/types";
 
 export interface ChatOptions {
@@ -69,6 +70,9 @@ export function useChat() {
   latest.current = chat;
   /** Kept up to date by whoever holds the flow. */
   const canvas = useRef<FlowContext | null>(null);
+  /** A person's unsent work on flows that were suggested, by the suggestion. It is kept while
+      they look at other screens. */
+  const drafts = useRef(new Map<string, Draft>());
   /** Where the last message was sent from, for those that wait. */
   const from = useRef({ folder: "", model: "" });
 
@@ -155,6 +159,13 @@ export function useChat() {
     else deliver(text, folder, defaultModel, about);
   };
 
+  /** Sends words the person did not type, leaving what they are typing in the box. */
+  const sendAside = (words: string, folder: string, defaultModel: string) => {
+    const typing = draft;
+    send(words, folder, defaultModel);
+    setDraft(typing);
+  };
+
   useEffect(() => {
     if (chat.busy || !chat.queue.length) return;
     const [next] = chat.queue;
@@ -171,6 +182,13 @@ export function useChat() {
       change({ mode: chatAuto(options.model || from.current.model) ? "auto" : "ask" });
     }
     api.chatAnswer(id, allowed, always).catch((e) => dispatch({ type: "failed", error: String(e) }));
+  };
+
+  /** Sends a suggested flow back with the person's changes. False when it was not taken. */
+  const revise = async (id: string, words: string) => {
+    const taken = await api.chatRevise(id, words).catch(() => false);
+    if (taken) dispatch({ type: "answered", id, allowed: false, revised: true });
+    return taken;
   };
 
   const remoteOff = () => void api.chatRemoteOff();
@@ -201,7 +219,10 @@ export function useChat() {
     went,
     change,
     send,
+    sendAside,
     answer,
+    revise,
+    drafts: drafts.current,
     past,
     stop: () => void api.chatStop(),
     unqueue: (at: number) => dispatch({ type: "unqueued", at }),

@@ -9,6 +9,7 @@ use flow_core::Flow;
 use crate::conductor::slug;
 use crate::document::read_flow;
 use crate::learned::all_progress;
+use crate::library::{Library, SavedFlow};
 use crate::mission::Progress;
 
 /// The most that are listed to a model.
@@ -19,10 +20,10 @@ pub(crate) const ALIKE: usize = 2;
 const MOST_GOAL: usize = 160;
 
 /// Words that say nothing about what a piece of work is.
-const SKIPPED: [&str; 28] = [
-    "all", "and", "are", "but", "can", "for", "from", "has", "have", "how", "into", "its", "make",
-    "new", "not", "our", "out", "some", "that", "the", "this", "was", "what", "when", "who",
-    "will", "with", "you",
+const SKIPPED: [&str; 31] = [
+    "all", "and", "are", "but", "can", "does", "flow", "for", "from", "has", "have", "how", "into",
+    "its", "make", "new", "not", "our", "out", "some", "that", "the", "then", "this", "was",
+    "what", "when", "who", "will", "with", "you",
 ];
 
 /// A mission built here before: something of it ran well and its file is still there.
@@ -108,6 +109,36 @@ pub(crate) fn alike(data: &Path, folder: &Path, goal: &str) -> Vec<(usize, Earli
         .collect();
     found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));
     found
+}
+
+/// Saved flows that have to do with `goal`, the most alike first, each with how many of the
+/// goal's words its name and description answer to.
+pub(crate) fn alike_flows(library: &Library, goal: &str) -> Vec<(usize, SavedFlow)> {
+    let asked = words(goal);
+    let saved = library.list().into_iter().filter(|flow| !flow.missing);
+    let mut found: Vec<(usize, SavedFlow)> = saved
+        .filter_map(|flow| {
+            let about = words(&format!("{} {}", flow.name, flow.description));
+            let shared = about.intersection(&asked).count();
+            (shared > 0).then_some((shared, flow))
+        })
+        .collect();
+    found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));
+    found
+}
+
+/// The saved flows, as a model reads them.
+pub(crate) fn listed_flows(found: &[SavedFlow]) -> String {
+    let mut text = String::from(
+        "Saved flows that have to do with this. read_flow shows one; change it with write_flow \
+         and overwrite: true, or call it from your flow:\n",
+    );
+    for flow in found {
+        let about: String = flow.description.chars().take(MOST_GOAL).collect();
+        text.push_str(&format!("\n- `{}`: {about}", flow.name));
+    }
+    text.push('\n');
+    text
 }
 
 /// The one asked for by name.

@@ -21,6 +21,15 @@ export function continueAt(run: RunRecord): { step: string; limit: boolean } | n
   return step ? { step, limit: false } : null;
 }
 
+const STARTED: Partial<Record<RunRecord["trigger"], string>> = {
+  scheduled: "scheduled",
+  after: "after another flow",
+  folder: "for a new file",
+};
+
+/** What started a run, when nobody started it by hand. */
+export const startedBy = (trigger: RunRecord["trigger"]) => STARTED[trigger] ?? null;
+
 /** What a run is called: the name the person gave it, else the flow's. */
 export const runLabel = (run: RunRecord) => run.title?.trim() || run.flow;
 

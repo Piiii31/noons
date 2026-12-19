@@ -54,7 +54,7 @@ export const WORDS: { word: string; means: string }[] = [
   },
   {
     word: "Reading model",
-    means: "The model that reads skills and decides which ones fit a step. Automatic picks the cheapest one that works.",
+    means: "The model that searches skills and decides which ones fit a step. Automatic picks the cheapest one that works.",
   },
   {
     word: "Result",

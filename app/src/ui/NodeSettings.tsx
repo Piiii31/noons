@@ -570,6 +570,7 @@ function JudgeModel(props: {
       <ModelPicker
         label="Judge model"
         unset="Haiku"
+        standsFor="haiku"
         value={props.value}
         onChange={(judge_model) => props.onPatch({ judge_model })}
       />

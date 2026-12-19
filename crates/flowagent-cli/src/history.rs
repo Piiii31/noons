@@ -80,6 +80,8 @@ fn one(history: &History, id: &str, now: u64) -> Result<(), String> {
 fn scheduled(run: &RunRecord) -> &'static str {
     match run.trigger {
         Trigger::Scheduled => "  (scheduled)",
+        Trigger::After => "  (after another flow)",
+        Trigger::Folder => "  (for a new file)",
         Trigger::Manual => "",
     }
 }

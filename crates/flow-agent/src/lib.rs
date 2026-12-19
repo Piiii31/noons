@@ -9,6 +9,7 @@ pub mod cli;
 pub mod mcp;
 pub mod memory;
 pub mod permit;
+mod pictures;
 pub mod price;
 pub mod probe;
 pub mod repair;

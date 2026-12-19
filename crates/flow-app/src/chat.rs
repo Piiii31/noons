@@ -19,6 +19,7 @@ use tokio::sync::oneshot;
 
 use crate::builtin::{builtin_plugin, guidance, handbook, is_builtin_skill, FLOW_FORMAT};
 use crate::conductor::Asker;
+use crate::connectors::ConnectorNote;
 use crate::create::{model_menu, shown_file, ProviderNote};
 use crate::files::editable;
 use crate::rights::said;
@@ -44,13 +45,18 @@ you need not load `flowagent:flows` to write one:";
 /// Claude's names would send a model of another company's flow to Claude.
 const OWN_MODELS: &str = "In a flow you write, give each step `model: strong` or `model: cheap`, \
 which are the person's own usual and small model on this computer. Name a company's model only \
-when the person asked for it.";
+when the person asked for it, and a model running on this computer when the flow must work \
+without internet.";
 
 /// How many installed skills are named with what each is for, how many are named at all,
 /// and how much is said of one.
 const SKILLS_DESCRIBED: usize = 40;
 const SKILLS_NAMED: usize = 150;
 const SKILL_ABOUT: usize = 100;
+const CONNECTORS_NAMED: usize = 30;
+/// How many of the folder's flows are named, and how much is said of one.
+const FLOWS_NAMED: usize = 20;
+const FLOW_ABOUT: usize = 160;
 
 /// An earlier conversation to go on with.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -88,6 +94,12 @@ pub struct ChatMessage {
     /// flow the chat writes gives each step a model that fits it. The app sets it.
     #[serde(skip)]
     pub providers: Vec<ProviderNote>,
+    /// The connectors the person has, by name. The app sets it.
+    #[serde(skip)]
+    pub connectors: Vec<ConnectorNote>,
+    /// Name and description of the flows saved in the folder. The app sets it.
+    #[serde(skip)]
+    pub saved_flows: Vec<(String, String)>,
     /// The plugin whose hooks may run: the token saver, when it is on. The app
     /// sets it; nothing the window sends can.
     #[serde(skip)]
@@ -756,6 +768,35 @@ impl Chat {
         waiting.reply.send(reply).is_ok()
     }
 
+    /// Sends a suggested flow or mission back with what the person wants changed, so that the
+    /// model can change it and ask again. False, with the question still waiting, for any other
+    /// question, or when nothing was waiting.
+    pub fn revise(&self, id: &str, words: &str) -> bool {
+        let mut state = self.lock();
+        let back = match state.waiting.get(id).and_then(|w| flow_tool(&w.tool)) {
+            Some("write_flow") => (
+                "The flow was not saved",
+                "write_flow",
+                "with the whole new file",
+            ),
+            Some("propose_mission") => (
+                "The mission was not started",
+                "propose_mission",
+                "with the new pieces",
+            ),
+            _ => return false,
+        };
+        let Some(waiting) = state.waiting.remove(id) else {
+            return false;
+        };
+        let (not_done, tool, with) = back;
+        let said = format!(
+            "{not_done} yet. The person looked at it and wants it changed first:\n\n{}\n\nMake those changes and call {tool} again {with}.",
+            words.trim()
+        );
+        waiting.reply.send(Reply::Revise(said)).is_ok()
+    }
+
     /// Ends the turn that is running. False when none is.
     pub fn stop(&self) -> bool {
         let mut state = self.lock();
@@ -899,12 +940,17 @@ fn dressed(
         // Whoever has the tools for flows is told how to manage them.
         if writes_flows {
             parts.push(guidance("conduct").to_string());
+            parts.extend(saved_list(&message.saved_flows));
             // With a flow open, what follows gives the format and the skills itself.
             if file.is_none() {
                 if !by_claude {
                     parts.push(format!("{FORMAT_FIRST}\n\n{FLOW_FORMAT}"));
                 }
                 parts.push(step_skills(&message.skills));
+                parts.extend(connector_list(&message.connectors));
+                if !message.providers.is_empty() {
+                    parts.push(model_menu(&message.providers));
+                }
             }
         }
     }
@@ -936,6 +982,54 @@ fn dressed(
     }
     parts.push(message.text.clone());
     (parts.join("\n\n---\n\n"), file)
+}
+
+/// The flows of the folder, so that even a model that does not look knows what is there.
+fn saved_list(flows: &[(String, String)]) -> Option<String> {
+    let lines: String = flows
+        .iter()
+        .take(FLOWS_NAMED)
+        .map(|(name, about)| {
+            let about: String = about.chars().take(FLOW_ABOUT).collect();
+            format!("\n- {name}: {about}")
+        })
+        .collect();
+    (!flows.is_empty()).then(|| {
+        format!(
+            "Flows saved in this folder. Run one, call it from your flow, or change it (read_flow, \
+             then write_flow with overwrite: true):{lines}"
+        )
+    })
+}
+
+/// The connectors a step may name, and those that have to be set up first.
+fn connector_list(connectors: &[ConnectorNote]) -> Option<String> {
+    let (ready, other): (Vec<_>, Vec<_>) = connectors.iter().partition(|c| c.ready);
+    let mut said = Vec::new();
+    if !ready.is_empty() {
+        let lines: String = ready
+            .iter()
+            .take(CONNECTORS_NAMED)
+            .map(|c| format!("\n- {}: {}", c.name, c.about))
+            .collect();
+        said.push(format!(
+            "Connectors set up on this computer. A step uses one with `mcp: [name]`, and Noon \
+             fills in its settings when you save the flow:{lines}"
+        ));
+    }
+    if !other.is_empty() {
+        let names: Vec<&str> = other
+            .iter()
+            .take(CONNECTORS_NAMED)
+            .map(|c| c.name.as_str())
+            .collect();
+        said.push(format!(
+            "Claude Code also has these, not set up for flows yet; ask for one with \
+             <connectors-needed> before you use it: {}.",
+            names.join(", ")
+        ));
+    }
+    (!said.is_empty()).then(|| said.join("\n\n"))
 }
 
 /// The skills a step may be given.
@@ -1038,6 +1132,8 @@ fn flow_tool(tool: &str) -> Option<&str> {
         "start_piece",
         "mission_status",
         "note_mission",
+        "schedule_flow",
+        "add_trigger",
     ]
     .contains(&name)
     .then_some(name)
@@ -1073,6 +1169,19 @@ fn flow_tool_summary(tool: &str, input: &Value) -> String {
             }
         }
         "read_flow" => text("name").unwrap_or_default().into(),
+        "schedule_flow" => [text("name"), text("when")]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(", "),
+        "add_trigger" => {
+            let name = text("name").unwrap_or("a flow");
+            match (text("after"), text("folder")) {
+                (Some(first), _) => format!("{name} after {first}"),
+                (None, Some(folder)) => format!("{name} for new files in {folder}"),
+                _ => name.into(),
+            }
+        }
         "propose_mission" | "continue_mission" => text("name").unwrap_or("a mission").into(),
         "set_piece" | "start_piece" => text("id").unwrap_or_default().into(),
         // The name is in the front matter of the file it is given.
@@ -1143,6 +1252,18 @@ mod tests {
         assert_eq!(
             summary(folder, "mcp__noon__continue_mission", &goes_on),
             "tiny-web-os"
+        );
+        let set = json!({"name": "News", "when": "daily 09:00"});
+        assert_eq!(
+            summary(folder, "mcp__noon__schedule_flow", &set),
+            "News, daily 09:00"
+        );
+        let after = json!({"name": "Digest", "after": "News"});
+        assert_eq!(summary(folder, "add_trigger", &after), "Digest after News");
+        let new = json!({"name": "Read", "folder": "in"});
+        assert_eq!(
+            summary(folder, "add_trigger", &new),
+            "Read for new files in in"
         );
         // A long value is cut to its first line.
         let long = json!({"name": "A", "inputs": {"x": "a".repeat(100)}});

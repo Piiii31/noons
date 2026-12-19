@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
 import { splitConnectors, splitKeys, splitProposal, splitSkills, type ConnectorNeed, type SkillNeed } from "../../flow/agent";
 import type { About, ChatItem } from "../../flow/chat";
+import { flowFileIn } from "../../flow/draft";
 import type { Talk } from "../../useChat";
 import { api } from "../../api";
 import { Answer } from "../Answer";
@@ -30,6 +31,10 @@ interface Props {
   onOpenFlow?: (path: string) => void;
   /** Keeps what the model did as one flow. */
   onKeep?: () => void;
+  /** Whether a whole flow file written into an answer is drawn too, not only a marked one. */
+  pasted?: boolean;
+  /** Says something more about a flow that was suggested. */
+  onFollowUp?: (words: string) => void;
 }
 
 const TOOL_STATE = { running: "running", ok: "done", failed: "not done" };
@@ -46,6 +51,8 @@ export function Transcript({
   keys,
   onOpenFlow,
   onKeep,
+  pasted,
+  onFollowUp,
 }: Props) {
   const { items, busy } = talk.chat;
   const log = useRef<HTMLDivElement>(null);
@@ -98,9 +105,18 @@ export function Transcript({
         const wanted = splitConnectors(asked.text);
         const keyed = splitKeys(wanted.text);
         const parts = splitProposal(keyed.text);
+        const file = pasted && parts.file === null ? flowFileIn(parts.before) : null;
         return (
           <div key={at} className="agent-step" data-dot="claude">
-            {parts.before && <Answer text={parts.before} />}
+            {file ? (
+              <>
+                {file.before && <Answer text={file.before} />}
+                {proposal(file.file, about)}
+                {file.after && <Answer text={file.after} />}
+              </>
+            ) : (
+              parts.before && <Answer text={parts.before} />
+            )}
             {parts.writing && (
               <p className="hint proposal-wait">
                 <LoaderCircle size={14} aria-hidden="true" /> Writing the changed flow…
@@ -137,7 +153,18 @@ export function Transcript({
       case "job":
         return <JobCard key={item.job.id} job={item.job} onOpen={onOpenFlow} onStop={stopJob} />;
       case "ask":
-        return <PermissionCard key={at} ask={item} who={who} goesOn={goesOn} onAnswer={talk.answer} />;
+        return (
+          <PermissionCard
+            key={at}
+            ask={item}
+            who={who}
+            goesOn={goesOn}
+            onAnswer={talk.answer}
+            drafts={talk.drafts}
+            onRevise={talk.revise}
+            onFollowUp={onFollowUp}
+          />
+        );
       case "note":
         return (
           <p key={at} className={item.tone === "bad" ? "bad selectable" : "hint"}>

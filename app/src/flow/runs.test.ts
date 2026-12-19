@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { RunRecord } from "../api";
-import { continueAt, filterRuns, isLocked, runCounts, runLabel, toggled } from "./runs";
+import { continueAt, filterRuns, isLocked, runCounts, runLabel, toggled, startedBy } from "./runs";
 
 const run = (over: Partial<RunRecord>): RunRecord => ({
   id: "1",
@@ -134,5 +134,14 @@ describe("where a run can be continued", () => {
     expect(continueAt(run({ status: "succeeded" }))).toBeNull();
     expect(continueAt(run({ status: "failed", nodes: [node("a", "failed")] as RunRecord["nodes"] }))).toBeNull();
     expect(continueAt(run({ status: "running" }))).toBeNull();
+  });
+});
+
+describe("how a run started", () => {
+  it("says so when nobody started it by hand", () => {
+    expect(startedBy("manual")).toBeNull();
+    expect(startedBy("scheduled")).toBe("scheduled");
+    expect(startedBy("after")).toBe("after another flow");
+    expect(startedBy("folder")).toBe("for a new file");
   });
 });

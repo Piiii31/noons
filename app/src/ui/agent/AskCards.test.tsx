@@ -20,6 +20,13 @@ describe("the connector a model asked for", () => {
     expect(html).not.toContain("<button");
   });
 
+  test("can be looked for before the flow is written", () => {
+    const need = { step: "", flow: "digest", service: "Gmail", for: "send it" };
+    const html = renderToStaticMarkup(<ConnectorCard needs={[need]} hand={hand(true)} />);
+    expect(html).toContain("send it (flow digest)");
+    expect(html).toContain("Find a connector for Gmail");
+  });
+
   test("waits for the flow it was asked about", () => {
     const html = renderToStaticMarkup(<ConnectorCard needs={[gmail]} hand={null} />);
     expect(html).toContain("another flow");

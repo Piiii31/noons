@@ -8,12 +8,14 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use flow_core::parse;
-use flow_runner::{preflight, Approver, PreflightError, RunOptions};
+use flow_core::{parse, to_markdown, Flow, Graph, NodeKind};
+use flow_runner::{preflight, PreflightError, RunOptions};
 use serde::{Deserialize, Serialize};
 
 use crate::library::Library;
+use crate::rights::{rights_of, said};
 use crate::roles::fill_roles;
+use crate::run::alone_options;
 use crate::settings::Settings;
 use crate::system::{Job, Scheduler};
 
@@ -78,6 +80,29 @@ impl When {
         let when = When::Hours { hours };
         when.check()?;
         Ok(when)
+    }
+
+    /// `daily 09:00`, `09:00`, `mon@09:00`, `every 4 hours` or `hourly`, as a model writes it.
+    pub fn from_words(text: &str) -> Result<Self, ScheduleError> {
+        let small = text.to_lowercase();
+        let words: Vec<&str> = small
+            .split_whitespace()
+            .filter(|word| !["daily", "weekly", "every", "at", "on"].contains(word))
+            .collect();
+        let bad = || {
+            ScheduleError::BadWhen(format!(
+                "`{text}` must be like daily 09:00, mon@09:00 or every 4 hours"
+            ))
+        };
+        match words.as_slice() {
+            ["hour" | "hourly"] => When::every_hours(1),
+            [day] if day.contains('@') => When::weekly(day),
+            [time] if time.contains(':') => When::daily(time),
+            ["day", time] => When::daily(time),
+            [hours, "hours" | "hour"] => When::every_hours(hours.parse().map_err(|_| bad())?),
+            [day, time] => When::weekly(&format!("{day}@{time}")),
+            _ => Err(bad()),
+        }
     }
 
     /// For values that did not come through the constructors, such as JSON.
@@ -161,22 +186,12 @@ pub struct Schedule {
 
 impl Schedule {
     pub(crate) fn options(&self) -> RunOptions {
-        RunOptions {
-            ready: Default::default(),
-            inputs: self.inputs.clone(),
-            workdir: self.workdir.clone(),
-            user_settings: self.user_settings,
-            // Nobody is there to see what a hook does in an unattended run.
-            hooked: None,
-            approve: self.auto_approve.then(Approver::auto),
-            timeout: None,
-            connectors: Default::default(),
-            on_limit: None,
-            keep_sessions: true,
-            resume: Default::default(),
-            tools: None,
-            serve: Some(crate::bridged()),
-        }
+        alone_options(
+            self.inputs.clone(),
+            self.workdir.clone(),
+            self.user_settings,
+            self.auto_approve,
+        )
     }
 }
 
@@ -201,6 +216,37 @@ impl Schedules {
         }
     }
 
+    /// Checks everything `add` would, and gives the flow as it would run, with the flows it
+    /// calls filled in, and the text that would be kept.
+    pub(crate) fn check(&self, new: &NewSchedule) -> Result<(Flow, String), ScheduleError> {
+        new.when.check()?;
+        let workdir = std::path::absolute(&new.workdir)?;
+        if !workdir.is_dir() {
+            return Err(ScheduleError::NotAFolder(workdir));
+        }
+        let mut flow = parse(&new.flow_text).map_err(|e| ScheduleError::BadFlow(e.to_string()))?;
+        let given = flow.clone();
+        // Checked as it will run. What is copied is the text as it was given, or with the
+        // flows it calls filled in, so that editing those cannot change what runs unattended.
+        Library::new(&self.data)
+            .expand(&mut flow)
+            .map_err(ScheduleError::BadFlow)?;
+        let kept = match flow == given {
+            true => new.flow_text.clone(),
+            false => to_markdown(&flow).map_err(|e| ScheduleError::BadFlow(e.to_string()))?,
+        };
+        let mut filled = flow.clone();
+        fill_roles(&mut filled, &Settings::load(&self.data));
+        let options = alone_options(
+            new.inputs.clone(),
+            workdir,
+            new.user_settings,
+            new.auto_approve,
+        );
+        preflight(&filled, &options)?;
+        Ok((flow, kept))
+    }
+
     /// Checks that the flow can run with nobody there, copies it, and asks the
     /// system to start `program` at the chosen times.
     pub fn add(
@@ -209,17 +255,8 @@ impl Schedules {
         program: &Path,
         scheduler: &impl Scheduler,
     ) -> Result<Schedule, ScheduleError> {
-        new.when.check()?;
+        let (flow, kept) = self.check(&new)?;
         let workdir = std::path::absolute(&new.workdir)?;
-        if !workdir.is_dir() {
-            return Err(ScheduleError::NotAFolder(workdir));
-        }
-        let mut flow = parse(&new.flow_text).map_err(|e| ScheduleError::BadFlow(e.to_string()))?;
-        // Checked as it will run. What is copied is the text as it was given.
-        Library::new(&self.data)
-            .expand(&mut flow)
-            .map_err(ScheduleError::BadFlow)?;
-        fill_roles(&mut flow, &Settings::load(&self.data));
 
         let random = uuid::Uuid::new_v4().simple().to_string();
         let schedule = Schedule {
@@ -236,7 +273,6 @@ impl Schedules {
             user_settings: new.user_settings,
             claude: new.claude,
         };
-        preflight(&flow, &schedule.options())?;
 
         let folder = self.folder(&schedule.id);
         fs::create_dir_all(&folder)?;
@@ -256,7 +292,7 @@ impl Schedules {
                 .into_iter()
                 .collect(),
         };
-        let written = fs::write(self.flow_file(&schedule.id), &new.flow_text)
+        let written = fs::write(self.flow_file(&schedule.id), &kept)
             .and_then(|()| {
                 let json = serde_json::to_vec_pretty(&schedule)?;
                 fs::write(folder.join("schedule.json"), json)
@@ -302,6 +338,33 @@ impl Schedules {
         self.folder(id).join("flow.md")
     }
 
+    /// Gives each schedule that runs `changed`, on its own or called from another flow, its
+    /// new version. One that would then do more than it did keeps the old one. Says what was
+    /// done with each, in words.
+    pub(crate) fn renew(&self, changed: &Flow) -> Vec<String> {
+        self.list()
+            .into_iter()
+            .filter_map(|schedule| {
+                let run = format!("The run of {} {}", schedule.flow, schedule.when);
+                match self.renew_one(&schedule, changed)? {
+                    Ok(()) => Some(format!("{run} uses the new version from now on.")),
+                    Err(why) => Some(format!(
+                        "{run} keeps the old version, since {why}. The person can set it up \
+                         again if they want the new one."
+                    )),
+                }
+            })
+            .collect()
+    }
+
+    /// `None` when this schedule does not run `changed`.
+    fn renew_one(&self, schedule: &Schedule, changed: &Flow) -> Option<Result<(), String>> {
+        let file = self.flow_file(&schedule.id);
+        let old = fs::read_to_string(&file).ok()?;
+        let outcome = renewed(&self.data, &old, changed, &schedule.options())?;
+        Some(outcome.and_then(|text| fs::write(&file, text).map_err(|e| e.to_string())))
+    }
+
     pub fn remove(&self, id: &str, scheduler: &impl Scheduler) -> Result<(), ScheduleError> {
         if !is_id(id) || !self.folder(id).is_dir() {
             return Err(ScheduleError::NoSuchSchedule(id.into()));
@@ -314,6 +377,72 @@ impl Schedules {
     fn folder(&self, id: &str) -> PathBuf {
         self.data.join("schedules").join(id)
     }
+}
+
+/// What a copy of a flow that runs on its own becomes now that `changed` was written: its new
+/// text, or why it keeps the old one, which it does when the new one would do more than the
+/// old one did. `None` when the copy neither is that flow nor calls it.
+pub(crate) fn renewed(
+    data: &Path,
+    old: &str,
+    changed: &Flow,
+    options: &RunOptions,
+) -> Option<Result<String, String>> {
+    let old = parse(old).ok()?;
+    let mut new = match same_name(&old.meta.name, &changed.meta.name) {
+        true => changed.clone(),
+        false => {
+            let mut again = old.clone();
+            if !empty_calls(&mut again.graph, &changed.meta.name) {
+                return None;
+            }
+            again
+        }
+    };
+    Some((|| {
+        let library = Library::new(data);
+        library.expand(&mut new)?;
+        let mut before = old.clone();
+        library.expand(&mut before)?;
+        let had: Vec<String> = rights_of(&before).into_iter().map(|r| r.key).collect();
+        let mut gained = rights_of(&new);
+        gained.retain(|r| !had.contains(&r.key));
+        if !gained.is_empty() {
+            return Err(format!(
+                "the new one would also {}",
+                said(&gained).join("; ")
+            ));
+        }
+        let text = to_markdown(&new).map_err(|e| e.to_string())?;
+        fill_roles(&mut new, &Settings::load(data));
+        preflight(&new, options).map_err(|e| e.to_string())?;
+        Ok(text)
+    })())
+}
+
+pub(crate) fn same_name(a: &str, b: &str) -> bool {
+    a.trim().to_lowercase() == b.trim().to_lowercase()
+}
+
+/// Empties each call to `name`, at any depth, so that it is filled in again. `false` when
+/// there is none.
+fn empty_calls(graph: &mut Graph, name: &str) -> bool {
+    let mut found = false;
+    for node in &mut graph.nodes {
+        match &mut node.kind {
+            NodeKind::Flow(step) => {
+                if step.calls.as_deref().is_some_and(|c| same_name(c, name)) {
+                    step.body = Graph::default();
+                    found = true;
+                } else {
+                    found |= empty_calls(&mut step.body, name);
+                }
+            }
+            NodeKind::Loop(looped) => found |= empty_calls(&mut looped.body, name),
+            _ => {}
+        }
+    }
+    found
 }
 
 /// `fa-1a2b3c4d`

@@ -108,8 +108,11 @@ impl Talk {
         }
         if !self.toolbox_free(name) {
             let shown = claude_name(TOOLBOX_SERVER, name);
-            if let Reply::Deny(why) = self.ask(&shown, input, events).await {
-                return Some(Err(why.trim().trim_end_matches('.').to_string()));
+            match self.ask(&shown, input, events).await {
+                Reply::Allow => {}
+                Reply::Deny(why) => return Some(Err(why.trim().trim_end_matches('.').to_string())),
+                // Sent back to be changed: not done, and not a no.
+                Reply::Revise(words) => return Some(Ok(words)),
             }
         }
         Some(Ok(match toolbox.call(name, input.clone()).await {

@@ -31,6 +31,7 @@ fn a_new_install_has_sensible_settings() {
     // It runs third-party code, so a person turns it on.
     assert!(!settings.token_saver);
     assert!(settings.recent_folders.is_empty());
+    assert!(settings.favorite_models.is_empty());
 }
 
 #[test]
@@ -46,6 +47,7 @@ fn saved_settings_come_back() {
         monthly_limit_usd: Some(40.0),
         reading_model: Some("claude-haiku-4-5".into()),
         recent_folders: vec!["work".into(), "play".into()],
+        favorite_models: vec!["ollama:qwen3:8b".into(), "sonnet".into()],
         ..Settings::default()
     };
 
@@ -65,6 +67,7 @@ fn the_window_and_the_file_use_the_same_names() {
     assert!(text.contains(r#""dailyLimitUsd":null"#), "{text}");
     assert!(text.contains(r#""monthlyLimitUsd":null"#), "{text}");
     assert!(text.contains(r#""recentFolders":[]"#), "{text}");
+    assert!(text.contains(r#""favoriteModels":[]"#), "{text}");
     assert!(!text.contains("appInstructions"), "{text}");
     assert!(!text.contains("pinnedApps"), "{text}");
 }

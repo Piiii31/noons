@@ -1400,3 +1400,52 @@ fn openrouters_free_router_costs_nothing() {
     let spent = prices.cost(Provider::OpenRouter, "openrouter/free", 40_000, 4_000);
     assert_eq!(spent, 0.0);
 }
+
+#[tokio::test]
+async fn a_flow_sent_back_with_changes_is_not_run_and_is_not_a_no() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = serve(vec![
+        calls("run_flow", json!({"name": "research"})),
+        says("Changing it."),
+    ]);
+    let flows = Arc::new(Flows::default());
+    let mut asked_for = request("go", "ollama:m", dir.path());
+    asked_for.toolbox = Some(flows.clone());
+    let (result, _) = talk(
+        &chat(&fake, Provider::Ollama, None),
+        asked_for,
+        vec![Reply::Revise(
+            "Add a check step, then send it again.".into(),
+        )],
+    )
+    .await;
+    let result = result.unwrap();
+    assert!(flows.calls.lock().unwrap().is_empty());
+    // It is to try again, so it is not counted as refused, and hears the words as they are.
+    assert!(result.denials.is_empty(), "{:?}", result.denials);
+    let said = told(&fake, 1);
+    assert!(
+        said.contains("Add a check step, then send it again."),
+        "{said}"
+    );
+    assert!(!said.contains("Permission denied"), "{said}");
+}
+
+#[tokio::test]
+async fn a_change_sent_back_is_not_made() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = serve(vec![
+        calls("Write", json!({"file_path": "b.txt", "content": "new"})),
+        says("ok"),
+    ]);
+    talk(
+        &chat(&fake, Provider::Ollama, None),
+        request("go", "ollama:m", dir.path()),
+        vec![Reply::Revise("Call it c.txt.".into())],
+    )
+    .await
+    .0
+    .unwrap();
+    assert!(!dir.path().join("b.txt").exists());
+    assert!(told(&fake, 1).contains("Call it c.txt."));
+}

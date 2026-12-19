@@ -24,6 +24,9 @@ pictures.
 
 ## The desktop app in detail
 
+While it loads, a small window with the logo sits in the middle of the screen;
+then Noon takes its place, at full size.
+
 It opens on **Home**: a box where you type what the flow should do, a short setup
 list (a model that works, a working folder, your first run, and GitHub if you
 want it), four ways to start, your favorite flows, recent runs and templates.
@@ -134,7 +137,23 @@ In the app you can:
 - connect GitHub once (make a token there, paste it in Settings) and publish a
   flow as a secret or public Gist, to send as a link. You read the exact text
   first, and the token stays in your system keychain;
-- schedule it to run every day, every week or every few hours.
+- make it run on its own (**Schedule**): every day, every week or every few
+  hours, after another flow ends, or when a file arrives in a folder.
+
+**One chat can build and look after several flows.** On **New**, a job with
+several parts becomes several flows and one that calls them. Before writing one,
+Noon looks at the flows you already have. Ask for a fix and it changes the flow
+that does that job, under the same name, keeps the version before in a `.old`
+folder beside it, and leaves the others alone. When a step needs a skill or a
+connector you do not have, it offers to look, shows you what it found, and adds
+it only after your yes. It can also set a flow to run on its own: at set times,
+after another flow ends well (which hands on its result), or when a new file
+arrives in a folder (which hands over the file, while Noon is open). It asks you
+first every time. Such a run cannot stop to ask you anything, and you remove it
+on the **Schedules** page. To have flows work without internet, say so, or pick
+**This computer** under **Which models steps may use** in Settings: steps then
+use only Ollama or LM Studio, and the flows that need nothing else say *works
+offline* under **Flows**.
 
 **Share** puts the whole flow on your clipboard as markdown, ready to send, or
 saves it as a file. Skills installed through Noon are written into the file
@@ -212,8 +231,8 @@ A name with no prefix is Claude, so every older flow works as before.
 | `ollama:`, `lmstudio:`, `local:` | A server on your computer (or your network) | the server running; no key |
 | `openai:`, `anthropic:`, `openrouter:`, `deepseek:`, `groq:`, `mistral:` | The provider's API | an API key |
 
-Set them up in the app, on **Settings > Other models** (the model list of a step
-ends with **Add other models…**, which goes there). Each provider is a tile with
+Set them up in the app, on **Settings > Other models** (the window a model is
+chosen in has **Add other models…**, which goes there). Each provider is a tile with
 its logo and one word on its state (**Ready**, **Needs a key**, **Not
 installed**...), in three groups: programs with their own sign-in, models on your
 computer, and companies with an API key. Choose a tile and it opens under its
@@ -248,7 +267,7 @@ idea is from [Hermes Agent](https://github.com/NousResearch/hermes-agent), writt
 again in Rust here; nothing of its code is used.)
 
 The chat on the Agent panel works with any of these models too. Pick one from the
-model chip under the box, or search every model with **Search all models…**. A
+model chip under the box, which opens the window every model is chosen in. A
 model Noon runs itself reads and searches the folder by itself, asks you
 before it changes a file, runs a command or opens a page, keeps a list of its own
 steps, can hand a wide search to a helper that only looks, and can load your skills
@@ -265,6 +284,15 @@ flow before it is saved or run. A small one-step change is simply done. For this
 a model is told the names and short descriptions of your installed skills. Small
 free models may need a few tries, and may make up details you did not give, so
 read what they made.
+
+**A suggested flow is shown as a canvas.** Where a model asks to save a flow or
+start a mission, the card shows its steps and lines, with the full text one press
+away. **Preview and change** opens it large: read and rewrite what each step is
+told, add or remove steps, draw or cut lines, pin comments to steps, and say what
+you want done with the whole of it. **Send** gives the model your changes and
+comments as a plain list, which you can read before it goes. It reworks the flow
+and asks again with a new canvas. Nothing is saved until you press **Allow**; if
+you do that with changes not sent, the button says that it leaves them out.
 
 A model that cannot use tools through its server is told what there is and asks in
 words, which Noon reads in the ways small models write it. Ollama is asked for
@@ -291,13 +319,30 @@ CLI, Codex CLI and OpenCode the plan card becomes a flow you can read first.
 chat and when you ask for a new flow, show the models of the providers you have
 set up, with their maker's mark. For OpenRouter they come from its own list, free
 ones and ones that can use tools first, each with a line such as "Free · Tools ·
-262k"; **Search all models…** can narrow them down by maker. Makers that have a
+262k"; Gemini CLI, Codex and OpenCode list their free and paid ones too.
+**Filter by price and maker…** narrows them down. Makers that have a
 logo in the app show it; the rest get a letter tile in a colour of their own, since
 the app does not download logos. When you ask for a new flow you choose the model
 that plans it and whether it should **Plan first** or **Build it now**; building
 at once still stops to show the plan when it needs a skill or a tool you have not
-agreed to. The model that reads skills is chosen on the skill card in the chat as
-well as in Settings. Under a step's **Connectors**, Claude Code lists the servers
+agreed to.
+
+Wherever a model is chosen, a window opens with a box to search in. Press the star
+beside a model to keep it under **Favorites**, at the top. The choice that follows
+Settings stands alone above them all. The model that searches skills for your steps
+is chosen on the Skills screen, on the skill card in the chat, or in Settings.
+
+**What a model reads and writes** is said under its name, such as "Reads text and
+images · Writes text", where its maker or its provider's list says: OpenRouter,
+Mistral, Ollama and OpenCode say it, and Claude, Gemini and Codex are kept by
+Noon from the makers' pages. Where nothing says, nothing is claimed. Type
+"images" in the search box to see the ones that can look at pictures. Mention a
+picture (`@screenshot.png`) to a model that reads only text and the chat warns you
+before you send. A model Noon runs itself is sent the pictures you mention, and
+sees one it reads with its own tool; a server that will not take a picture is
+asked again without it, and the model is told it cannot see it.
+
+ Under a step's **Connectors**, Claude Code lists the servers
 it already has in your own Claude Code setup, so adding one is a press; other
 models are shown the open registry of connectors instead. (Connectors that come
 from Claude Code's plugin marketplace, or from a claude.ai account, are not read
@@ -387,9 +432,14 @@ flowagent schedule remove <id>
 
 Schedules use your system's own scheduler: Task Scheduler on Windows, launchd on
 macOS, crontab on Linux. A schedule keeps a copy of the flow, so changing the
-file later does not change what runs on its own. The computer has to be on and
+file later does not change what runs on its own (a fix Noon makes in the chat
+does, unless the new version would be allowed to do more). The computer has to be on and
 you have to be signed in. A flow with a checkpoint can only be scheduled with
 `--auto-approve`.
+
+In the app a flow can also start after another one ends well, or for each new
+file in a folder while Noon is open: at most 4 flows in a chain, and 20 runs an
+hour for a folder.
 
 Run history is kept on your computer, with the inputs and every step's output.
 Only the newest 500 runs are kept. Set `FLOWAGENT_DATA` to choose where.
@@ -624,7 +674,8 @@ permissions, act on your computer.
   can run. Its are the only ones loaded: your settings and the folder's are
   still left out, and skills' hooks are still removed. It is third-party code
   that runs as you.
-- `@file` in a prompt does not attach the file.
+- `@file` in a prompt does not attach the file, except that a model Noon runs
+  itself is sent a mentioned picture that the step is allowed to read.
 - Steps are not given your git status, memory notes or `CLAUDE.md` files. They
   do know the working folder's path, your operating system and the date.
 - Claude Code also tells every step your account email. Noon tells steps

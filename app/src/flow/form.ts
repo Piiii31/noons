@@ -52,8 +52,19 @@ export function savedLabel(
   return `Saved ${Math.floor(seconds / 86_400)}d ago`;
 }
 
+/** The input of a flow that gets what starts it on its own: the new file, or the result of
+    the flow before. As Rust chooses it. */
+export function receiverOf(inputs: Input[], on: "after" | "folder"): string | null {
+  const kinds = on === "after" ? ["text", "url"] : ["file", "path", "pdf", "image", "text"];
+  const first = (must: boolean) =>
+    kinds
+      .map((kind) => inputs.find((input) => input.kind === kind && (!must || (input.required && input.default === null))))
+      .find(Boolean)?.name;
+  return first(true) ?? first(false) ?? null;
+}
+
 export interface ScheduleForm {
-  every: When["every"];
+  every: When["every"] | "after" | "folder";
   hours: number;
   /** `HH:MM`, as a time field gives it. */
   time: string;
@@ -62,6 +73,7 @@ export interface ScheduleForm {
 }
 
 export function whenFrom(form: ScheduleForm): When | null {
+  if (form.every === "after" || form.every === "folder") return null;
   if (form.every === "hours") return { every: "hours", hours: form.hours };
   const match = /^(\d{1,2}):(\d{2})/.exec(form.time);
   if (!match) return null;

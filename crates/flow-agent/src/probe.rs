@@ -185,6 +185,34 @@ fn get(agent: &ureq::Agent, url: &str, key: Option<&str>) -> Result<Value, WireE
     serde_json::from_str(&text).map_err(|e| WireError::Read(e.to_string()))
 }
 
+fn post(
+    agent: &ureq::Agent,
+    url: &str,
+    key: Option<&str>,
+    body: &Value,
+) -> Result<Value, WireError> {
+    let mut request = agent.post(url).header("Content-Type", "application/json");
+    if let Some(key) = key {
+        request = request.header("Authorization", format!("Bearer {key}"));
+    }
+    let mut response = request
+        .send(body.to_string().as_str())
+        .map_err(|e| WireError::Reach(e.to_string()))?;
+    let code = response.status().as_u16();
+    let text = response
+        .body_mut()
+        .read_to_string()
+        .map_err(|e| WireError::Read(e.to_string()))?;
+    if !(200..300).contains(&code) {
+        return Err(WireError::Status {
+            code,
+            body: text.chars().take(300).collect(),
+            retry_after: None,
+        });
+    }
+    serde_json::from_str(&text).map_err(|e| WireError::Read(e.to_string()))
+}
+
 /// One model a server offers, with what its list says about it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -202,6 +230,39 @@ pub struct ModelInfo {
     /// Dollars for a million tokens read, when the list gives a price.
     pub input_price: Option<f64>,
     pub output_price: Option<f64>,
+    /// What using it takes, said in place of a price: a plan, or a kind of key.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// What it reads: `text`, `image`, `pdf`, `file`, `audio`, `video`. Empty when
+    /// its list does not say.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub takes: Vec<String>,
+    /// What it writes, in the same words.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub gives: Vec<String>,
+}
+
+/// What a model takes that reads words, and pictures too when it can see.
+fn words_and_maybe_pictures(sees: bool) -> Vec<String> {
+    let kinds: &[&str] = if sees { &["text", "image"] } else { &["text"] };
+    kinds.iter().map(|kind| kind.to_string()).collect()
+}
+
+/// What a list says a model reads and writes: OpenRouter names both, Mistral says
+/// whether a model can see. Nothing is claimed for a list that says neither.
+fn reads_and_writes(one: &Value) -> (Vec<String>, Vec<String>) {
+    let kinds = |list: &Value| -> Vec<String> {
+        let list = list.as_array().into_iter().flatten();
+        list.filter_map(Value::as_str).map(str::to_string).collect()
+    };
+    let takes = kinds(&one["architecture"]["input_modalities"]);
+    if !takes.is_empty() {
+        return (takes, kinds(&one["architecture"]["output_modalities"]));
+    }
+    match one["capabilities"]["vision"].as_bool() {
+        Some(sees) => (words_and_maybe_pictures(sees), vec!["text".into()]),
+        None => (Vec::new(), Vec::new()),
+    }
 }
 
 /// A price per token, as text or a number, in dollars for a million tokens.
@@ -236,7 +297,10 @@ fn model_in(provider: Provider, one: &Value) -> Option<ModelInfo> {
         .as_u64()
         .or_else(|| one["context_window"].as_u64())
         .or_else(|| one["top_provider"]["context_length"].as_u64());
+    let (takes, gives) = reads_and_writes(one);
     Some(ModelInfo {
+        takes,
+        gives,
         free: provider.is_local() || id.ends_with(":free") || priced_free,
         id,
         name,
@@ -244,6 +308,7 @@ fn model_in(provider: Provider, one: &Value) -> Option<ModelInfo> {
         context,
         input_price,
         output_price,
+        note: None,
     })
 }
 
@@ -272,25 +337,44 @@ pub fn catalog(
     let address = address.trim_end_matches('/');
     let agent = agent(15);
     let common = get(&agent, &format!("{address}/models"), key);
-    let models = match &common {
+    let mut models = match &common {
         Ok(value) => models_in(provider, value),
         Err(_) => Vec::new(),
     };
-    if !models.is_empty() {
-        return Ok(models);
-    }
     if provider == Provider::Ollama {
         let root = address.strip_suffix("/v1").unwrap_or(address);
-        if let Ok(value) = get(&agent, &format!("{root}/api/tags"), key) {
-            let models = models_in(provider, &value);
-            if !models.is_empty() {
-                return Ok(models);
+        if models.is_empty() {
+            if let Ok(value) = get(&agent, &format!("{root}/api/tags"), key) {
+                models = models_in(provider, &value);
             }
         }
+        ask_what_they_see(root, key, &mut models);
+    }
+    if !models.is_empty() {
+        return Ok(models);
     }
     match common {
         Ok(_) => Ok(Vec::new()),
         Err(error) => Err(explain(provider, address, &error)),
+    }
+}
+
+/// How many of Ollama's models are asked what they can do.
+const MOST_ASKED: usize = 100;
+
+/// Ollama's list says nothing of what a model can see, but it says so for one
+/// model at a time. A server that cannot answer is asked only once.
+fn ask_what_they_see(root: &str, key: Option<&str>, models: &mut [ModelInfo]) {
+    let agent = agent(5);
+    for model in models.iter_mut().take(MOST_ASKED) {
+        let body = json!({ "model": model.id });
+        let Ok(about) = post(&agent, &format!("{root}/api/show"), key, &body) else {
+            return;
+        };
+        if let Some(can) = about["capabilities"].as_array() {
+            model.takes = words_and_maybe_pictures(can.iter().any(|name| name == "vision"));
+            model.gives = vec!["text".into()];
+        }
     }
 }
 

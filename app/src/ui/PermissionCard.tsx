@@ -1,5 +1,11 @@
+import { useState } from "react";
 import { askWords, flowTool, type ChatItem } from "../flow/chat";
+import { draftWords, followUpWords, hasWork, workSummary, type Draft, type Noun } from "../flow/draft";
 import { Answer } from "./Answer";
+import { Changes, useReplaced } from "./draft/Changes";
+import { Suggested } from "./draft/Suggested";
+import { useSuggestion, type Source, type Suggestion } from "./draft/useSuggestion";
+import { showToast } from "./kit/toasts";
 
 type Ask = Extract<ChatItem, { type: "ask" }>;
 
@@ -9,44 +15,77 @@ const COMMANDS = ["Bash", "PowerShell"];
 const ANSWERS = {
   allowed: "Allowed",
   denied: "Denied",
+  revised: "Sent back with changes",
   unanswered: "Not answered",
   elsewhere: "Answered on another device",
 };
 
+const words = (value: unknown) => (typeof value === "string" ? value : "");
+const piecesOf = (ask: Ask) =>
+  Array.isArray(ask.input.pieces) ? (ask.input.pieces as Record<string, unknown>[]) : [];
+
+/** The flow a question is about, when it is about one that can be drawn. */
+function sourceOf(ask: Ask): Source {
+  const flow = flowTool(ask.tool);
+  if (flow === "write_flow") return { file: words(ask.input.markdown) };
+  if (flow === "propose_mission" && piecesOf(ask).length > 0) return { mission: ask.input };
+  return null;
+}
+
+/** What a drawn suggestion needs to be drawn and changed. */
+interface Drawn {
+  suggestion: Suggestion;
+  who: string;
+  onSend?: (draft: Draft) => Promise<boolean>;
+  picture: boolean;
+}
+
 /** A mission as it is proposed: what will be made, and the pieces it is cut into. */
-function Plan({ ask }: { ask: Ask }) {
-  const words = (value: unknown) => (typeof value === "string" ? value : "");
-  const pieces = Array.isArray(ask.input.pieces) ? (ask.input.pieces as Record<string, unknown>[]) : [];
+function Plan({ ask, drawn }: { ask: Ask; drawn: Drawn }) {
+  const pieces = piecesOf(ask);
+  const reuse = words(ask.input.reuse) && (
+    <p>
+      Takes over <strong>{words(ask.input.reuse)}</strong>, built before on this computer.
+    </p>
+  );
+  if (pieces.length > 0) {
+    return (
+      <div className="ask-mission">
+        {reuse}
+        <Suggested
+          {...drawn}
+          noun="piece"
+          wordsLabel="Read the pieces"
+          words={
+            <ol className="ask-text" tabIndex={0} aria-label="Its pieces">
+              {pieces.map((piece) => {
+                const after = Array.isArray(piece.after) ? piece.after.join(", ") : "";
+                return (
+                  <li key={words(piece.id)}>
+                    {words(piece.title) || words(piece.id)}
+                    {after && <span className="hint"> after {after}</span>}
+                  </li>
+                );
+              })}
+            </ol>
+          }
+        />
+      </div>
+    );
+  }
   return (
     <div className="ask-mission">
       <p>
         <strong>{words(ask.input.name)}</strong>
       </p>
       {words(ask.input.goal) && <p className="selectable">{words(ask.input.goal)}</p>}
-      {words(ask.input.reuse) && (
-        <p>
-          Takes over <strong>{words(ask.input.reuse)}</strong>, built before on this computer.
-        </p>
-      )}
-      {pieces.length > 0 && (
-        <ol className="ask-text" tabIndex={0} aria-label="Its pieces">
-          {pieces.map((piece) => {
-            const after = Array.isArray(piece.after) ? piece.after.join(", ") : "";
-            return (
-              <li key={words(piece.id)}>
-                {words(piece.title) || words(piece.id)}
-                {after && <span className="hint"> after {after}</span>}
-              </li>
-            );
-          })}
-        </ol>
-      )}
+      {reuse}
     </div>
   );
 }
 
 /** Everything the person is asked to allow, in full: nothing is cut off. */
-function Detail({ ask }: { ask: Ask }) {
+function Detail({ ask, drawn }: { ask: Ask; drawn: Drawn }) {
   const text = (key: string) => (typeof ask.input[key] === "string" ? (ask.input[key] as string) : "");
   const block = (content: string, label: string) => (
     <pre className="mono selectable ask-text" tabIndex={0} aria-label={label}>
@@ -88,7 +127,7 @@ function Detail({ ask }: { ask: Ask }) {
     );
   }
   const flow = flowTool(ask.tool);
-  if (flow === "propose_mission") return <Plan ask={ask} />;
+  if (flow === "propose_mission") return <Plan ask={ask} drawn={drawn} />;
   if (flow === "continue_mission") {
     return (
       <p>
@@ -114,7 +153,40 @@ function Detail({ ask }: { ask: Ask }) {
       </>
     );
   }
-  if (flow === "write_flow") return block(text("markdown"), "The flow file that will be saved");
+  if (flow === "schedule_flow" || flow === "add_trigger") {
+    const given = Object.entries((ask.input.inputs ?? {}) as Record<string, unknown>);
+    return (
+      <>
+        <p>
+          The flow <strong>{text("name")}</strong>
+          {flow === "schedule_flow" && `, ${text("when")}`}
+          {text("after") && (
+            <>
+              , after <strong>{text("after")}</strong>
+            </>
+          )}
+          {text("folder") && (
+            <>
+              , for each new file in <span className="mono">{text("folder")}</span>
+            </>
+          )}
+        </p>
+        {given.length > 0 &&
+          block(given.map(([key, value]) => `${key}: ${typeof value === "string" ? value : JSON.stringify(value)}`).join("\n"), "What it is given")}
+        <p className="hint">It runs with nobody watching, and spends what its steps cost each time.</p>
+      </>
+    );
+  }
+  if (flow === "write_flow") {
+    return (
+      <Suggested
+        {...drawn}
+        noun="step"
+        wordsLabel="Read the whole file"
+        words={block(text("markdown"), "The flow file that will be saved")}
+      />
+    );
+  }
   if (ask.tool === "WebFetch") return block(text("url"), "The address");
   if (ask.tool === "WebSearch") return block(text("query"), "The search");
   return block(JSON.stringify(ask.input, null, 2), "What it will be given");
@@ -143,20 +215,56 @@ export function PermissionCard(props: {
   /** What happens once a plan is approved, in a line. */
   goesOn?: string;
   onAnswer: (id: string, allowed: boolean, always?: boolean) => void;
+  /** A person's unsent work on suggested flows, kept while they look elsewhere. */
+  drafts?: Map<string, Draft>;
+  /** Sends a suggestion back with changes. False when the question no longer waits. */
+  onRevise?: (id: string, words: string) => Promise<boolean>;
+  /** Says something more about a suggestion that has been answered. */
+  onFollowUp?: (words: string) => void;
 }) {
   const { ask, who = "Claude", goesOn = "" } = props;
   const plan = ask.tool === "ExitPlanMode";
   const mission = ["propose_mission", "continue_mission"].includes(flowTool(ask.tool) ?? "");
   const wants = plan ? `${who} has a plan` : `${who} wants to ${askWords(ask.tool)}`;
+  const suggestion = useSuggestion(sourceOf(ask), ask.id, props.drafts);
+  const { before, draft } = suggestion;
+  const noun: Noun = mission ? "piece" : "step";
+  // A flow written over a saved one is read beside it while the question waits.
+  const overwrites = flowTool(ask.tool) === "write_flow" && ask.input.overwrite === true;
+  const replaced = useReplaced(overwrites && !ask.answer && before ? before.meta.name : null);
+  /** Whether the person has changed or said something that is not sent. */
+  const unsent = !ask.answer && !!props.onRevise && !!before && !!draft && hasWork(before, draft);
+  const [opened, setOpened] = useState(false);
+
+  /** While the question waits, the changes are its answer; afterwards, the next message. */
+  const send = async (changed: Draft) => {
+    if (!before) return false;
+    const said = draftWords(before, changed, noun);
+    if (!ask.answer) {
+      const taken = (await props.onRevise?.(ask.id, said)) === true;
+      if (!taken) showToast({ kind: "error", text: "That question no longer waits, so nothing was sent." });
+      return taken;
+    }
+    props.onFollowUp!(followUpWords(before.meta.name, said, ask.answer === "allowed", noun));
+    suggestion.reset();
+    showToast({ kind: "info", text: `Your changes were sent to ${who}.` });
+    return true;
+  };
+  const drawn: Drawn = {
+    suggestion,
+    who,
+    onSend: (ask.answer ? props.onFollowUp : props.onRevise) ? send : undefined,
+    picture: !ask.answer || opened,
+  };
 
   if (ask.answer) {
     return (
-      <details className="ask-done">
+      <details className="ask-done" onToggle={(e) => e.target === e.currentTarget && setOpened(e.currentTarget.open)}>
         <summary>
           {ANSWERS[ask.answer]}: {plan ? "the plan" : askWords(ask.tool)}{" "}
           {!plan && <span className="mono">{ask.summary}</span>}
         </summary>
-        <Detail ask={ask} />
+        <Detail ask={ask} drawn={drawn} />
         <Wants wants={ask.wants} />
       </details>
     );
@@ -167,7 +275,8 @@ export function PermissionCard(props: {
       <p>
         <strong>{wants}</strong>
       </p>
-      <Detail ask={ask} />
+      <Detail ask={ask} drawn={drawn} />
+      {replaced && before && <Changes before={replaced.saved} after={before} runs={replaced.runs} />}
       <Wants wants={ask.wants} />
       {mission ? (
         <p className="hint">
@@ -190,13 +299,31 @@ export function PermissionCard(props: {
           below.
         </p>
       )}
+      {unsent && (
+        <p className="warn" role="status">
+          Not sent yet: {workSummary(before!, draft!)}.
+        </p>
+      )}
       <div className="mt-2 flex flex-wrap gap-2">
+        {unsent && (
+          <button type="button" className="btn btn-primary" onClick={() => void send(draft!)}>
+            Send my changes
+          </button>
+        )}
         <button
           type="button"
-          className={`btn ${ask.risky ? "btn-danger" : "btn-primary"}`}
+          className={`btn ${ask.risky ? "btn-danger" : unsent ? "" : "btn-primary"}`}
           onClick={() => props.onAnswer(ask.id, true)}
         >
-          {plan ? "Approve and go ahead" : mission ? "Approve the mission" : "Allow"}
+          {unsent
+            ? mission
+              ? "Approve it without my changes"
+              : "Save it without my changes"
+            : plan
+              ? "Approve and go ahead"
+              : mission
+                ? "Approve the mission"
+                : "Allow"}
         </button>
         <button type="button" className="btn" onClick={() => props.onAnswer(ask.id, false)}>
           {plan ? "Change the plan" : mission ? "Not now" : "Deny"}

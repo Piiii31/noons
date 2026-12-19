@@ -104,3 +104,15 @@ describe("what Create with AI plans with", () => {
     expect(plannerModel("opus", undefined)).toBe("opus");
   });
 });
+
+describe("on this computer only", () => {
+  it("takes a model running here, and never a key or a program", () => {
+    const local = status("ollama", { needsKey: false });
+    const found = { ollama: ["llama3.1:8b"] };
+
+    expect(standInModel([keyed("openrouter"), program("gemini"), local], { openrouter }, found, "local")).toBe(
+      "ollama:llama3.1:8b",
+    );
+    expect(standInModel([keyed("openrouter")], { openrouter }, {}, "local")).toBeNull();
+  });
+});

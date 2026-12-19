@@ -8,6 +8,8 @@ export interface PickerOption {
   label: string;
   /** A second line, saying what choosing it means. */
   about?: string;
+  /** For a model, what it reads and writes. */
+  io?: string;
   art?: ReactNode;
   /** Options with the same heading are listed together under it. */
   group?: string;

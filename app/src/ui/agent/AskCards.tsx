@@ -24,11 +24,12 @@ export function ConnectorCard({ needs, hand }: { needs: ConnectorNeed[]; hand: C
     <section className="card skill-card" aria-label="Connectors for this flow">
       {needs.map((need) => {
         const there = hand.has(need.step);
+        const where = [need.step && `step ${need.step}`, need.flow && `flow ${need.flow}`].filter(Boolean).join(", ");
         return (
-          <div key={`${need.step} ${need.service}`} className="skill-need">
+          <div key={`${need.flow ?? ""} ${need.step} ${need.service}`} className="skill-need">
             <p>
               <strong>{need.service}</strong>{" "}
-              <span className="hint">{need.for ? `${need.for} (step ${need.step})` : `step ${need.step}`}</span>
+              <span className="hint">{need.for && where ? `${need.for} (${where})` : need.for || where}</span>
             </p>
             {there ? (
               <button type="button" className="btn btn-small" onClick={() => hand.onFind(need)}>

@@ -2,11 +2,11 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use flow_app::providers::{
-    best_models, catalog_with, clean_address, clear_key, find_key_with, keys_with,
-    parse_program_models, program_signed_in, ready_for_plans, save_key, stand_in, statuses,
-    with_catalogs, KeySource, ModelInfo, ProviderStatus,
+    best_models, catalog_with, clean_address, clear_key, find_key_with, keys_with, models_of,
+    parse_opencode_models, parse_program_models, program_signed_in, ready_for_plans, save_key,
+    stand_in, statuses, with_catalogs, with_local_models, KeySource, ModelInfo, ProviderStatus,
 };
-use flow_app::{ModelCost, Settings, Vault};
+use flow_app::{ModelCost, ProviderNote, Settings, Vault};
 use flow_runner::{ClaudeCli, Provider};
 
 #[derive(Default)]
@@ -352,14 +352,8 @@ fn a_paid_provider_cannot_list_its_models_without_a_key() {
 }
 
 #[test]
-fn a_program_that_starts_by_itself_gives_no_list() {
-    let error = catalog_with(
-        &Settings::default(),
-        &Store::default(),
-        Provider::Gemini,
-        no_env,
-    )
-    .unwrap_err();
+fn finding_models_on_a_program_that_prints_none_says_so() {
+    let error = models_of(&Settings::default(), &Store::default(), Provider::Gemini).unwrap_err();
     assert!(error.contains("starts by itself"), "{error}");
 }
 
@@ -461,6 +455,9 @@ fn listed(id: &str) -> ModelInfo {
         context: None,
         input_price: None,
         output_price: None,
+        takes: Vec::new(),
+        gives: Vec::new(),
+        note: None,
     }
 }
 
@@ -646,4 +643,168 @@ fn another_model_stands_in_for_claude_only_on_a_computer_without_claude_code() {
     // The usual model is still one of Claude's: there is nothing to put in its place.
     settings.default_model = Some("sonnet".into());
     assert_eq!(stand_in(&settings, &missing), None);
+}
+
+#[test]
+fn on_this_computer_only_leaves_the_providers_that_are() {
+    let mut settings = Settings {
+        model_cost: ModelCost::Local,
+        ..Default::default()
+    };
+    settings
+        .provider_models
+        .insert("ollama".into(), vec!["llama3.1:8b".into()]);
+    let mut keyed = status("openrouter", "server");
+    keyed.needs_key = true;
+    keyed.has_key = true;
+    // One with nothing found on it is still said, so that a plan knows there is none.
+    let ready = ready_for_plans(
+        &settings,
+        &[
+            keyed,
+            status("ollama", "server"),
+            status("lmstudio", "server"),
+        ],
+    );
+    let ids: Vec<_> = ready.iter().map(|one| one.id.as_str()).collect();
+    assert_eq!(ids, ["ollama", "lmstudio"]);
+}
+
+#[test]
+fn gemini_and_codex_offer_their_free_and_paid_models() {
+    let (settings, vault) = (Settings::default(), Store::default());
+    for (provider, free, paid) in [
+        (
+            Provider::Gemini,
+            "gemini-3.8-flash",
+            "gemini-3.1-pro-preview",
+        ),
+        (Provider::Codex, "gpt-6-luna", "gpt-6.3-astra"),
+    ] {
+        let list = catalog_with(&settings, &vault, provider, no_env).unwrap();
+        let find = |id: &str| list.iter().find(|model| model.id == id).unwrap();
+        assert!(find(free).free, "{free}");
+        assert!(!find(paid).free, "{paid}");
+        // Each says what using it takes: a price, or the plan or key it needs.
+        assert!(list
+            .iter()
+            .all(|model| model.note.is_some() || model.input_price.is_some()));
+        assert!(list.iter().all(|model| model.tools == Some(true)));
+        // All of them read pictures and write text, by the makers' own pages.
+        assert!(
+            list.iter()
+                .all(|model| model.takes.iter().any(|kind| kind == "image")
+                    && model.gives == ["text"])
+        );
+    }
+}
+
+#[test]
+fn opencode_says_which_of_its_models_are_free() {
+    // What `opencode models --verbose` prints: a name, then what is known of it.
+    let text = r#"opencode/big-pickle
+{
+  "name": "Big Pickle",
+  "cost": { "input": 0, "output": 0 },
+  "limit": { "context": 200000 },
+  "capabilities": {
+    "toolcall": true,
+    "input": { "text": true, "audio": false, "image": true, "video": false, "pdf": true },
+    "output": { "text": true, "audio": false, "image": false, "video": false, "pdf": false }
+  },
+  "options": { "also": "not/a-model" }
+}
+opencode-go/glm-5.3
+{
+  "name": "GLM-5.3",
+  "cost": { "input": 1.4, "output": 4.4 },
+  "capabilities": { "toolcall": false }
+}
+openai/gpt-5
+"#;
+    let list = parse_opencode_models(text);
+    let ids: Vec<&str> = list.iter().map(|model| model.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        ["opencode/big-pickle", "opencode-go/glm-5.3", "openai/gpt-5"]
+    );
+    assert_eq!((list[0].name.as_str(), list[0].free), ("Big Pickle", true));
+    assert_eq!(
+        (list[0].tools, list[0].context),
+        (Some(true), Some(200_000))
+    );
+    assert_eq!((list[1].free, list[1].tools), (false, Some(false)));
+    assert_eq!(
+        (list[1].input_price, list[1].output_price),
+        (Some(1.4), Some(4.4))
+    );
+    // Where no details are given, the name is all there is, and nothing is claimed.
+    assert_eq!(
+        (list[2].name.as_str(), list[2].free),
+        ("openai/gpt-5", false)
+    );
+    assert_eq!((list[2].tools, list[2].input_price), (None, None));
+    // What each reads and writes, where it says.
+    assert_eq!(list[0].takes, ["text", "image", "pdf"]);
+    assert_eq!(list[0].gives, ["text"]);
+    assert!(list[1].takes.is_empty() && list[2].takes.is_empty());
+}
+
+#[test]
+fn a_short_list_is_not_taken_for_every_model_a_program_has() {
+    let notes = ["gemini", "codex", "opencode"]
+        .map(|id| ProviderNote {
+            id: id.into(),
+            cost: ModelCost::Free,
+            ..Default::default()
+        })
+        .to_vec();
+    let with = with_catalogs(notes, |_| Ok(vec![model("a/b", true, Some(true), None)]));
+
+    // The best of them are still named.
+    assert!(with.iter().all(|note| note.models == ["a/b"]));
+    // Gemini's and Codex's lists are Noon's own and short: another name is not wrong.
+    assert!(with[0].catalog.is_empty() && with[1].catalog.is_empty());
+    assert_eq!(with[2].catalog, ["a/b"]);
+}
+
+#[test]
+fn the_chat_learns_of_the_local_models_it_can_use() {
+    let settings = Settings::default();
+    let note = |id: &str, models: &[&str]| ProviderNote {
+        id: id.into(),
+        models: models.iter().map(|name| name.to_string()).collect(),
+        ..Default::default()
+    };
+    // Nothing was saved with "Find models": the running server is asked.
+    let with = with_local_models(
+        vec![note("openrouter", &[])],
+        &settings,
+        Some("ollama:qwen3:8b"),
+        |provider| match provider {
+            Provider::Ollama => Some(vec!["llama3.1:8b".into(), "qwen3:8b".into()]),
+            _ => None,
+        },
+    );
+    let ids: Vec<&str> = with.iter().map(|one| one.id.as_str()).collect();
+    assert_eq!(ids, ["openrouter", "ollama"]);
+    assert_eq!(with[1].models, ["llama3.1:8b", "qwen3:8b"]);
+
+    // A server that does not answer: the model being talked to is still named.
+    let with = with_local_models(Vec::new(), &settings, Some("lmstudio:phi"), |_| None);
+    assert_eq!(with.len(), 1);
+    assert_eq!((with[0].id.as_str(), with[0].models.len()), ("lmstudio", 1));
+
+    // What is known already is not asked for again, and Claude is not a local model.
+    let with = with_local_models(
+        vec![note("ollama", &["a"])],
+        &settings,
+        Some("sonnet"),
+        |provider| {
+            assert_ne!(provider, Provider::Ollama);
+            None
+        },
+    );
+    assert_eq!(with.len(), 1);
+    assert_eq!(with[0].models, ["a"]);
 }

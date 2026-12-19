@@ -5,8 +5,9 @@ import {
   firstProvider,
   makerChoices,
   priceWords,
-  readyProviders,
+  ioWords,
   searchModels,
+  searchProviders,
   shortName,
   toolsWords,
   type ModelInfo,
@@ -14,7 +15,7 @@ import {
   type Searchable,
 } from "../flow/modelSearch";
 import { toolWords } from "../flow/providerState";
-import { joinModel, splitModel, type ProviderId } from "../flow/providers";
+import { joinModel, providerInfo, splitModel, type ProviderId } from "../flow/providers";
 import { ModelMark } from "./art";
 import { MakerArt, ProviderArt } from "./brand";
 import { Dialog } from "./Dialog";
@@ -63,6 +64,7 @@ function Row(props: {
   const { model } = props;
   const tools = toolsWords(model);
   const context = contextWords(model.context);
+  const io = props.provider && ioWords(props.provider, model);
   return (
     <li>
       <button type="button" className="finder-row" aria-pressed={props.chosen} onClick={props.onChoose}>
@@ -70,6 +72,7 @@ function Row(props: {
         <span className="min-w-0 grow">
           <strong className="finder-name">{shortName(model)}</strong>
           {shortName(model) !== model.id && <span className="hint block mono finder-id">{model.id}</span>}
+          {io && <span className="hint block">{io}</span>}
         </span>
         <span className="finder-badges">
           <span className="finder-badge" data-tone={model.free ? "good" : "plain"}>
@@ -248,19 +251,21 @@ export function ModelFinderView(props: ViewProps) {
           <div className="finder-chosen">
             <div className="row">
               <strong className="grow selectable">{chosen.name}</strong>
-              <button
-                type="button"
-                className="btn btn-small"
-                disabled={!where.ready || props.testing}
-                onClick={props.onTest}
-              >
-                {props.testing ? (
-                  <LoaderCircle size={14} className="turning" aria-hidden="true" />
-                ) : (
-                  <Play size={14} aria-hidden="true" />
-                )}{" "}
-                Test it
-              </button>
+              {providerInfo(where.id).reach === "server" && (
+                <button
+                  type="button"
+                  className="btn btn-small"
+                  disabled={!where.ready || props.testing}
+                  onClick={props.onTest}
+                >
+                  {props.testing ? (
+                    <LoaderCircle size={14} className="turning" aria-hidden="true" />
+                  ) : (
+                    <Play size={14} aria-hidden="true" />
+                  )}{" "}
+                  Test it
+                </button>
+              )}
             </div>
             {!where.ready && (
               <p className="warn">{`Add your ${where.label} key in Settings, under Other models, to use it.`}</p>
@@ -320,7 +325,7 @@ export function ModelFinder(props: {
     api.providerStatus().then(
       (statuses) => {
         if (!live) return;
-        const list = readyProviders(statuses);
+        const list = searchProviders(statuses);
         setProviders(list);
         const own = list.find((one) => one.id === had.provider && one.browse);
         setProvider(own ? own.id : firstProvider(list));

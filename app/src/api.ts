@@ -188,6 +188,17 @@ export interface Schedule {
   auto_approve: boolean;
 }
 
+/** What a flow waits for before it starts on its own. */
+export type On = { on: "after"; flow: string } | { on: "folder"; path: string };
+
+export interface FlowTrigger {
+  id: string;
+  flow: string;
+  on: On;
+  on_text: string;
+  workdir: string;
+}
+
 /** A file a step made, as the app reads it: bytes encoded for what a page can show itself, and the start of a text. */
 export interface ArtifactFile {
   name: string;
@@ -209,7 +220,7 @@ export interface RunRecord {
   started: number;
   finished: number | null;
   status: "running" | "paused" | "succeeded" | "failed" | "cancelled";
-  trigger: "manual" | "scheduled";
+  trigger: "manual" | "scheduled" | "after" | "folder";
   workdir: string;
   inputs: Record<string, string>;
   cost_usd: number;
@@ -459,6 +470,8 @@ export interface SavedFlow {
   saved: number;
   /** The file is gone, or is no longer a flow. */
   missing: boolean;
+  /** Every step runs on this computer. */
+  offline?: boolean;
 }
 
 /** Whose token it is. `can_publish` is `null` when GitHub does not say. */
@@ -526,6 +539,8 @@ export const api = {
   defaultFolder: () => invoke<string>("default_folder"),
   /** Opens Windows voice typing, which writes into the box that has the cursor. */
   voiceTyping: () => invoke<void>("voice_typing"),
+  /** The page has what it needs: the main window takes the launch window's place. */
+  appReady: (reduced: boolean) => invoke<void>("app_ready", { reduced }),
   claudeCheck: () => invoke<ClaudeStatus>("claude_check"),
   /** Asks Claude Code what it offers. No model is called. */
   readingModels: () => invoke<ReadingChoices>("reading_models"),
@@ -594,10 +609,15 @@ export const api = {
   saveAnswer: (name: string, text: string) =>
     invoke<string | null>("save_answer", { name, text }),
 
+  flowWorksOffline: (flow: Flow) => invoke<boolean>("flow_works_offline", { flow }),
   scheduleList: () => invoke<Schedule[]>("schedule_list"),
   scheduleAdd: (request: RunRequest & { when: When }) =>
     invoke<Schedule>("schedule_add", { request }),
   scheduleRemove: (id: string) => invoke<void>("schedule_remove", { id }),
+  triggerList: () => invoke<FlowTrigger[]>("trigger_list"),
+  triggerAdd: (request: RunRequest & { on: On; input: string | null }) =>
+    invoke<FlowTrigger>("trigger_add", { request }),
+  triggerRemove: (id: string) => invoke<void>("trigger_remove", { id }),
 
   favoritesList: () => invoke<Favorite[]>("favorites_list"),
   favoriteAdd: (flow: Flow, folder: string) => invoke<Favorite>("favorite_add", { flow, folder }),
@@ -753,6 +773,8 @@ export const api = {
   chatSend: (message: ChatMessage) => invoke<void>("chat_send", { message }),
   chatAnswer: (id: string, allow: boolean, always: boolean) =>
     invoke<boolean>("chat_answer", { id, allow, always }),
+  /** Sends a suggested flow back with what the person wants changed. False when it cannot. */
+  chatRevise: (id: string, words: string) => invoke<boolean>("chat_revise", { id, words }),
   chatStop: () => invoke<boolean>("chat_stop"),
   /** Returns when Remote Control is off again. */
   chatRemoteOn: (message: ChatMessage) => invoke<void>("chat_remote_on", { message }),

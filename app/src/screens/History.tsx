@@ -2,7 +2,7 @@ import { useCallback, useContext, useEffect, useMemo, useState, type FormEvent }
 import { api, type RunRecord } from "../api";
 import { ago, money, shortTokens } from "../flow/form";
 import { helperWords } from "../flow/helpers";
-import { continueAt, filterRuns, isLocked, runCounts, runLabel, toggled, type Which } from "../flow/runs";
+import { continueAt, filterRuns, isLocked, runCounts, runLabel, toggled, type Which, startedBy } from "../flow/runs";
 import { Dialog } from "../ui/Dialog";
 import { Developer } from "../ui/developer";
 import { Given } from "../ui/Given";
@@ -236,9 +236,9 @@ export function History(props: Props) {
                         <span className={run.status === "failed" ? "text-fail" : ""}>{STATUS[run.status]}</span>
                         <span>{ago(run.started, now)}</span>
                         <span>{money(run.cost_usd)}</span>
-                        {run.trigger === "scheduled" && (
+                        {startedBy(run.trigger) && (
                           <span className="run-tag">
-                            <CalendarClock size={13} aria-hidden="true" /> scheduled
+                            <CalendarClock size={13} aria-hidden="true" /> {startedBy(run.trigger)}
                           </span>
                         )}
                         {run.title && <span className="run-flow">{run.flow}</span>}

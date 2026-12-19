@@ -42,6 +42,9 @@ export function splitProposal(text: string): Proposal {
 
 /** A step that would do better with a skill, as Claude asks for it. */
 export interface SkillNeed {
+  /** A saved flow, when the request is not about the flow open beside the chat. */
+  flow?: string;
+  /** Empty when the flow is not written yet. */
   step: string;
   /** A few words to search GitHub with. */
   search: string;
@@ -62,10 +65,11 @@ function needsIn(written: string): SkillNeed[] {
   }
   const word = (value: unknown) => (typeof value === "string" ? value.trim() : "");
   return (Array.isArray(list) ? list : []).flatMap((item: Record<string, unknown> | null) => {
+    const flow = word(item?.flow);
     const step = word(item?.step);
     const search = word(item?.search);
     const repos = Array.isArray(item?.repos) ? item.repos.map(word).filter(Boolean) : [];
-    return step && search ? [{ step, search, repos }] : [];
+    return search ? [{ ...(flow && { flow }), step, search, repos }] : [];
   });
 }
 
@@ -107,6 +111,7 @@ export function splitSkills(text: string): { text: string; needs: SkillNeed[]; w
 
 /** A step that needs a way into a service, as the model asks for it. */
 export interface ConnectorNeed {
+  flow?: string;
   step: string;
   /** The service as people say it: Gmail, Slack. */
   service: string;
@@ -120,9 +125,10 @@ export function splitConnectors(text: string): { text: string; needs: ConnectorN
   const needs = taken.blocks.flatMap((written) => {
     const word = (value: unknown) => (typeof value === "string" ? value.trim() : "");
     return listIn(written).flatMap((item) => {
+      const flow = word(item.flow);
       const step = word(item.step);
       const service = word(item.service);
-      return step && service ? [{ step, service, for: word(item.for) }] : [];
+      return service ? [{ ...(flow && { flow }), step, service, for: word(item.for) }] : [];
     });
   });
   return { text: taken.text, needs: needs.slice(0, MOST_NEEDS), writing: taken.writing };
@@ -152,6 +158,25 @@ function listIn(written: string): Record<string, unknown>[] {
   }
   const items = Array.isArray(value) ? value : [value];
   return items.filter((item): item is Record<string, unknown> => !!item && typeof item === "object" && !Array.isArray(item));
+}
+
+/** Where a request was for, in words. Empty when the flow is not written yet. */
+function place({ step, flow }: { step: string; flow?: string }): string {
+  return [step && `the step "${step}"`, flow && `the flow "${flow}"`].filter(Boolean).join(" of ");
+}
+
+const sameName = (flow?: string) => (flow ? " Save the flow under the same name with `overwrite: true`." : "");
+
+/** What the model is told once a skill it asked for is installed. */
+export function skillAddedWords(name: string, need: { step: string; flow?: string }): string {
+  const where = place(need) || "the step that needs it";
+  return `The skill \`${name}\` is installed. Put \`skills: [${name}]\` on ${where}.${sameName(need.flow)}`;
+}
+
+/** What the model is told once a connector it asked for is set up. */
+export function connectorAddedWords(name: string, need: { step: string; flow?: string }): string {
+  const where = place(need) || "the step that needs it";
+  return `The connector \`${name}\` is set up. Give ${where} \`mcp: [${name}]\`; Noon fills in its settings when you save the flow.${sameName(need.flow)}`;
 }
 
 /** What the button on a step says to Claude. */
@@ -245,6 +270,13 @@ export function mentionParts(query: string): { dir: string; prefix: string } {
 }
 
 const MENTIONS = 8;
+
+/** The pictures a message mentions with `@`, as Noon's agent finds them: a name may have spaces in it. */
+export function picturesIn(text: string): string[] {
+  const found = [...text.matchAll(/@([^\n@]+?\.(?:png|jpe?g|gif|webp))(?![\p{L}\p{N}])/giu)].map((match) => match[1]);
+  // A name that runs past another file's ending is two things, not one with spaces in it.
+  return found.filter((name) => !/\.[\p{L}\p{N}]+\s/u.test(name));
+}
 
 export function mentionEntries(
   entries: { name: string; dir: boolean }[],

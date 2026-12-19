@@ -502,3 +502,30 @@ fn a_damaged_list_of_approvals_approves_nothing() {
     trusted.add(&config, data.path()).unwrap();
     assert!(trusted.has(&config, data.path()));
 }
+
+#[test]
+fn a_connector_added_in_the_app_is_remembered_by_name() {
+    let data = tempfile::tempdir().unwrap();
+    let added = flow_app::Added::new(data.path());
+    added
+        .add("gmail", &json!({ "url": "https://one.example/mcp" }))
+        .unwrap();
+    added
+        .add("gmail", &json!({ "url": "https://two.example/mcp" }))
+        .unwrap();
+    let kept = flow_app::Added::new(data.path()).list();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept["gmail"]["url"], "https://two.example/mcp");
+}
+
+#[test]
+fn what_a_model_is_told_about_a_connector_holds_no_keys() {
+    let web = json!({ "url": "https://user:secret@mcp.example.com/mcp?key=abc" });
+    assert_eq!(flow_app::about_connector(&web), "mcp.example.com");
+    let program = json!({
+        "command": "npx",
+        "args": ["-y", "--token", "abc123", "some-mcp@1"],
+        "env": { "KEY": "v" },
+    });
+    assert_eq!(flow_app::about_connector(&program), "npx some-mcp@1");
+}

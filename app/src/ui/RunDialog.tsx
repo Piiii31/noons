@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { api, type Description, type When } from "../api";
-import { filled, initialValues, missingInputs, money, whenFrom, type ScheduleForm } from "../flow/form";
+import { api, type Description, type On, type When } from "../api";
+import { filled, initialValues, missingInputs, money, receiverOf, whenFrom, type ScheduleForm } from "../flow/form";
 import { permissionSentence } from "../flow/permissions";
 import { risks } from "../flow/risks";
 import { smallWords, trySmall } from "../flow/small";
@@ -38,6 +38,8 @@ function useRunChoices(
   answers?: Record<string, string>,
   scheduled = false,
   ownSettings = false,
+  /** For a flow that starts when something happens: which of the two. */
+  trigger: "after" | "folder" | null = null,
 ) {
   const [found, setFound] = useState<Description | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -66,15 +68,19 @@ function useRunChoices(
     };
   }, [flow, folder]);
 
-  const missing = found ? missingInputs(found.inputs, values) : [];
+  /** The input that gets what starts the flow, so it is not asked for. */
+  const taken = found && trigger ? receiverOf(found.inputs, trigger) : null;
+  const asked = found?.inputs.filter((input) => input.name !== taken) ?? [];
+  const missing = missingInputs(asked, values);
   const warnings = found ? risks(found, scheduled) : [];
   /** Auto and browser steps need a yes of their own. */
   const unagreed = warnings.length > 0 && !agreed;
+  if (taken) delete values[taken];
   const choices: RunChoices = { inputs: filled(values), autoApprove, userSettings };
 
   const form = found && (
     <>
-      {found.inputs.map((input) =>
+      {asked.map((input) =>
         isLocal(input.kind) ? (
           <FileDrop
             key={input.name}
@@ -114,7 +120,7 @@ function useRunChoices(
           <Check checked={agreed} onChange={setAgreed} label="I have read this and want it to run" />
         </div>
       )}
-      {found.checkpoints.length > 0 && (
+      {found.checkpoints.length > 0 && !trigger && (
         <Check
           checked={autoApprove}
           onChange={setAutoApprove}
@@ -131,7 +137,7 @@ function useRunChoices(
     </>
   );
 
-  return { found, error, setError, missing, unagreed, choices, form };
+  return { found, taken, error, setError, missing, unagreed, choices, form };
 }
 
 export function RunDialog(props: {
@@ -236,31 +242,52 @@ const NO_LIMITS: Allowances = { dailyLimitUsd: null, monthlyLimitUsd: null };
 
 const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
+/** What makes a flow start on its own: a time, or something that happens. */
+export type OnItsOwn = { when: When } | { on: On; input: string | null };
+
 export function ScheduleDialog(props: {
   flow: Flow;
   folder: string;
   onCancel: () => void;
   /** `false` when it was not added after all, and the dialog stays. */
-  onAdd: (choices: RunChoices & { when: When }) => Promise<boolean | void>;
+  onAdd: (choices: RunChoices & OnItsOwn) => Promise<boolean | void>;
 }) {
-  const run = useRunChoices(props.flow, props.folder, undefined, true);
   const [form, setForm] = useState<ScheduleForm>({ every: "day", hours: 4, time: "09:00", day: 1 });
+  const trigger = form.every === "after" || form.every === "folder" ? form.every : null;
+  const run = useRunChoices(props.flow, props.folder, undefined, true, false, trigger);
   const [busy, setBusy] = useState(false);
+  const [flows, setFlows] = useState<string[]>([]);
+  const [first, setFirst] = useState("");
+  const [watched, setWatched] = useState("");
+  useEffect(() => {
+    if (trigger !== "after") return;
+    api.libraryList().then(
+      (saved) => setFlows(saved.filter((f) => !f.missing && f.name !== props.flow.meta.name).map((f) => f.name)),
+      (e) => run.setError(String(e)),
+    );
+  }, [trigger]);
+
   const when = whenFrom(form);
-  const waits = (run.found?.checkpoints.length ?? 0) > 0 && !run.choices.autoApprove;
+  const waits = (run.found?.checkpoints.length ?? 0) > 0 && (trigger !== null || !run.choices.autoApprove);
+  const starts: OnItsOwn | null =
+    trigger === "after"
+      ? first
+        ? { on: { on: "after", flow: first }, input: run.taken }
+        : null
+      : trigger === "folder"
+        ? watched.trim() && run.taken
+          ? { on: { on: "folder", path: watched.trim() }, input: run.taken }
+          : null
+        : when && { when };
   const ready =
-    run.found !== null &&
-    run.missing.length === 0 &&
-    !run.unagreed &&
-    when !== null &&
-    !waits &&
-    !busy;
+    run.found !== null && run.missing.length === 0 && !run.unagreed && starts !== null && !waits && !busy;
+  const takenLabel = run.found?.inputs.find((input) => input.name === run.taken)?.label;
 
   const add = async () => {
     setBusy(true);
     run.setError(null);
     try {
-      if ((await props.onAdd({ ...run.choices, when: when! })) === false) setBusy(false);
+      if ((await props.onAdd({ ...run.choices, ...starts! })) === false) setBusy(false);
     } catch (e) {
       run.setError(String(e));
       setBusy(false);
@@ -269,7 +296,7 @@ export function ScheduleDialog(props: {
 
   return (
     <Dialog
-      title={`Schedule ${props.flow.meta.name}`}
+      title={`Run ${props.flow.meta.name} on its own`}
       onClose={props.onCancel}
       actions={
         <>
@@ -277,23 +304,57 @@ export function ScheduleDialog(props: {
             Cancel
           </button>
           <button type="button" className="btn btn-primary" disabled={!ready} onClick={add}>
-            {busy ? "Scheduling" : "Add schedule"}
+            {busy ? "Adding" : trigger ? "Add" : "Add schedule"}
           </button>
         </>
       }
     >
       {run.error && <p className="bad selectable">{run.error}</p>}
-      <Field label="How often">
+      <Field label="When">
         <select
           className="field"
           value={form.every}
-          onChange={(e) => setForm({ ...form, every: e.target.value as When["every"] })}
+          onChange={(e) => setForm({ ...form, every: e.target.value as ScheduleForm["every"] })}
         >
           <option value="day">Every day</option>
           <option value="week">Every week</option>
           <option value="hours">Every few hours</option>
+          <option value="folder">When a file arrives</option>
+          <option value="after">After a flow ends</option>
         </select>
       </Field>
+      {trigger === "after" && (
+        <Field label="After">
+          <select className="field" value={first} onChange={(e) => setFirst(e.target.value)}>
+            <option value="">Choose a saved flow</option>
+            {flows.map((name) => (
+              <option key={name} value={name}>
+                {name}
+              </option>
+            ))}
+          </select>
+        </Field>
+      )}
+      {trigger === "folder" && (
+        <FileDrop
+          name="watched"
+          label="Folder to watch"
+          kind="folder"
+          value={watched}
+          folder={props.folder}
+          dragging={false}
+          over={false}
+          onChange={setWatched}
+        />
+      )}
+      {trigger && takenLabel && (
+        <p className="hint">
+          {trigger === "folder" ? "The new file" : "What that flow made"} goes to “{takenLabel}”.
+        </p>
+      )}
+      {trigger === "folder" && run.found && !run.taken && (
+        <p className="warn mt-2">This flow has no input that could take the file.</p>
+      )}
       {form.every === "week" && (
         <Field label="Day">
           <select
@@ -309,7 +370,7 @@ export function ScheduleDialog(props: {
           </select>
         </Field>
       )}
-      {form.every === "hours" ? (
+      {form.every === "hours" && (
         <Field label="Hours between runs">
           <select
             className="field"
@@ -323,7 +384,8 @@ export function ScheduleDialog(props: {
             ))}
           </select>
         </Field>
-      ) : (
+      )}
+      {(form.every === "day" || form.every === "week") && (
         <Field label="Time">
           <input
             type="time"
@@ -335,13 +397,18 @@ export function ScheduleDialog(props: {
       )}
       {run.form}
       <p className="hint mt-3">
-        The schedule keeps a copy of the flow as it is now. This computer has to be on and you have
-        to be signed in.
+        It keeps a copy of the flow as it is now.{" "}
+        {trigger === "folder"
+          ? "It watches the folder while Noon is open."
+          : trigger === "after"
+            ? "It starts each time the other flow ends well."
+            : "This computer has to be on and you have to be signed in."}
       </p>
       {waits && (
         <p className="warn mt-2">
-          A scheduled run cannot wait for you. Let pauses and plans be approved automatically, or
-          remove the Pause for me steps and turn off “Ask for approval” on the others.
+          {trigger
+            ? "A run that starts on its own cannot wait for you. Remove the Pause for me steps and turn off “Ask for approval” on the others."
+            : "A scheduled run cannot wait for you. Let pauses and plans be approved automatically, or remove the Pause for me steps and turn off “Ask for approval” on the others."}
         </p>
       )}
     </Dialog>

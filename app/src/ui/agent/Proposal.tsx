@@ -13,7 +13,7 @@ interface Props {
   file: string;
   /** The flow the message it answers was written about, when that is known. */
   about?: About;
-  canvas?: CanvasHand;
+  canvas: CanvasHand;
   folder: string;
   browser: boolean;
   /** Who wrote the change. */
@@ -25,10 +25,9 @@ interface Props {
 /** A change Claude suggests to the open flow. Nothing happens until it is applied. */
 export function Proposal({ file, about, canvas, folder, browser, who = "Claude", onFix }: Props) {
   const [checked, setChecked] = useState<{ flow?: Flow; problem?: string } | null>(null);
-  const open = canvas?.flow;
+  const open = canvas.flow;
 
   useEffect(() => {
-    if (!open) return;
     let current = true;
     api.flowFromAnswer(file, open, folder, browser).then(
       (flow) => current && setChecked({ flow }),
@@ -38,9 +37,8 @@ export function Proposal({ file, about, canvas, folder, browser, who = "Claude",
   }, [file, open, folder, browser]);
 
   const made = checked?.flow;
-  const changes = open && made ? diffFlows(open, made) : null;
-  const elsewhere =
-    canvas && about && !sameFlow(about, { name: canvas.flow.meta.name, path: canvas.path });
+  const changes = made ? diffFlows(open, made) : null;
+  const elsewhere = about && !sameFlow(about, { name: canvas.flow.meta.name, path: canvas.path });
 
   return (
     <section className="proposal" aria-label="A change to the flow">
@@ -48,8 +46,7 @@ export function Proposal({ file, about, canvas, folder, browser, who = "Claude",
         <WandSparkles size={15} aria-hidden="true" /> Change to the flow
       </p>
 
-      {!canvas && <p className="hint">Open the flow on the canvas and ask there to apply a change.</p>}
-      {canvas && !checked && (
+      {!checked && (
         <p className="hint proposal-wait">
           <LoaderCircle size={14} aria-hidden="true" /> Checking the change…
         </p>
@@ -79,13 +76,13 @@ export function Proposal({ file, about, canvas, folder, browser, who = "Claude",
             <button
               type="button"
               className="btn btn-primary btn-small"
-              disabled={canvas!.running}
-              onClick={() => canvas!.onApply(made!)}
+              disabled={canvas.running}
+              onClick={() => canvas.onApply(made!)}
             >
               Apply changes
             </button>
             <span className="hint">
-              {canvas!.running ? "Stop the run first." : "Undo takes it back."}
+              {canvas.running ? "Stop the run first." : "Undo takes it back."}
             </span>
           </div>
         </>

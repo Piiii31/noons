@@ -10,6 +10,8 @@ use flow_core::{Flow, Graph, NodeKind};
 use serde::Serialize;
 
 use crate::document::read_flow;
+use crate::roles::works_offline;
+use crate::settings::Settings;
 
 /// How many flows are remembered. The oldest are forgotten first.
 const MOST: usize = 200;
@@ -26,6 +28,8 @@ pub struct SavedFlow {
     pub saved: u64,
     /// The file is gone, or is no longer a flow.
     pub missing: bool,
+    /// Every step runs on this computer. Only [`Library::marked`] works this out.
+    pub offline: bool,
 }
 
 fn count(graph: &Graph) -> usize {
@@ -151,6 +155,28 @@ impl Library {
         flow_core::expand(flow, |name| self.find(name))
     }
 
+    /// The saved flows whose files are under `folder`, in the order of [`Library::list`].
+    pub fn flows_in(&self, folder: &Path) -> Vec<SavedFlow> {
+        let folder = key(&folder.to_string_lossy());
+        let under = format!("{}/", folder.trim_end_matches('/'));
+        let saved = self.list().into_iter();
+        saved
+            .filter(|flow| !flow.missing && key(&flow.path).starts_with(&under))
+            .collect()
+    }
+
+    /// [`Library::list`], saying which of the flows run without internet here.
+    pub fn marked(&self, settings: &Settings) -> Vec<SavedFlow> {
+        let mut found = self.list();
+        for saved in found.iter_mut().filter(|s| !s.missing) {
+            let Ok(mut flow) = read_flow(Path::new(&saved.path)) else {
+                continue;
+            };
+            saved.offline = self.expand(&mut flow).is_ok() && works_offline(&flow, settings);
+        }
+        found
+    }
+
     /// The most recently written file first. Files that are gone come last.
     pub fn list(&self) -> Vec<SavedFlow> {
         let mut found: Vec<SavedFlow> = self
@@ -168,6 +194,7 @@ impl Library {
                         steps: 0,
                         saved: 0,
                         missing: true,
+                        offline: false,
                         path,
                     },
                 }
@@ -186,5 +213,6 @@ fn view(path: String, file: &Path, flow: &Flow) -> SavedFlow {
         steps: count(&flow.graph),
         saved: modified(file),
         missing: false,
+        offline: false,
     }
 }

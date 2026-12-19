@@ -119,7 +119,7 @@ export function Flows(props: Props) {
                   meta={
                     flow.missing
                       ? flow.path
-                      : [count(flow.steps, "step"), `saved ${ago(flow.saved, now)}`, folderOf(flow.path)]
+                      : [count(flow.steps, "step"), `saved ${ago(flow.saved, now)}`, folderOf(flow.path), ...(flow.offline ? ["works offline"] : [])]
                           .filter(Boolean)
                           .join(" · ")
                   }

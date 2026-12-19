@@ -12,6 +12,20 @@
   "app": {
     "windows": [
       {
+        "label": "splash",
+        "title": "Noon",
+        "url": "splash.html",
+        "width": 320,
+        "height": 360,
+        "center": true,
+        "resizable": false,
+        "maximizable": false,
+        "decorations": false,
+        "backgroundColor": "#141518"
+      },
+      {
+        "label": "main",
+        "visible": false,
         "title": "Noon",
         "width": 1280,
         "height": 820,

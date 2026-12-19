@@ -42,6 +42,11 @@ impl Memory {
         if fs::create_dir_all(&self.dir).is_err() {
             return;
         }
+        // A picture's data is not kept: it would be sent again with every later message.
+        let mut messages = messages.to_vec();
+        crate::pictures::put_aside(&mut messages, |names| {
+            format!("{names} was attached here. Read it again to see it.")
+        });
         // Written beside it first, so that a stop in the middle leaves the old one.
         let tmp = path.with_extension("tmp");
         if fs::write(&tmp, json!({ "messages": messages }).to_string()).is_ok() {

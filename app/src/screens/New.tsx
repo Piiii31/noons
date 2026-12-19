@@ -79,8 +79,6 @@ export function New(props: Props) {
   const [ran, setRan] = useState(false);
   const [known, setKnown] = useState(false);
   const [connectHidden, setConnectHidden] = useStoredFlag("flowagent.connectHidden", false);
-  // Coming back animates in; the first time, the launch screen is still there.
-  const [coming] = useState(() => !document.getElementById("splash"));
 
   useEffect(() => {
     api.historyList().then(
@@ -112,7 +110,7 @@ export function New(props: Props) {
   };
 
   return (
-    <main className="screen new" data-enter={coming || undefined}>
+    <main className="screen new" data-enter>
       <h1 className="sr-only">New</h1>
       <div className="new-top">
         <div className="home-chips" role="group" aria-label="Where things stand">

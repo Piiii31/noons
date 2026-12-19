@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { ModelInfo } from "../flow/modelSearch";
 import { ModelCatalog, ProviderModels } from "./providerModels";
-import { ADD_OTHER_MODELS, modelOptions, SEARCH_MODELS } from "./pickers";
+import { ADD_OTHER_MODELS, ModelChooser, ModelPicker, modelOptions, SEARCH_MODELS } from "./pickers";
 
 describe("the models a step can be given", () => {
   it("offers Claude's, then the models found on other providers, grouped by provider", () => {
@@ -42,14 +42,13 @@ describe("the models a step can be given", () => {
     expect(modelOptions(undefined, "", {}).some((option) => option.value.includes(":"))).toBe(false);
   });
 
-  it("puts each provider's mark on its heading, not only on each model", () => {
+  it("puts each provider's mark on its heading, Claude's too", () => {
     const options = modelOptions(undefined, "", { ollama: ["a", "b"], openai: ["c"] });
     for (const group of ["Ollama", "OpenAI"]) {
       const first = options.find((option) => option.group === group);
       expect(first?.groupArt).toBeTruthy();
     }
-    // Claude's own groups have no provider to show.
-    expect(options.find((option) => option.group === "Newest")?.groupArt).toBeUndefined();
+    expect(options.find((option) => option.group === "Claude")?.groupArt).toBeTruthy();
   });
 
   it("can end with a way to add other models, for a person who has none yet", () => {
@@ -131,7 +130,7 @@ describe("the models of a provider with a long list, such as OpenRouter", () => 
     const options = modelOptions("openrouter:qwen/qwen3-coder:free", "", {}, false, false, catalog);
     const at = (group: string) => options.findIndex((option) => option.group === group);
     expect(at("OpenRouter")).toBeGreaterThan(-1);
-    expect(at("OpenRouter")).toBeLessThan(at("Newest"));
+    expect(at("OpenRouter")).toBeLessThan(at("Claude"));
     // The empty choice stays first.
     expect(options[0].value).toBe("");
   });
@@ -139,7 +138,7 @@ describe("the models of a provider with a long list, such as OpenRouter", () => 
   it("keeps Claude first for a step on a Claude model", () => {
     const options = modelOptions("sonnet", "", {}, false, false, catalog);
     const at = (group: string) => options.findIndex((option) => option.group === group);
-    expect(at("Newest")).toBeLessThan(at("OpenRouter"));
+    expect(at("Claude")).toBeLessThan(at("OpenRouter"));
   });
 
   it("marks each model by its maker, so a list of many reads at a glance", () => {
@@ -171,5 +170,78 @@ describe("the models of a provider with a long list, such as OpenRouter", () => 
 
   it("is given the lists by the page, not by each picker", () => {
     expect(typeof renderToStaticMarkup(<ModelCatalog.Provider value={{}}>x</ModelCatalog.Provider>)).toBe("string");
+  });
+});
+
+describe("a program's models in a step's list", () => {
+  const info = (id: string, over: Partial<ModelInfo> = {}): ModelInfo => ({
+    id,
+    name: id,
+    free: false,
+    tools: true,
+    context: null,
+    inputPrice: 2,
+    outputPrice: 12,
+    ...over,
+  });
+
+  it("has its own choice first, then free and paid, each saying which it is", () => {
+    const list = [info("gemini-3.1-pro-preview"), info("gemini-3.8-flash", { free: true, note: "Free with an API key" })];
+    const options = modelOptions("gemini:", "", { gemini: [""] }, false, false, { gemini: list });
+    const gemini = options.filter((option) => option.group === "Gemini");
+    expect(gemini.map((option) => option.value)).toEqual([
+      "gemini:",
+      "gemini:gemini-3.8-flash",
+      "gemini:gemini-3.1-pro-preview",
+    ]);
+    expect(gemini[1].about).toContain("Free with an API key");
+    expect(gemini[2].about).toContain("$2.00 in, $12.00 out");
+  });
+});
+
+describe("choosing a model opens a window", () => {
+  it("is a button that says what is chosen, not a drop-down list", () => {
+    const html = renderToStaticMarkup(<ModelPicker label="Model for new steps" value="sonnet" onChange={() => {}} />);
+    expect(html).toContain('aria-haspopup="dialog"');
+    expect(html).toContain('aria-label="Model for new steps"');
+    expect(html).toContain("Sonnet");
+  });
+
+  it("shows what the empty choice stands for, not Claude, where Settings has another model", () => {
+    const html = renderToStaticMarkup(
+      <ModelChooser
+        label="Model"
+        value=""
+        unset="As in Settings (qwen3:8b)"
+        standsFor="ollama:qwen3:8b"
+        onChange={() => {}}
+        onClose={() => {}}
+      />,
+    );
+    expect(html).toContain("As in Settings (qwen3:8b)");
+    expect(html).toContain("Models running on this computer");
+    expect(html).not.toContain("Whatever Claude Code uses");
+  });
+
+  it("can give its search every model of a long list, not only the few it opens on", () => {
+    const catalog: Record<string, ModelInfo[]> = {
+      openrouter: [
+        { id: "some-lab/odd", name: "Odd", free: false, tools: true, context: null, inputPrice: 1, outputPrice: 2 },
+      ],
+    };
+    const all = modelOptions(undefined, null, {}, false, false, catalog, true);
+    expect(all.some((option) => option.value === "openrouter:some-lab/odd")).toBe(true);
+  });
+});
+
+describe("what a model reads and writes", () => {
+  const listed = { free: true, tools: true, context: null, inputPrice: null, outputPrice: null };
+  const llava = { ...listed, id: "llava", name: "llava", takes: ["text", "image"], gives: ["text"] };
+
+  it("is said for Claude's models and for those whose list says", () => {
+    const options = modelOptions(undefined, "", {}, false, false, { ollama: [llava] }, true);
+    const io = (value: string) => options.find((option) => option.value === value)?.io;
+    expect(io("sonnet")).toBe("Reads text, images and PDFs · Writes text");
+    expect(io("ollama:llava")).toBe("Reads text and images · Writes text");
   });
 });

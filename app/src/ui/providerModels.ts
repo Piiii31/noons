@@ -13,3 +13,9 @@ export const OtherModelsLink = createContext<(() => void) | null>(null);
 /** Every model each provider offers, as the provider lists them (OpenRouter's hundreds), by its
  *  name. A picker shows the few that matter and leaves the rest to the search. */
 export const ModelCatalog = createContext<Record<string, ModelInfo[]>>({});
+
+/** The models the person starred, and the way to star one or take the star off. */
+export const ModelFavorites = createContext<{ list: string[]; toggle: (id: string) => void }>({
+  list: [],
+  toggle: () => {},
+});

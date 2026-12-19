@@ -3,12 +3,16 @@ import { api, type InstalledSkill, type Listing, type RepoHit } from "../api";
 import { explain } from "../flow/result";
 import { isOfficial, OFFICIAL, repoIn, SUGGESTIONS } from "../flow/skills";
 import { BadgeCheck } from "../ui/icons";
+import { ModelPicker } from "../ui/pickers";
 import { SkillReview } from "../ui/SkillReview";
 
 interface Props {
   folder: string;
   onChanged: () => void;
   onAddToken: () => void;
+  /** Which model searches skills for a step; empty for the automatic choice. */
+  readingModel: string;
+  onReadingModel: (model: string) => void;
 }
 
 export function Skills(props: Props) {
@@ -20,6 +24,16 @@ export function Skills(props: Props) {
         A skill is a folder of instructions that teaches an AI model one kind of job. Install one,
         then pick it in a step.
       </p>
+      <div className="skill-reader">
+        <span className="hint">Skills for your steps are searched with</span>
+        <ModelPicker
+          label="Model for searching skills"
+          unset="Automatic (the cheapest one that is ready)"
+          value={props.readingModel}
+          onChange={props.onReadingModel}
+        />
+        <span className="hint">The box below searches GitHub by name, with no model.</span>
+      </div>
       <div className="tabs" role="tablist">
         <button type="button" role="tab" aria-selected={tab === "find"} onClick={() => setTab("find")}>
           Find skills

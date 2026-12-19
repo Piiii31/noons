@@ -24,6 +24,7 @@ use crate::chat::{rights, Talk, CHAT_ROLE};
 use crate::mcp::Pool;
 use crate::memory::Memory;
 use crate::permit::{Rules, Verdict};
+use crate::pictures;
 use crate::price::Prices;
 use crate::probe::{explain_model, tools_refused};
 use crate::repair::{repair_json, written_calls};
@@ -226,7 +227,12 @@ impl AgentEngine {
             Some(first) => *first = system,
             None => messages.insert(0, system),
         }
-        messages.push(json!({ "role": "user", "content": req.prompt }));
+        let mut said = json!({ "role": "user", "content": req.prompt });
+        let along = pictures::mentioned(&rules, &req.prompt);
+        if !along.is_empty() {
+            said["images"] = Value::Array(along);
+        }
+        messages.push(said);
         if let Some(id) = &session {
             let _ = events.send(ClaudeEvent::Init {
                 session_id: id.clone(),
@@ -243,7 +249,7 @@ impl AgentEngine {
         let mut native_tools = true;
         for _ in 0..max_turns {
             shrink(&mut messages, self.context_tokens * CHARS_PER_TOKEN);
-            let sent: usize = messages.iter().map(|m| m.to_string().len()).sum();
+            let sent: usize = messages.iter().map(weigh).sum();
             let turn = loop {
                 let offered: &[Value] = if native_tools { &definitions } else { &[] };
                 let plain;
@@ -264,6 +270,15 @@ impl AgentEngine {
                     }) if native_tools && !definitions.is_empty() && tools_refused(body) => {
                         native_tools = false;
                         call_in_words(&mut messages, &definitions);
+                    }
+                    // The server would not take a picture: ask again with words alone.
+                    Err(WireError::Status {
+                        code: 400 | 404 | 415 | 422,
+                        ..
+                    }) if pictures::has_pictures(&messages) => {
+                        pictures::put_aside(&mut messages, |names| {
+                            format!("{names} was attached, but this server would not take a picture, so you cannot see it. Say so.")
+                        });
                     }
                     Err(error) => {
                         let done = report(&setup, &events, error);
@@ -342,6 +357,8 @@ impl AgentEngine {
 
             silent = 0;
             messages.push(assistant_message(&words, &calls));
+            // The pictures the model read, sent once every call has its answer.
+            let mut looked = Vec::new();
             for call in &calls {
                 if stop.load(Ordering::Relaxed) {
                     return Err(EngineError::Guard("stopped".into()));
@@ -364,6 +381,13 @@ impl AgentEngine {
                             self.use_tool(&rules, &pool, call, &input, &events, &mut denials, talk)
                                 .await
                         };
+                        if call.name == "Read" {
+                            let read = pictures::named(&rules, &input);
+                            if let Some(path) = read.filter(|path| answer == pictures::shown(path))
+                            {
+                                looked.extend(pictures::picture(&path));
+                            }
+                        }
                         args::note_unknown(answer, &call.name, &found.unknown, &found.valid)
                     }
                 };
@@ -386,6 +410,13 @@ impl AgentEngine {
                         call_in_words(&mut messages, &definitions);
                     }
                 }
+            }
+            if !looked.is_empty() {
+                messages.push(json!({
+                    "role": "user",
+                    "content": "The picture you asked to see.",
+                    "images": looked,
+                }));
             }
             if let Some(id) = &session {
                 if let Some(memory) = &self.memory {
@@ -483,7 +514,7 @@ impl AgentEngine {
                 talk.approve();
                 "The person approved the plan. You can now change files and run commands: Write, Edit and Bash are available. Edits in the folder and commands that only look or check go ahead without asking; anything that installs, deletes or leaves the folder is asked about first. Do the plan now.".into()
             }
-            Reply::Deny(why) => {
+            Reply::Deny(why) | Reply::Revise(why) => {
                 let why = why.trim().trim_end_matches('.');
                 let why = if why.is_empty() {
                     String::new()
@@ -657,9 +688,13 @@ pub(crate) async fn use_built_in(
     match rules.check(name, input) {
         Verdict::Allow => {
             if let Some(talk) = talk.filter(|t| !t.is_free(name, input)) {
-                if let Reply::Deny(why) = talk.ask(name, input, events).await {
-                    let why = why.trim().trim_end_matches('.').to_string();
-                    return denied(name, why, events, denials);
+                match talk.ask(name, input, events).await {
+                    Reply::Allow => {}
+                    Reply::Deny(why) => {
+                        let why = why.trim().trim_end_matches('.').to_string();
+                        return denied(name, why, events, denials);
+                    }
+                    Reply::Revise(words) => return words,
                 }
             }
             tools::run(rules, name, input).await
@@ -885,10 +920,24 @@ fn call_in_words(messages: &mut [Value], definitions: &[Value]) {
     }
 }
 
+/// About what a picture takes of a model's room, in characters. The length of its
+/// data says nothing of that.
+const PICTURE_CHARS: usize = 6000;
+
+/// How much room a message takes.
+fn weigh(message: &Value) -> usize {
+    match message["images"].as_array() {
+        Some(pictures) => {
+            message["content"].as_str().map_or(0, str::len) + pictures.len() * PICTURE_CHARS
+        }
+        None => message.to_string().len(),
+    }
+}
+
 /// Shrinks the oldest tool results until the conversation fits. The newest
 /// messages stay whole, since the model is working on them.
 fn shrink(messages: &mut [Value], budget_chars: usize) {
-    let size = |messages: &[Value]| -> usize { messages.iter().map(|m| m.to_string().len()).sum() };
+    let size = |messages: &[Value]| -> usize { messages.iter().map(weigh).sum() };
     let mut total = size(messages);
     let cut = messages.len().saturating_sub(KEEP_WHOLE);
     for message in messages.iter_mut().take(cut) {

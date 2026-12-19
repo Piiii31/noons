@@ -266,3 +266,60 @@ fn a_refused_key_stops_the_catalog_in_words() {
     let error = catalog(Provider::OpenAi, &server.address, Some("bad")).unwrap_err();
     assert!(error.contains("refused the key"), "{error}");
 }
+
+#[test]
+fn a_list_that_says_what_a_model_reads_and_writes_is_heard() {
+    let server = serve(vec![body(json!({"data": [
+        {"id": "a/sees", "architecture": {
+            "input_modalities": ["text", "image", "file"], "output_modalities": ["text"]}},
+        {"id": "a/draws", "architecture": {
+            "input_modalities": ["text"], "output_modalities": ["image"]}},
+        {"id": "a/silent"},
+        {"id": "m-sees", "capabilities": {"vision": true, "completion_chat": true}},
+        {"id": "m-reads", "capabilities": {"vision": false, "completion_chat": true}},
+    ]}))]);
+    let list = catalog(Provider::OpenRouter, &server.address, None).unwrap();
+    let io = |id: &str| {
+        let model = list.iter().find(|model| model.id == id).unwrap();
+        (model.takes.join(" "), model.gives.join(" "))
+    };
+    let of = |takes: &str, gives: &str| (takes.to_string(), gives.to_string());
+    assert_eq!(io("a/sees"), of("text image file", "text"));
+    assert_eq!(io("a/draws"), of("text", "image"));
+    // A list that does not say leaves it unknown.
+    assert_eq!(io("a/silent"), of("", ""));
+    assert_eq!(io("m-sees"), of("text image", "text"));
+    assert_eq!(io("m-reads"), of("text", "text"));
+}
+
+#[test]
+fn ollama_is_asked_what_each_model_can_see() {
+    let server = serve(vec![
+        body(json!({"data": [{"id": "llava:7b"}, {"id": "qwen3:8b"}, {"id": "old:1b"}]})),
+        body(json!({"capabilities": ["completion", "vision"]})),
+        body(json!({"capabilities": ["completion", "tools"]})),
+        // An older Ollama says nothing of what a model can do.
+        body(json!({"modelfile": "FROM old"})),
+    ]);
+    let list = catalog(Provider::Ollama, &server.address, None).unwrap();
+    let takes: Vec<String> = list.iter().map(|model| model.takes.join(" ")).collect();
+    assert_eq!(takes, ["text image", "text", ""]);
+    assert_eq!(list[0].gives, ["text"]);
+    // Tools are not taken from this: Noon works with a model that has none of its own.
+    assert_eq!(list[1].tools, None);
+    let asked = server.requests();
+    assert_eq!(asked[1]["model"], "llava:7b");
+    assert_eq!(asked[2]["model"], "qwen3:8b");
+}
+
+#[test]
+fn an_ollama_that_cannot_say_is_asked_only_once() {
+    let server = serve(vec![
+        body(json!({"data": [{"id": "a"}, {"id": "b"}]})),
+        Reply::Status(404, "404 page not found".into(), None),
+    ]);
+    let list = catalog(Provider::Ollama, &server.address, None).unwrap();
+    assert_eq!(list.len(), 2);
+    assert!(list.iter().all(|model| model.takes.is_empty()));
+    assert_eq!(server.requests().len(), 2);
+}

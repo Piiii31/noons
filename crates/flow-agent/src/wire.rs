@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
+use crate::pictures;
 use crate::repair::repair_json;
 
 /// A tool the model asked for.
@@ -195,7 +196,7 @@ pub struct Ask<'a> {
 pub fn request_body(ask: &Ask<'_>) -> Value {
     let mut body = json!({
         "model": ask.model,
-        "messages": ask.messages,
+        "messages": pictures::as_parts(ask.messages),
         "stream": true,
         "stream_options": { "include_usage": true },
     });
@@ -262,6 +263,9 @@ fn for_ollama(messages: &[Value]) -> Vec<Value> {
             let mut out = message.clone();
             if out["content"].is_null() {
                 out["content"] = json!("");
+            }
+            if out["images"].is_array() {
+                out["images"] = pictures::as_data(&out["images"]);
             }
             if let Some(calls) = out["tool_calls"].as_array_mut() {
                 for call in calls {

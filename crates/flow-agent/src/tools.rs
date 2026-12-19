@@ -153,7 +153,7 @@ fn definition(name: &str) -> Value {
     match name {
         "Read" => tool(
             "Read",
-            "Reads a text file. Lines come back numbered.",
+            "Reads a text file, with its lines numbered. A picture (png, jpg, gif, webp) is shown to you instead.",
             json!({
                 "file_path": { "type": "string", "description": "The file, from the working folder or absolute" },
                 "offset": { "type": "integer", "description": "The first line to read, counting from 1" },
@@ -276,6 +276,9 @@ fn read(rules: &Rules, input: &Value) -> Result<String, String> {
             "{} is a folder. Use Glob to see what is in it.",
             path.display()
         ));
+    }
+    if let Some(picture) = crate::pictures::named(rules, input) {
+        return Ok(crate::pictures::shown(&picture));
     }
     let size = found.len();
     if size > MOST_FILE {

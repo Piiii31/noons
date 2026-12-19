@@ -1,15 +1,19 @@
 //! Runs a flow and writes its history as it goes.
 
-use std::path::Path;
+use std::collections::{BTreeMap, VecDeque};
+use std::io;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use flow_core::parse;
 use flow_runner::{
-    run_flow, ClaudeCli, Engine, LimitGate, PreflightError, RunEvent, RunOptions, RunReport,
+    run_flow, Approver, ClaudeCli, Engine, LimitGate, PreflightError, RunEvent, RunOptions,
+    RunReport,
 };
 use tokio::sync::mpsc::unbounded_channel;
 
+use crate::conductor::result_of;
 use crate::connectors::{with_saved_keys, Keychain};
 use crate::history::{History, NewRun, Recorder, RunRecord, Trigger};
 use crate::library::Library;
@@ -18,6 +22,7 @@ use crate::roles::fill_roles;
 use crate::schedule::{ScheduleError, Schedules};
 use crate::settings::Settings;
 use crate::tools::with_tools;
+use crate::triggers::Triggers;
 
 /// The longest one call to Claude may take, unless told otherwise.
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(60 * 60);
@@ -102,24 +107,104 @@ pub async fn run_scheduled_with<E: Engine>(
 ) -> Result<RunRecord, ScheduleError> {
     let schedules = Schedules::new(data);
     let schedule = schedules.load(id)?;
-    let text = std::fs::read_to_string(schedules.flow_file(id));
-    let recorder = History::new(data).start(NewRun {
+    let text = std::fs::read_to_string(schedules.flow_file(id))
+        .map_err(|e| format!("cannot read the saved flow: {e}"));
+    let alone = Alone {
         flow: schedule.flow.clone(),
-        workdir: schedule.workdir.clone(),
+        text,
         inputs: schedule.inputs.clone(),
-        trigger: Trigger::Scheduled,
-        source: None,
-        text: text.as_ref().ok().cloned(),
+        workdir: schedule.workdir.clone(),
         user_settings: schedule.user_settings,
-    })?;
+        auto_approve: schedule.auto_approve,
+        by: Trigger::Scheduled,
+    };
+    let recorder = alone.recorder(data)?;
+    let (record, result) = run_alone(data, alone, recorder, engine.clone()).await;
 
-    let flow = text
-        .map_err(|e| format!("cannot read the saved flow: {e}"))
+    // What is to start after it runs here too, while this program is up.
+    let mut next: VecDeque<_> = match result {
+        Some(result) => Triggers::new(data).after(&record.flow, &result, 1).into(),
+        None => VecDeque::new(),
+    };
+    while let Some(start) = next.pop_front() {
+        let (flow, depth) = (start.flow.clone(), start.depth);
+        let alone = start.alone();
+        let Ok(recorder) = alone.recorder(data) else {
+            continue;
+        };
+        if let (_, Some(result)) = run_alone(data, alone, recorder, engine.clone()).await {
+            next.extend(Triggers::new(data).after(&flow, &result, depth));
+        }
+    }
+    Ok(record)
+}
+
+/// The settings of a run with nobody there.
+pub(crate) fn alone_options(
+    inputs: BTreeMap<String, String>,
+    workdir: PathBuf,
+    user_settings: bool,
+    auto_approve: bool,
+) -> RunOptions {
+    RunOptions {
+        ready: Default::default(),
+        inputs,
+        workdir,
+        user_settings,
+        // Nobody is there to see what a hook does in an unattended run.
+        hooked: None,
+        approve: auto_approve.then(Approver::auto),
+        timeout: None,
+        connectors: Default::default(),
+        on_limit: None,
+        keep_sessions: true,
+        resume: Default::default(),
+        tools: None,
+        serve: Some(crate::bridged()),
+    }
+}
+
+/// A copy of a flow to run with nobody there: a schedule's, or a trigger's.
+pub(crate) struct Alone {
+    pub flow: String,
+    /// The copy, or why it could not be read.
+    pub text: Result<String, String>,
+    pub inputs: BTreeMap<String, String>,
+    pub workdir: PathBuf,
+    pub user_settings: bool,
+    pub auto_approve: bool,
+    pub by: Trigger,
+}
+
+impl Alone {
+    pub fn recorder(&self, data: &Path) -> io::Result<Recorder> {
+        History::new(data).start(NewRun {
+            flow: self.flow.clone(),
+            workdir: self.workdir.clone(),
+            inputs: self.inputs.clone(),
+            trigger: self.by,
+            source: None,
+            text: self.text.as_ref().ok().cloned(),
+            user_settings: self.user_settings,
+        })
+    }
+}
+
+/// Runs it, writing how it went into the history. When it went well, what it made is given
+/// too, for what is to come after it.
+pub(crate) async fn run_alone<E: Engine>(
+    data: &Path,
+    alone: Alone,
+    recorder: Recorder,
+    engine: Arc<E>,
+) -> (RunRecord, Option<String>) {
+    let flow = alone
+        .text
         .and_then(|text| parse(&text).map_err(|e| e.to_string()))
         .and_then(|mut flow| Library::new(data).expand(&mut flow).map(|()| flow));
     let mut flow = match flow {
         Ok(flow) => flow,
-        Err(e) => return Ok(recorder.fail(e)),
+        Err(e) => return (recorder.fail(e), None),
     };
     let settings = Settings::load(data);
     fill_roles(&mut flow, &settings);
@@ -130,12 +215,19 @@ pub async fn run_scheduled_with<E: Engine>(
         on_limit: Some(LimitGate::patient(Duration::from_secs(
             u64::from(patience) * 60,
         ))),
-        ..schedule.options()
+        ..alone_options(
+            alone.inputs,
+            alone.workdir,
+            alone.user_settings,
+            alone.auto_approve,
+        )
     };
     let options = with_tools(&Keychain, data, &flow, options);
     let outcome = run_recorded(&flow, engine, options, Some(recorder), |_| {}).await;
+    let result = match &outcome.report {
+        Ok(report) if report.failed.is_empty() => Some(result_of(&flow.graph, &report.outputs)),
+        _ => None,
+    };
     // A record was passed in, so one comes back.
-    outcome
-        .record
-        .ok_or_else(|| ScheduleError::NoSuchSchedule(id.into()))
+    (outcome.record.expect("a recorded run"), result)
 }

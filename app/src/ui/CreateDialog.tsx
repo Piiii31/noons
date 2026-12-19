@@ -247,7 +247,9 @@ export function CreateDialog(props: {
             onChange={props.onCost}
           />
           <p className="hint mt-1">
-            {props.cost === "free"
+            {props.cost === "local"
+              ? "Steps get models on this computer only, from Ollama or LM Studio, so flows work without internet. Small ones cannot do every job."
+              : props.cost === "free"
               ? "Steps get free models only: ones on this computer, or OpenRouter's that end in :free. They are slower and some cannot use tools."
               : props.cost === "paid"
                 ? "Steps get paid models, the best that fit each job. Free ones are left out."

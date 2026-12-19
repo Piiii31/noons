@@ -39,6 +39,8 @@ pub enum ModelCost {
     Free,
     /// Models that are paid by use, which take tools and long inputs more reliably.
     Paid,
+    /// Only models running on this computer, so that flows work without internet.
+    Local,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,6 +98,8 @@ pub struct Settings {
     /// The models looked up on each provider, by its name, so that a step can
     /// pick one without asking the server again.
     pub provider_models: BTreeMap<String, Vec<String>>,
+    /// Models the person starred, listed first wherever a model is chosen.
+    pub favorite_models: Vec<String>,
 }
 
 impl Default for Settings {
@@ -125,6 +129,7 @@ impl Default for Settings {
             agent_context_tokens: 32_000,
             model_prices: BTreeMap::new(),
             provider_models: BTreeMap::new(),
+            favorite_models: Vec::new(),
         }
     }
 }

@@ -3,7 +3,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { Group, Panel, Separator } from "react-resizable-panels";
 import { Tabs } from "@base-ui/react/tabs";
-import { api, type AccountView, type Favorite, type InstallKind, type ProviderAccountsView, type ProviderStatus, type When, type BuiltFile, type PackFrom } from "./api";
+import { api, type AccountView, type Favorite, type InstallKind, type ProviderAccountsView, type ProviderStatus, type BuiltFile, type PackFrom } from "./api";
 import type { Shown } from "./canvas/Toolbar";
 import { FIT } from "./canvas/view";
 import { addConnector } from "./flow/connectors";
@@ -75,7 +75,7 @@ import { StepList } from "./ui/StepList";
 import { ClaudeBanner } from "./ui/ClaudeBanner";
 import { usesOfProviders, withPrograms, type ProviderUse } from "./flow/providerState";
 import { Developer } from "./ui/developer";
-import { DefaultModel, ModelCatalog, OtherModelsLink, ProviderModels } from "./ui/providerModels";
+import { DefaultModel, ModelCatalog, ModelFavorites, OtherModelsLink, ProviderModels } from "./ui/providerModels";
 import { useCatalogs } from "./ui/useCatalogs";
 import { Workdir } from "./ui/workdir";
 import { ConnectorDialog } from "./ui/ConnectorDialog";
@@ -96,7 +96,7 @@ import { showToast } from "./ui/kit/toasts";
 import { Palette } from "./ui/Palette";
 import { Rail, type View } from "./ui/Rail";
 import type { RanFlow } from "./screens/History";
-import type { Resume, RunChoices } from "./ui/RunDialog";
+import type { OnItsOwn, Resume, RunChoices } from "./ui/RunDialog";
 import type { SkillChoice } from "./ui/Extras";
 import { Waves } from "./ui/Waves";
 import { useClaude } from "./useClaude";
@@ -115,6 +115,7 @@ import { useRecovery } from "./useRecovery";
 import { lastAsk, sameFlow, skillRequest, type SkillNeed } from "./flow/agent";
 import { alreadyHere, attachSkill, stepSkills, type Suggestion } from "./flow/skills";
 import { SkillReview } from "./ui/SkillReview";
+import { useFreeAsks } from "./useFreeAsks";
 import { useSkillSearch } from "./useSkillSearch";
 import { useRun } from "./useRun";
 import { useChat } from "./useChat";
@@ -228,8 +229,6 @@ export function App() {
   /** Whether each provider of models can be used, looked at again whenever the page changes. */
   const [providers, setProviders] = useState<Record<string, ProviderUse>>({});
   const [providerStatuses, setProviderStatuses] = useState<ProviderStatus[]>([]);
-  /** The models each provider with a key offers, fetched once, for the pickers. */
-  const modelCatalogs = useCatalogs(providerStatuses);
   useEffect(() => {
     api.providerStatus().then(
       (found) => {
@@ -316,6 +315,12 @@ export function App() {
   const empty = flow.graph.nodes.length === 0;
 
   const { settings, loaded, update: updateSettings, dark } = useSettings(say);
+  const toggleFavoriteModel = (id: string) => {
+    const starred = settings.favoriteModels;
+    updateSettings({
+      favoriteModels: starred.includes(id) ? starred.filter((one) => one !== id) : [...starred, id],
+    });
+  };
   useLaunchScreen(loaded);
   // While the first screen is up, the rest is fetched.
   useEffect(() => {
@@ -324,6 +329,11 @@ export function App() {
   const favorites = useFavorites(say);
   const claude = useClaude(loaded ? settings.claudePath : undefined);
   const talk = useChat();
+  /** The models each provider with a key offers, and those of a model in use, fetched once, for the pickers. */
+  const modelCatalogs = useCatalogs(providerStatuses, [
+    providerOf(settings.defaultModel ?? undefined),
+    providerOf(talk.options.model || undefined),
+  ]);
   // Without Claude Code, a connected model takes Claude's place, so that a key is all it takes.
   const noClaude = claude.status?.state === "notFound";
   const claudeIsDefault = providerOf(settings.defaultModel ?? undefined) === "claude";
@@ -769,8 +779,9 @@ export function App() {
     focusField("Spending limit per run, in dollars");
   };
 
-  const schedule = async (choices: RunChoices & { when: When }) => {
-    await api.scheduleAdd({ flow, folder, ...choices });
+  const schedule = async (choices: RunChoices & OnItsOwn) => {
+    if ("on" in choices) await api.triggerAdd({ flow, folder, ...choices });
+    else await api.scheduleAdd({ flow, folder, ...choices });
     setAsk(null);
     setView("schedules");
   };
@@ -1179,6 +1190,15 @@ export function App() {
     }
   };
 
+  // The same for a model on the New page, where no flow is open.
+  const freeAsks = useFreeAsks({
+    talk,
+    folder,
+    defaultModel: settings.defaultModel ?? "sonnet",
+    readingModel: settings.readingModel ?? "",
+    onReadingModel: (readingModel) => updateSettings({ readingModel: readingModel || null }),
+  });
+
   const latestSkill = useRef({ chooseSkill, findSkill });
   latestSkill.current = { chooseSkill, findSkill };
   const skillActions = useMemo(
@@ -1527,6 +1547,7 @@ export function App() {
     <Developer.Provider value={settings.developerMode}>
       <ProviderModels.Provider value={withPrograms(settings.providerModels, providerStatuses)}>
       <ModelCatalog.Provider value={modelCatalogs}>
+      <ModelFavorites.Provider value={{ list: settings.favoriteModels, toggle: toggleFavoriteModel }}>
       <DefaultModel.Provider value={settings.defaultModel ?? undefined}>
       <Workdir.Provider value={folder}>
       <OtherModelsLink.Provider value={openOtherModels}>
@@ -1599,6 +1620,7 @@ export function App() {
               talk={talk}
               folder={folder}
               defaultModel={settings.defaultModel ?? "sonnet"}
+              free={freeAsks}
               onOpenFlow={(path) => void openPath(path)}
               onKeep={keepAsFlow}
             />
@@ -1949,6 +1971,8 @@ export function App() {
             folder={folder}
             onChanged={() => setInstalls((n) => n + 1)}
             onAddToken={addToken}
+            readingModel={settings.readingModel ?? ""}
+            onReadingModel={(readingModel) => updateSettings({ readingModel: readingModel || null })}
           />
         ) : view === "flows" ? (
           <Flows
@@ -2023,6 +2047,7 @@ export function App() {
           }}
         />
       )}
+      {freeAsks.dialogs}
       {guide && view === "canvas" && (
         <FlowGuide
           onClose={() => setGuide(false)}
@@ -2451,6 +2476,7 @@ export function App() {
       </OtherModelsLink.Provider>
       </Workdir.Provider>
       </DefaultModel.Provider>
+      </ModelFavorites.Provider>
       </ModelCatalog.Provider>
       </ProviderModels.Provider>
     </Developer.Provider>

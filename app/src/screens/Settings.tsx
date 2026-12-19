@@ -244,11 +244,11 @@ export function Settings({ settings, folder, onChange, onPickFolder, claude, onC
               />
             </SettingRow>
             <SettingRow
-              label="Model for reading skills"
-              hint="Reads and judges the skills and programs found on GitHub. Any model you connected will do, and Claude Code is not needed."
+              label="Model for searching skills"
+              hint="Searches, reads and judges the skills and programs found on GitHub. Any model you connected will do, and Claude Code is not needed."
             >
               <ModelPicker
-                label="Model for reading skills"
+                label="Model for searching skills"
                 unset="Automatic (the cheapest one that is ready)"
                 value={settings.readingModel ?? ""}
                 onChange={(readingModel) => onChange({ readingModel: readingModel || null })}
@@ -256,7 +256,7 @@ export function Settings({ settings, folder, onChange, onPickFolder, claude, onC
             </SettingRow>
             <SettingRow
               label="Which models steps may use"
-              hint="When a plan or the chat picks a model for a step, it looks through the models you connected, such as OpenRouter's, for the best one that fits the job. Free models cost nothing but are slower and often cannot use tools. Paid ones are more reliable."
+              hint="When a plan or the chat picks a model for a step, it looks through the models you connected, such as OpenRouter's, for the best one that fits the job. Free models cost nothing but are slower and often cannot use tools. Paid ones are more reliable. This computer uses only Ollama or LM Studio, so flows work without internet."
             >
               <Segmented
                 label="Which models steps may use"

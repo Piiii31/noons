@@ -10,6 +10,7 @@ import {
   savedLabel,
   shortTokens,
   whenFrom,
+  receiverOf,
 } from "./form";
 
 const inputs = [
@@ -134,5 +135,17 @@ describe("problems in plain words", () => {
 
   test("leaves a name that happens to be a word alone", () => {
     expect(readable("node `merge` has no instructions")).toBe("step 'merge' has no instructions");
+  });
+});
+
+describe("which input gets what starts a flow on its own", () => {
+  const input = (name: string, kind: "text" | "file", required: boolean) => ({ name, kind, required, label: name, default: null });
+  const asks = [input("note", "text", false), input("doc", "file", true), input("topic", "text", true)];
+
+  test("a new file goes to a file input, and a result to a text one, required first", () => {
+    expect(receiverOf(asks, "folder")).toBe("doc");
+    expect(receiverOf(asks, "after")).toBe("topic");
+    expect(receiverOf([input("note", "text", false)], "folder")).toBe("note");
+    expect(receiverOf([], "after")).toBeNull();
   });
 });

@@ -78,6 +78,8 @@ pub enum Reply {
     Allow,
     /// With what Claude is told.
     Deny(String),
+    /// Not as it is: with what Claude is told, after which it may send it again.
+    Revise(String),
 }
 
 #[derive(Debug)]
@@ -414,7 +416,10 @@ fn read(line: &str) -> Vec<Line> {
 fn answer(request: &str, reply: Reply, input: Value) -> Value {
     let response = match reply {
         Reply::Allow => json!({ "behavior": "allow", "updatedInput": input }),
-        Reply::Deny(message) => json!({ "behavior": "deny", "message": message }),
+        // Claude Code has only yes and no; the words say that it is to try again.
+        Reply::Deny(message) | Reply::Revise(message) => {
+            json!({ "behavior": "deny", "message": message })
+        }
     };
     json!({ "type": "control_response", "response": {
         "subtype": "success", "request_id": request, "response": response,

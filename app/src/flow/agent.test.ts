@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   mentionEntries,
   mentionParts,
+  picturesIn,
   sameFlow,
   commandsMatching,
   contextShare,
@@ -9,6 +10,8 @@ import {
   insertMention,
   nextMode,
   splitProposal,
+  connectorAddedWords,
+  skillAddedWords,
   splitConnectors,
   splitKeys,
   splitSkills,
@@ -243,10 +246,9 @@ describe("a request for skills inside an answer", () => {
     expect(splitSkills(text).needs).toHaveLength(1);
   });
 
-  it("drops what is not a step and words to search with, and keeps only a few", () => {
+  it("drops what has no words to search with, and keeps only a few", () => {
     const list = [
       { step: "a", search: "one" },
-      { step: "", search: "two" },
       { step: "c" },
       "d",
       ...["e", "f", "g", "h", "i", "j"].map((step) => ({ step, search: "words", repos: "no" })),
@@ -258,6 +260,16 @@ describe("a request for skills inside an answer", () => {
     expect(kept.map((need) => need.step)).toEqual(["a", "e", "f", "g", "h"]);
     expect(kept[0].repos).toEqual([]);
     expect(splitSkills("<skills-needed>\nnot json\n</skills-needed>").needs).toEqual([]);
+  });
+
+  it("may name a saved flow, or no step when the flow is not written yet", () => {
+    const list = [{ flow: "bakery-page", step: "write", search: "html pages" }, { search: "word documents" }];
+    const text = `<skills-needed>\n${JSON.stringify(list)}\n</skills-needed>`;
+
+    expect(splitSkills(text).needs).toEqual([
+      { flow: "bakery-page", step: "write", search: "html pages", repos: [] },
+      { step: "", search: "word documents", repos: [] },
+    ]);
   });
 
   it("is what the button on a step asks for", () => {
@@ -288,13 +300,20 @@ describe("a request for a connector or a key inside an answer", () => {
 
   it("keeps only a step and a service, and a few of them", () => {
     const many = ["a", "b", "c", "d", "e", "f", "g"].map((step) => ({ step, service: "Slack" }));
-    const bad = [{ step: "", service: "x" }, { step: "y" }, "z"];
+    const bad = [{ step: "y" }, "z"];
     const text = `<connectors-needed>\n${JSON.stringify([...bad, ...many])}\n</connectors-needed>`;
 
     const { needs } = splitConnectors(text);
 
     expect(needs.map((need) => need.step)).toEqual(["a", "b", "c", "d", "e"]);
     expect(needs[0].for).toBe("");
+  });
+
+  it("may name a saved flow, or no step when the flow is not written yet", () => {
+    const list = [{ flow: "digest", service: "Gmail", for: "send it" }];
+    const text = `<connectors-needed>\n${JSON.stringify(list)}\n</connectors-needed>`;
+
+    expect(splitConnectors(text).needs).toEqual([{ flow: "digest", step: "", service: "Gmail", for: "send it" }]);
   });
 
   it("leaves a sentence that only names the tag as it was", () => {
@@ -342,5 +361,44 @@ describe("what the last answer asked for", () => {
   it("is nothing when the last answer asked for none", () => {
     expect(lastAsk([{ type: "you", text: "a", about }, { type: "claude", text: block("write") }, { type: "you", text: "b" }])).toBeNull();
     expect(lastAsk([])).toBeNull();
+  });
+});
+
+describe("what a model is told once something it asked for is added", () => {
+  it("names the flow and step the skill is for", () => {
+    const words = skillAddedWords("pdf-reader", { flow: "bakery-page", step: "write" });
+
+    expect(words).toContain("The skill `pdf-reader` is installed");
+    expect(words).toContain('the step "write" of the flow "bakery-page"');
+    expect(words).toContain("skills: [pdf-reader]");
+    expect(words).toContain("overwrite: true");
+  });
+
+  it("says to put it where it fits when no flow is written yet", () => {
+    const words = skillAddedWords("pdf-reader", { step: "" });
+
+    expect(words).toContain("Put `skills: [pdf-reader]` on the step that needs it");
+    expect(words).not.toContain("overwrite");
+  });
+
+  it("says the connector is set up and to name it on the step", () => {
+    const words = connectorAddedWords("gmail", { step: "send", flow: "digest" });
+
+    expect(words).toContain("The connector `gmail` is set up");
+    expect(words).toContain("mcp: [gmail]");
+    expect(words).toContain('the step "send" of the flow "digest"');
+  });
+});
+
+describe("the pictures a message mentions", () => {
+  it("are the names after an @ that end as a picture does", () => {
+    expect(picturesIn("see @a.png, and @b.JPG.")).toEqual(["a.png", "b.JPG"]);
+    expect(picturesIn("@my shots/a b.png please")).toEqual(["my shots/a b.png"]);
+  });
+
+  it("are not other files, addresses or plain words", () => {
+    expect(picturesIn("read @notes.md then draw a logo.png")).toEqual([]);
+    expect(picturesIn("mail me@host.com about x.png")).toEqual([]);
+    expect(picturesIn("@a.pngx and @notes.txt")).toEqual([]);
   });
 });

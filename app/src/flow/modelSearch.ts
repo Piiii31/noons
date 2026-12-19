@@ -4,7 +4,7 @@
 
 import type { ProviderStatus } from "../api";
 import { makerName, makerOf } from "./makers";
-import { PROVIDERS, type ProviderId } from "./providers";
+import { PROVIDERS, splitModel, type ProviderId } from "./providers";
 
 /** One model a provider offers, with what its own list says of it. */
 export interface ModelInfo {
@@ -21,6 +21,12 @@ export interface ModelInfo {
   /** Dollars for a million tokens read and written, when the list gives them. */
   inputPrice: number | null;
   outputPrice: number | null;
+  /** What using it takes, said in place of a price: a plan, or a kind of key. */
+  note?: string | null;
+  /** What it reads (`text`, `image`, `pdf`, `file`, `audio`, `video`), when its list says. */
+  takes?: string[];
+  /** What it writes, in the same words. */
+  gives?: string[];
 }
 
 export type PriceFilter = "any" | "free" | "paid";
@@ -63,6 +69,7 @@ const dollars = (n: number) => `$${n < 0.1 ? n.toFixed(3).replace(/0$/, "") : n.
 
 /** What using a model costs, in words. */
 export function priceWords(model: ModelInfo): string {
+  if (model.note) return model.note;
   if (model.free) return "Free";
   if (typeof model.inputPrice !== "number" || typeof model.outputPrice !== "number") return "Paid, price not listed";
   return `${dollars(model.inputPrice)} in, ${dollars(model.outputPrice)} out per million tokens`;
@@ -156,6 +163,21 @@ export function featuredModels(list: ModelInfo[], keep: string[], most: number):
   return out;
 }
 
+/**
+ * The models of a program that a picker opens on. Its list is its own and short, so free
+ * and paid get an even share, each in the program's order, after the ones in `keep`.
+ */
+export function programModels(list: ModelInfo[], keep: string[], most: number): ModelInfo[] {
+  const byId = new Map(list.map((model) => [model.id, model]));
+  const kept = [...new Set(keep)].flatMap((id) => byId.get(id) ?? []).slice(0, most);
+  const rest = list.filter((model) => !kept.includes(model));
+  const free = rest.filter((model) => model.free);
+  const paid = rest.filter((model) => !model.free);
+  const room = most - kept.length;
+  const paidRoom = Math.min(paid.length, Math.max(Math.floor(room / 2), room - free.length));
+  return [...kept, ...free.slice(0, room - paidRoom), ...paid.slice(0, paidRoom)];
+}
+
 /** A model's name for a picker: OpenRouter puts the maker in front ("Qwen: Qwen3 Coder"), and the maker has its own mark. */
 export function shortName(model: ModelInfo): string {
   const at = model.name.indexOf(": ");
@@ -166,7 +188,9 @@ export function shortName(model: ModelInfo): string {
 
 /** Price, tools and size in one short line for a picker row: "Free · Tools · 262k". */
 export function aboutWords(model: ModelInfo): string {
-  const price = model.free
+  const price = model.note
+    ? model.note
+    : model.free
     ? "Free"
     : typeof model.inputPrice !== "number" || typeof model.outputPrice !== "number"
       ? "Paid, price not listed"
@@ -175,16 +199,32 @@ export function aboutWords(model: ModelInfo): string {
   return parts.filter(Boolean).join(" · ");
 }
 
+/** Gemini, Codex and OpenCode, where they are installed. Claude's models are listed apart. */
+function installedPrograms(statuses: ProviderStatus[]): Searchable[] {
+  return PROVIDERS.filter((info) => info.reach === "program" && info.id !== "claude").flatMap((info) =>
+    statuses.some((status) => status.id === info.id && status.installed === true)
+      ? [{ id: info.id, label: info.label, ready: true, browse: true }]
+      : [],
+  );
+}
+
+/** Everything whose models can be looked through: the servers, then the installed programs. */
+export function searchProviders(statuses: ProviderStatus[]): Searchable[] {
+  return [...readyProviders(statuses), ...installedPrograms(statuses)];
+}
+
 /**
  * The providers whose model list the pickers should fetch: those the person gave a key,
- * which they chose to use, and not yet fetched. Programs and servers on this computer are
- * left to the settings page and the search.
+ * which they chose to use, the installed programs, and a server on this computer when a
+ * model of it is in use (`inUse`), each not yet fetched.
  */
-export function catalogsToFetch(statuses: ProviderStatus[], have: string[]): ProviderId[] {
-  return readyProviders(statuses)
-    .filter((one) => one.ready && !have.includes(one.id))
-    .filter((one) => statuses.some((status) => status.id === one.id && status.needsKey && status.hasKey))
-    .map((one) => one.id);
+export function catalogsToFetch(statuses: ProviderStatus[], have: string[], inUse: ProviderId[] = []): ProviderId[] {
+  const wanted = readyProviders(statuses).filter(
+    (one) =>
+      one.ready &&
+      (inUse.includes(one.id) || statuses.some((status) => status.id === one.id && status.needsKey && status.hasKey)),
+  );
+  return [...wanted, ...installedPrograms(statuses)].map((one) => one.id).filter((id) => !have.includes(id));
 }
 
 /** A maker whose models are in a list, for the chips that narrow it. */
@@ -209,4 +249,56 @@ export function makerChoices(list: ModelInfo[], most: number): MakerChoice[] {
     .map(([maker, count]) => ({ maker, name: makerName(maker), count }))
     .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
     .slice(0, most);
+}
+
+/** What Claude's models read and write. */
+export const CLAUDE_READS: Pick<ModelInfo, "takes" | "gives"> = { takes: ["text", "image", "pdf"], gives: ["text"] };
+
+/** What can be given to a model here: a program reads files itself, Noon's own agent sends words and pictures. */
+const PASSES: Partial<Record<ProviderId, string[]>> = {
+  claude: ["text", "image", "pdf"],
+  gemini: ["text", "image", "pdf", "audio", "video"],
+  codex: ["text", "image"],
+  opencode: ["text", "image", "pdf"],
+};
+const NOON_PASSES = ["text", "image"];
+
+const KINDS: [string, string][] = [
+  ["text", "text"],
+  ["image", "images"],
+  ["pdf", "PDFs"],
+  ["audio", "audio"],
+  ["video", "video"],
+];
+
+/** "text, images and PDFs" */
+const listed = (words: string[]) =>
+  words.length < 2 ? words.join("") : `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}`;
+
+/**
+ * What a model can be given here and what it answers with, in a line, such as
+ * "Reads text and images · Writes text". Null when its list does not say.
+ */
+export function ioWords(provider: ProviderId, model: Pick<ModelInfo, "takes" | "gives">): string | null {
+  const takes = model.takes ?? [];
+  if (takes.length === 0) return null;
+  const passes = PASSES[provider] ?? NOON_PASSES;
+  const reads = KINDS.filter(([kind]) => passes.includes(kind) && takes.includes(kind)).map(([, word]) => word);
+  const read = reads.length === 0 ? "nothing Noon can send" : reads.join() === "text" ? "text only" : listed(reads);
+  const gives = model.gives ?? [];
+  const others = listed(KINDS.filter(([kind]) => kind !== "text" && gives.includes(kind)).map(([, word]) => word));
+  const writes = gives.includes("text")
+    ? others
+      ? `Writes text (Noon cannot show its ${others})`
+      : "Writes text"
+    : others && `Makes ${others}, which Noon cannot show`;
+  return [`Reads ${read}`, writes].filter(Boolean).join(" · ");
+}
+
+/** Whether a model can be shown a picture: null when nothing says. */
+export function readsImages(model: string | undefined, catalogs: Record<string, ModelInfo[]>): boolean | null {
+  const { provider, model: name } = splitModel(model);
+  if (provider === "claude") return true;
+  const takes = catalogs[provider]?.find((one) => one.id === name)?.takes;
+  return takes?.length ? takes.includes("image") : null;
 }

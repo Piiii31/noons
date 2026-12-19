@@ -148,7 +148,8 @@ interface Props {
     cut: (from: string, to: string) => void;
     /** A line let go of over nothing: `place` is where on the drawing. */
     drop: (at: Point, place: Point, ends: { after?: string; before?: string }) => void;
-    merge: (ids: string[]) => void;
+    /** Left out where steps cannot be merged. */
+    merge?: (ids: string[]) => void;
     /** Puts a named area round several steps. Left out where zones cannot be. */
     zone?: (ids: string[]) => void;
   };
@@ -156,12 +157,15 @@ interface Props {
   board?: {
     notes?: Note[];
     zones?: Zone[];
+    /** How many of the notes, from the first, stay as they are whatever else can change. */
+    locked?: number;
     /** Left out while they cannot change. */
     edit?: {
       note: (index: number, patch: Partial<Note>) => void;
       removeNote: (index: number) => void;
-      zone: (index: number, patch: Partial<Zone>) => void;
-      removeZone: (index: number) => void;
+      /** Left out, like the next, where zones stay as they are. */
+      zone?: (index: number, patch: Partial<Zone>) => void;
+      removeZone?: (index: number) => void;
     };
   };
 
@@ -259,6 +263,8 @@ export function Canvas(props: Props) {
   /** Where a line that is being drawn started. */
   const drawing = useRef<(Point & { id: string; type: "source" | "target" }) | null>(null);
   const [connecting, setConnecting] = useState(false);
+  /** The canvas as it is on the page. */
+  const frame = useRef<HTMLDivElement>(null);
   /** Whose helpers are being read, and which one was pressed. */
   const [reading, setReading] = useState<{ step: string; id?: string } | null>(null);
   const read = reading && graph.nodes.find((node) => node.id === reading.step);
@@ -314,8 +320,10 @@ export function Canvas(props: Props) {
       });
       const notes = props.board?.notes ?? [];
       const spots = notePlaces(notes, at, props.board?.zones);
-      const writable = props.board?.edit;
+      const edit = props.board?.edit;
+      const locked = props.board?.locked ?? 0;
       const stickies = notes.map((note, i): CanvasNode => {
+        const writable = i < locked ? undefined : edit;
         const id = `note:${i}`;
         const [width, height] = note.size ?? NOTE_SIZE;
         return {
@@ -419,6 +427,7 @@ export function Canvas(props: Props) {
     props.styles,
     props.captions,
     props.board?.notes,
+    props.board?.locked,
     props.board?.zones,
     props.board?.edit,
     group,
@@ -448,9 +457,9 @@ export function Canvas(props: Props) {
           measured: size,
           data: {
             zone,
-            edit: zoneEdit && {
-              change: (patch: Partial<Zone>) => zoneEdit.zone(i, patch),
-              remove: () => zoneEdit.removeZone(i),
+            edit: zoneEdit?.zone && {
+              change: (patch: Partial<Zone>) => zoneEdit.zone!(i, patch),
+              remove: () => zoneEdit.removeZone!(i),
             },
           },
           zIndex: -1,
@@ -533,6 +542,7 @@ export function Canvas(props: Props) {
   return (
     <>
     <ReactFlow
+      ref={frame}
       nodes={areas.length > 0 ? [...areas, ...nodes] : nodes}
       edges={hot ? edges.map((e) => (e.id === hot ? { ...e, data: { ...e.data, hot: true } } : e)) : edges}
       nodeTypes={nodeTypes}
@@ -625,8 +635,12 @@ export function Canvas(props: Props) {
         )
       }
       deleteKeyCode={["Delete", "Backspace"]}
-      // While any question is on the screen, the keys must not reach what is behind it.
-      onBeforeDelete={async () => !document.querySelector("dialog[open]")}
+      // While any question is on the screen, the keys must not reach what is behind it. A canvas
+      // drawn inside that very question is not behind it.
+      onBeforeDelete={async () => {
+        const open = [...document.querySelectorAll("dialog[open]")].at(-1);
+        return !open || open.contains(frame.current);
+      }}
       connectionLineType={ConnectionLineType.SmoothStep}
       // Where the first step of an empty flow lands; fitView takes over otherwise.
       defaultViewport={{ x: 80, y: 240, zoom: 1 }}
@@ -641,16 +655,18 @@ export function Canvas(props: Props) {
           <span role="status" className="merge-count">
             {picked.length} steps selected
           </span>
-          <button
-            type="button"
-            className="btn btn-primary btn-small"
-            onClick={() => {
-              setGroup([]);
-              props.actions!.merge(picked);
-            }}
-          >
-            <Merge size={15} aria-hidden="true" /> Merge
-          </button>
+          {props.actions.merge && (
+            <button
+              type="button"
+              className="btn btn-primary btn-small"
+              onClick={() => {
+                setGroup([]);
+                props.actions!.merge!(picked);
+              }}
+            >
+              <Merge size={15} aria-hidden="true" /> Merge
+            </button>
+          )}
           {props.actions.zone && (
             <button
               type="button"

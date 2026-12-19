@@ -4,7 +4,7 @@
 // Codex and OpenCode, which only read by themselves, ask Noon for each change.
 
 import type { ChatMode } from "./chat";
-import { aboutWords, featuredModels, shortName, type ModelInfo } from "./modelSearch";
+import { aboutWords, featuredModels, programModels, shortName, type ModelInfo } from "./modelSearch";
 import { modelName, MODELS, supportsAuto, validEffort } from "./models";
 import { joinModel, PROVIDERS, providerInfo, splitModel, type ProviderId } from "./providers";
 
@@ -67,7 +67,11 @@ export function chatModelGroups(
     const own = had.provider === info.id && had.model ? [had.model] : [];
     if (list.length > 0) {
       const byId = new Map(list.map((each) => [each.id, each]));
-      const fetched = featuredModels(list, [...names.filter(Boolean).slice(0, most), ...own], Math.max(most, own.length + 1));
+      const keep = [...names.filter(Boolean).slice(0, most), ...own];
+      // A program's list is its own, and it can always be left to choose for itself.
+      const program = info.reach === "program";
+      const fetched = (program ? programModels : featuredModels)(list, keep, Math.max(most, own.length + 1));
+      const chooses = program ? [one(joinModel(info.id, ""), modelName(joinModel(info.id, "")))] : [];
       const shown = fetched.map((each) => ({ ...one(joinModel(info.id, each.id), shortName(each)), about: aboutWords(each) }));
       // A name saved or chosen that the fetched list does not hold keeps its own name.
       const missing = [...names.filter(Boolean).slice(0, most), ...own].filter((name) => !byId.has(name));
@@ -75,7 +79,7 @@ export function chatModelGroups(
         {
           name: info.label,
           provider: info.id,
-          models: [...shown, ...missing.map((name) => one(joinModel(info.id, name), name))],
+          models: [...chooses, ...shown, ...missing.map((name) => one(joinModel(info.id, name), name))],
         },
       ];
     }

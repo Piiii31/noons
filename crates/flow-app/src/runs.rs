@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use flow_core::{to_markdown, Flow};
 use flow_runner::{
@@ -14,14 +15,16 @@ use serde::Serialize;
 use tokio::sync::oneshot;
 use tokio::task::AbortHandle;
 
+use crate::conductor::result_of;
 use crate::conductor_http::bridged;
 use crate::connectors::Keychain;
 use crate::history::{History, NewRun, RunStatus, Trigger};
 use crate::library::Library;
 use crate::roles::fill_roles;
-use crate::run::{run_recorded, CALL_TIMEOUT};
+use crate::run::{run_alone, run_recorded, CALL_TIMEOUT};
 use crate::settings::Settings;
 use crate::tools::with_tools;
+use crate::triggers::{Start, Triggers, Watch};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -91,6 +94,21 @@ struct Active {
     waiting: HashMap<String, oneshot::Sender<Option<String>>>,
     /// Step id to whoever waits to hear what to do about its limit.
     limits: HashMap<String, oneshot::Sender<LimitChoice>>,
+}
+
+fn held(watch: &Mutex<Watch>) -> MutexGuard<'_, Watch> {
+    watch.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Says that a run is over when it is dropped, so that a stopped run says so too.
+struct Over(Option<Box<dyn FnOnce() + Send>>);
+
+impl Drop for Over {
+    fn drop(&mut self) {
+        if let Some(over) = self.0.take() {
+            over();
+        }
+    }
 }
 
 #[derive(Default, Clone)]
@@ -178,6 +196,7 @@ impl Runs {
 
         let runs = self.clone();
         let task_id = id.clone();
+        let data = data.to_path_buf();
         let task = tokio::spawn(async move {
             let id = task_id;
             let events = {
@@ -192,11 +211,17 @@ impl Runs {
                     }
                 }
             };
-            let outcome = run_recorded(&flow, engine, options, recorder, events).await;
+            let outcome = run_recorded(&flow, engine.clone(), options, recorder, events).await;
             // A stopped run has already said how it ended.
             if runs.lock().remove(&id).is_none() {
                 return;
             }
+            let result = match &outcome.report {
+                Ok(report) if report.failed.is_empty() => {
+                    Some(result_of(&flow.graph, &report.outputs))
+                }
+                _ => None,
+            };
             let (status, cost_usd, error) = match outcome.report {
                 Ok(report) => {
                     let status = match report.failed.is_empty() {
@@ -213,11 +238,81 @@ impl Runs {
                 cost_usd,
                 error,
             });
+            if let Some(result) = result {
+                for next in Triggers::new(&data).after(&flow.meta.name, &result, 1) {
+                    runs.unattended(next, engine.clone(), data.clone(), Box::new(|| {}));
+                }
+            }
         });
         if let Some(active) = self.lock().get_mut(&id) {
             active.abort = Some(task.abort_handle());
         }
         Ok(id)
+    }
+
+    /// Looks at the watched folders every `every`, for as long as it is left to, and starts
+    /// what a new file calls for. `engine` is asked for one for each run.
+    pub async fn keep_watch<E: Engine>(
+        &self,
+        data: PathBuf,
+        engine: impl Fn() -> Arc<E>,
+        every: Duration,
+    ) {
+        let watch = Arc::new(Mutex::new(Watch::default()));
+        let triggers = Triggers::new(&data);
+        loop {
+            let starts = held(&watch).poll(&triggers, unix_now());
+            for start in starts {
+                let (watch, trigger) = (watch.clone(), start.trigger.clone());
+                let over = Box::new(move || held(&watch).done(&trigger));
+                self.unattended(start, engine(), data.clone(), over);
+            }
+            tokio::time::sleep(every).await;
+        }
+    }
+
+    /// Runs what a trigger calls for, with nobody there, and then what comes after that.
+    /// `over` is told when it ends, however it ends.
+    fn unattended<E: Engine>(
+        &self,
+        start: Start,
+        engine: Arc<E>,
+        data: PathBuf,
+        over: Box<dyn FnOnce() + Send>,
+    ) {
+        let over = Over(Some(over));
+        let (flow, depth) = (start.flow.clone(), start.depth);
+        let alone = start.alone();
+        let Ok(recorder) = alone.recorder(&data) else {
+            return;
+        };
+        let id = recorder.id().to_string();
+        self.lock().insert(
+            id.clone(),
+            Active {
+                sink: Arc::new(|_| {}),
+                abort: None,
+                waiting: HashMap::new(),
+                limits: HashMap::new(),
+            },
+        );
+        let runs = self.clone();
+        let task_id = id.clone();
+        let task = tokio::spawn(async move {
+            let (_, result) = run_alone(&data, alone, recorder, engine.clone()).await;
+            drop(over);
+            if runs.lock().remove(&task_id).is_none() {
+                return;
+            }
+            if let Some(result) = result {
+                for next in Triggers::new(&data).after(&flow, &result, depth) {
+                    runs.unattended(next, engine.clone(), data.clone(), Box::new(|| {}));
+                }
+            }
+        });
+        if let Some(active) = self.lock().get_mut(&id) {
+            active.abort = Some(task.abort_handle());
+        }
     }
 
     /// Answers a waiting checkpoint: text to pass on, or `None` to reject.

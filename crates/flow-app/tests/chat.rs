@@ -102,6 +102,8 @@ impl Converse for Fake {
         if let Some((kind, what)) = req.message.split_once(':') {
             let (tool, input) = match kind {
                 "flow" => ("mcp__noon__run_flow", json!({ "name": what })),
+                "save" => ("mcp__noon__write_flow", json!({ "markdown": what })),
+                "mission" => ("mcp__noon__propose_mission", json!({ "name": what })),
                 "write" => (
                     "Write",
                     json!({ "file_path": req.cwd.join(what), "content": "x" }),
@@ -1342,4 +1344,132 @@ async fn an_open_flow_and_the_flow_tools_do_not_say_the_same_thing_twice() {
         "{said}"
     );
     assert!(said.contains("`model: strong` or `model: cheap`"), "{said}");
+}
+
+/// Sends a message and answers the question by sending it back with `words`.
+async fn sent_back(chat: &Chat, claude: &Fake, message: ChatMessage, words: &str) -> bool {
+    let mut took = false;
+    chat.send(message, claude, |update| {
+        if let ChatUpdate::Ask { id, .. } = &update {
+            took = chat.revise(id, words);
+            // What cannot be sent back still waits for a yes or a no.
+            if !took {
+                assert!(chat.answer(id, false, false));
+            }
+        }
+    })
+    .await
+    .unwrap();
+    took
+}
+
+#[tokio::test]
+async fn what_the_person_changed_goes_back_to_the_model_as_its_reply() {
+    let dir = tempfile::tempdir().unwrap();
+    for (kind, said, again) in [
+        ("save", "The flow was not saved", "write_flow"),
+        ("mission", "The mission was not started", "propose_mission"),
+    ] {
+        let (chat, claude) = (Chat::default(), Fake::default());
+        let ask = ChatMessage {
+            toolbox: Some(Arc::new(Wanting::default())),
+            ..message(dir.path(), &format!("{kind}:x"))
+        };
+        assert!(sent_back(&chat, &claude, ask, "`write` now reads: Shorter").await);
+        let replies = claude.replies.lock().unwrap();
+        let [Reply::Revise(words)] = replies.as_slice() else {
+            panic!("{replies:?}");
+        };
+        assert!(words.starts_with(said), "{words}");
+        assert!(words.contains("`write` now reads: Shorter"), "{words}");
+        assert!(words.contains(again), "{words}");
+    }
+}
+
+#[tokio::test]
+async fn only_a_suggested_flow_can_be_sent_back_with_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (chat, claude) = (Chat::default(), Fake::default());
+    let ask = ChatMessage {
+        toolbox: Some(Arc::new(Wanting::default())),
+        ..message(dir.path(), "flow:Build")
+    };
+    assert!(!sent_back(&chat, &claude, ask, "shorter").await);
+    assert_eq!(
+        *claude.replies.lock().unwrap(),
+        [Reply::Deny("The person said no.".into())]
+    );
+}
+
+#[tokio::test]
+async fn a_new_chat_is_told_which_connectors_are_ready_and_which_to_ask_for() {
+    let folder = tempfile::tempdir().unwrap();
+    let (chat, claude) = (Chat::default(), Fake::default());
+    let note = |name: &str, ready| flow_app::ConnectorNote {
+        name: name.into(),
+        about: format!("{name}.example"),
+        ready,
+    };
+    let said = |text: &str| ChatMessage {
+        toolbox: Some(Arc::new(Tools)),
+        connectors: vec![note("gmail", true), note("notion", false)],
+        ..message(folder.path(), text)
+    };
+
+    turn(&chat, &claude, said("send my report"), NO).await;
+    turn(&chat, &claude, said("and again"), NO).await;
+
+    let requests = claude.requests.lock().unwrap();
+    let first = requests[0].message.as_str();
+    assert!(first.contains("`mcp: [name]`"), "{first}");
+    assert!(first.contains("- gmail: gmail.example"), "{first}");
+    assert!(
+        first.contains("ask for one with <connectors-needed>"),
+        "{first}"
+    );
+    assert!(first.contains("notion"), "{first}");
+    assert!(!first.contains("- notion"), "{first}");
+    assert_eq!(requests[1].message, "and again");
+}
+
+#[tokio::test]
+async fn a_chat_with_flow_tools_is_told_what_is_saved_in_the_folder() {
+    let folder = tempfile::tempdir().unwrap();
+    let (chat, claude) = (Chat::default(), Fake::default());
+    let said = |text: &str| ChatMessage {
+        toolbox: Some(Arc::new(Tools)),
+        saved_flows: vec![("Bakery page".into(), "Writes the page".into())],
+        ..message(folder.path(), text)
+    };
+
+    turn(&chat, &claude, said("fix the page"), NO).await;
+    turn(&chat, &claude, said("and again"), NO).await;
+
+    let requests = claude.requests.lock().unwrap();
+    let first = requests[0].message.as_str();
+    assert!(first.contains("Flows saved in this folder"), "{first}");
+    assert!(first.contains("- Bakery page: Writes the page"), "{first}");
+    assert_eq!(requests[1].message, "and again");
+}
+
+#[tokio::test]
+async fn a_new_chat_with_flow_tools_knows_the_models_on_this_computer() {
+    let folder = tempfile::tempdir().unwrap();
+    let (chat, claude) = (Chat::default(), Fake::default());
+    let message = ChatMessage {
+        toolbox: Some(Arc::new(Tools)),
+        providers: vec![flow_app::ProviderNote {
+            id: "ollama".into(),
+            models: vec!["llama3.1:8b".into()],
+            cost: flow_app::ModelCost::Local,
+            ..Default::default()
+        }],
+        ..message(folder.path(), "make it work offline")
+    };
+
+    turn(&chat, &claude, message, NO).await;
+
+    let said = claude.requests.lock().unwrap()[0].message.clone();
+    assert!(said.contains("llama3.1:8b"), "{said}");
+    assert!(said.contains("models on this computer only"), "{said}");
 }

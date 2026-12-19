@@ -14,6 +14,7 @@ import { showToast } from "../kit/toasts";
 import { ConnectorCard, KeyCard, type ConnectorHand } from "./AskCards";
 import { Composer } from "./Composer";
 import { Proposal } from "./Proposal";
+import { SuggestedAnswer } from "../draft/Suggested";
 import { SkillCard, type SkillHand } from "./SkillCard";
 import { Transcript } from "./Transcript";
 
@@ -35,6 +36,8 @@ interface Props {
   defaultModel: string;
   /** Left out where there is no flow to talk about. */
   canvas?: CanvasHand;
+  /** Skills and connectors where no flow is open, as on the New page. */
+  free?: { skills: SkillHand; connectors: ConnectorHand };
   /** Opens the file of a flow the model ran. */
   onOpenFlow?: (path: string) => void;
   /** Opens what the model did in this chat as one new flow. */
@@ -48,7 +51,7 @@ const IDEAS = {
 };
 
 /** Claude, beside the work: what was said, and the box to say more in. */
-export function AgentPanel({ talk, folder, defaultModel, canvas, onOpenFlow, onKeep }: Props) {
+export function AgentPanel({ talk, folder, defaultModel, canvas, free, onOpenFlow, onKeep }: Props) {
   const { chat } = talk;
   const who = chatModel(talk.options.model || defaultModel);
   const [skills, setSkills] = useState<SkillChoice[]>([]);
@@ -66,6 +69,7 @@ export function AgentPanel({ talk, folder, defaultModel, canvas, onOpenFlow, onK
   const elsewhere = chat.items.length > 0 && chat.folder !== folder;
   // A turn asked from another device can be left behind: the connection is let go.
   const locked = chat.busy && !connected;
+  const followUp = (words: string) => talk.sendAside(words, folder, defaultModel);
   const mine = talk.past.filter((one) => one.folder === folder);
 
   const history: (MenuEntry | null)[] = mine.length
@@ -182,26 +186,40 @@ export function AgentPanel({ talk, folder, defaultModel, canvas, onOpenFlow, onK
             </div>
           </div>
         }
-        proposal={(file, about) => (
-          <Proposal
-            file={file}
-            about={about}
-            who={who.name}
-            canvas={canvas}
-            folder={folder}
-            browser={talk.options.browser}
-            onFix={(problem) =>
-              talk.setDraft(`That change could not be applied: ${problem}. Please fix it and send the whole file again.`)
-            }
-          />
-        )}
+        pasted={!canvas}
+        onFollowUp={followUp}
+        proposal={(file, about) =>
+          canvas ? (
+            <Proposal
+              file={file}
+              about={about}
+              who={who.name}
+              canvas={canvas}
+              folder={folder}
+              browser={talk.options.browser}
+              onFix={(problem) =>
+                talk.setDraft(`That change could not be applied: ${problem}. Please fix it and send the whole file again.`)
+              }
+            />
+          ) : (
+            <SuggestedAnswer
+              file={file}
+              who={who.name}
+              drafts={talk.drafts}
+              onFollowUp={followUp}
+              onKeep={onKeep}
+            />
+          )
+        }
         skills={(needs, about) => (
           <SkillCard
             needs={needs}
             hand={
-              canvas && about && sameFlow(about, { name: canvas.flow.meta.name, path: canvas.path })
-                ? canvas.skills
-                : null
+              !canvas
+                ? (free?.skills ?? null)
+                : about && sameFlow(about, { name: canvas.flow.meta.name, path: canvas.path })
+                  ? canvas.skills
+                  : null
             }
           />
         )}
@@ -209,9 +227,11 @@ export function AgentPanel({ talk, folder, defaultModel, canvas, onOpenFlow, onK
           <ConnectorCard
             needs={needs}
             hand={
-              canvas && about && sameFlow(about, { name: canvas.flow.meta.name, path: canvas.path })
-                ? canvas.connectors
-                : null
+              !canvas
+                ? (free?.connectors ?? null)
+                : about && sameFlow(about, { name: canvas.flow.meta.name, path: canvas.path })
+                  ? canvas.connectors
+                  : null
             }
           />
         )}

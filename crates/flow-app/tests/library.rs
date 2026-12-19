@@ -223,3 +223,25 @@ fn two_flows_with_one_name_are_not_guessed_between() {
     let e = library.expand(&mut caller()).unwrap_err();
     assert!(e.contains("two saved flows have that name"), "{e}");
 }
+
+#[test]
+fn the_flows_of_one_folder_are_those_saved_under_it() {
+    let data = tempfile::tempdir().unwrap();
+    let (here, there) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let library = Library::new(data.path());
+    std::fs::create_dir_all(here.path().join("flows")).unwrap();
+    library
+        .record(&saved(&here.path().join("flows"), "a.md", "Mine"))
+        .unwrap();
+    library
+        .record(&saved(there.path(), "b.md", "Theirs"))
+        .unwrap();
+
+    let names: Vec<String> = library
+        .flows_in(here.path())
+        .into_iter()
+        .map(|flow| flow.name)
+        .collect();
+
+    assert_eq!(names, ["Mine"]);
+}

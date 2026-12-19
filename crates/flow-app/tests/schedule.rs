@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use flow_app::{
     cron_line, crontab_with, crontab_without, launch_agent, run_scheduled_with, task_xml, History,
-    Job, NewSchedule, RunStatus, Scheduler, Schedules, Trigger, When,
+    Job, Library, NewSchedule, RunStatus, Scheduler, Schedules, Trigger, When,
 };
 use flow_runner::{ClaudeEvent, ClaudeRequest, Engine, EngineError, NodeResult};
 use tokio::sync::mpsc::UnboundedSender;
@@ -338,4 +338,31 @@ fn only_our_own_crontab_line_is_touched() {
     assert_eq!(again, format!("{theirs}2 2 * * * x # flowagent:fa-1\n"));
     assert_eq!(crontab_without(&again, "fa-1"), theirs);
     assert_eq!(crontab_without(&again, "fa"), again);
+}
+
+#[test]
+fn a_schedule_keeps_the_called_steps_it_was_made_with() {
+    let data = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let inner = work.path().join("inner.md");
+    let inner_flow = |prompt: &str| {
+        format!("---\nflowagent: 1\nname: Inner\n---\n```flow\nnodes: [{{id: x, type: agent, prompt: '{prompt}'}}]\n```\n")
+    };
+    fs::write(&inner, inner_flow("the first words")).unwrap();
+    Library::new(data.path()).record(&inner).unwrap();
+    let outer = flow(
+        "",
+        "nodes: [{id: call, type: flow, calls: Inner, body: {nodes: []}}]",
+    );
+    let schedules = Schedules::new(data.path());
+    let mut new = new_schedule(outer, work.path());
+    new.inputs.clear();
+    let added = schedules
+        .add(new, Path::new("fa"), &Fake::default())
+        .unwrap();
+
+    fs::write(&inner, inner_flow("other words")).unwrap();
+
+    let kept = fs::read_to_string(schedules.flow_file(&added.id)).unwrap();
+    assert!(kept.contains("the first words"), "{kept}");
 }

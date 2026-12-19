@@ -28,6 +28,7 @@ pub mod n8n;
 mod pack;
 mod planner;
 mod profiles;
+mod program_models;
 mod provider_accounts;
 pub mod providers;
 pub mod recovery;
@@ -46,6 +47,7 @@ mod system;
 mod templates;
 mod token;
 pub mod tools;
+mod triggers;
 
 pub use builtin::{builtin_plugin, handbook, is_builtin_skill};
 pub use chat::{Chat, ChatError, ChatMessage, ChatUpdate, Earlier};
@@ -53,14 +55,15 @@ pub use claude_status::{
     claude_status, claude_status_as, parse_auth_status, sign_in, ClaudeStatus,
 };
 pub use conductor::{
-    Asker, Changed, Conductor, FlowJob, JobState, Launch, MissionView, PieceState, PieceView, Stop,
-    DEFAULT_CAP_USD, MOST_AT_ONCE, WAIT_MOST,
+    Asker, Changed, Conductor, FlowJob, JobState, Launch, MissionView, PieceState, PieceView,
+    Scheduling, Stop, DEFAULT_CAP_USD, MOST_AT_ONCE, WAIT_MOST,
 };
 pub use conductor_http::{bridged, Bridge};
 pub use connectors::{
-    claude_settings_file, filled_connector, keep_connector, needed_keys, parse_connector,
-    read_claude_servers, readiness, resolve_connectors, save_keys, servers_of_claude,
-    with_saved_keys, ConnectorError, Draft, Keychain, Pasted, Readiness, Secret, Trusted, Vault,
+    about_connector, claude_settings_file, filled_connector, keep_connector, needed_keys,
+    parse_connector, read_claude_servers, readiness, ready_connectors, resolve_connectors,
+    save_keys, servers_of_claude, with_saved_keys, Added, ConnectorError, ConnectorNote, Draft,
+    Keychain, Pasted, Readiness, Secret, Trusted, Vault,
 };
 pub use create::{
     changed_flow, newly_unlisted, propose, providers_named, unlisted_models, Conversation,
@@ -91,7 +94,7 @@ pub use pack::{pack, read_brought, receive, BuiltFile, Pack, PackChoices, Receiv
 pub use planner::{Approved, PlanTurn, PlanView, Planner};
 pub use profiles::{Profile, ProfileError, Profiles, OWN_ACCOUNT};
 pub use provider_accounts::{Book, ProviderAccount, ProviderAccounts};
-pub use roles::fill_roles;
+pub use roles::{fill_roles, works_offline};
 pub use run::{run_recorded, run_scheduled, run_scheduled_with, Outcome, CALL_TIMEOUT};
 pub use runs::{Runs, Sink, StartRun, Update};
 pub use saver::{find_python, python_candidates, Saver, SaverError, SAVER_PIN};
@@ -106,3 +109,4 @@ pub use system::{
 };
 pub use templates::{templates, Template};
 pub use token::{choose_token, clean_token, set_token, stored_token};
+pub use triggers::{FlowTrigger, NewTrigger, On, Start, TriggerError, Triggers, Watch};

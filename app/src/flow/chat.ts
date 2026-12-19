@@ -50,7 +50,7 @@ export type ChatItem =
   | { type: "tool"; id: string; name: string; summary: string; state: "running" | "ok" | "failed" }
   | (Omit<Asked, "kind"> & {
       type: "ask";
-      answer: "allowed" | "denied" | "unanswered" | "elsewhere" | null;
+      answer: "allowed" | "denied" | "revised" | "unanswered" | "elsewhere" | null;
     })
   | { type: "note"; tone: "bad" | "quiet"; text: string };
 
@@ -100,7 +100,7 @@ export interface Resumed {
 export type ChatAction =
   | { type: "said"; text: string; folder: string; about?: About }
   | { type: "update"; update: ChatUpdate }
-  | { type: "answered"; id: string; allowed: boolean }
+  | { type: "answered"; id: string; allowed: boolean; revised?: boolean }
   /** The message could not be sent at all. */
   | { type: "failed"; error: string }
   | { type: "queued"; message: Queued }
@@ -129,7 +129,7 @@ export function chatReducer(chat: Chat, action: ChatAction): Chat {
         items: [...chat.items, { type: "note", tone: "bad", text: action.error }],
       };
     case "answered": {
-      const answer = action.allowed ? ("allowed" as const) : ("denied" as const);
+      const answer = action.revised ? ("revised" as const) : action.allowed ? ("allowed" as const) : ("denied" as const);
       const items = chat.items.map((item) =>
         item.type === "ask" && item.id === action.id ? { ...item, answer } : item,
       );
@@ -271,6 +271,8 @@ const FLOW_TOOLS = {
   set_piece: { title: "Write piece", does: "write a piece of the mission" },
   start_piece: { title: "Start piece", does: "start a piece of the mission" },
   mission_status: { title: "Mission status", does: "check on its mission" },
+  schedule_flow: { title: "Schedule flow", does: "set a flow to run on its own" },
+  add_trigger: { title: "Add trigger", does: "set a flow to run on its own" },
   note_mission: { title: "Note on the board", does: "write on its mission's board" },
 };
 type FlowToolName = keyof typeof FLOW_TOOLS;

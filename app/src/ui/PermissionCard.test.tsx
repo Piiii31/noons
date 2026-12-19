@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, test, vi } from "vitest";
 import type { ChatItem } from "../flow/chat";
+import { freshDraft, missionFlow } from "../flow/draft";
 import { PermissionCard } from "./PermissionCard";
 
 type Ask = Extract<ChatItem, { type: "ask" }>;
@@ -178,5 +179,64 @@ describe("a flow that wants to do more than look", () => {
 
   test("a flow that only looks says nothing about it", () => {
     expect(draw(flowAsk({ wants: [] }))).not.toContain("A yes lets it");
+  });
+});
+
+describe("a suggested flow or mission", () => {
+  const input = { name: "Desk", goal: "A desk", pieces: [{ id: "design", title: "Design it" }] };
+  const mission = (patch: Partial<Ask> = {}) => flowAsk({ tool: "mcp__noon__propose_mission", input, ...patch });
+  const withDraft = (request: string) => {
+    const drafts = new Map([["a1", { ...freshDraft(missionFlow(input)), request }]]);
+    return renderToStaticMarkup(
+      <PermissionCard ask={mission()} drafts={drafts} onRevise={vi.fn()} onAnswer={vi.fn()} />,
+    );
+  };
+
+  test("is offered as a picture to preview and change", () => {
+    expect(draw(mission())).toContain("Preview and change");
+    expect(draw(flowAsk({ tool: "mcp__noon__write_flow", input: { markdown: "x" } }))).toContain("x");
+  });
+
+  test("with changes not sent, sending them comes first and the yes says what it leaves out", () => {
+    const html = withDraft("Make it shorter");
+    expect(html).toContain("Send my changes");
+    expect(html).toContain("Approve it without my changes");
+    expect(html).toContain("1 request");
+    expect(html).not.toContain("Approve the mission");
+  });
+
+  test("with nothing changed, the answers are as before", () => {
+    const html = withDraft("");
+    expect(html).toContain("Approve the mission");
+    expect(html).not.toContain("Send my changes");
+  });
+
+  test("one that was sent back says so", () => {
+    expect(draw(mission({ answer: "revised" }))).toContain("Sent back with changes");
+  });
+});
+
+describe("a flow to run on its own", () => {
+  test("says which flow, and when", () => {
+    const ask = plan({
+      tool: "mcp__noon__schedule_flow",
+      input: { name: "News", when: "daily 09:00", inputs: { topic: "tea" } },
+      wants: ["run News on its own every day at 09:00, with nobody watching"],
+    });
+    const html = draw(ask);
+
+    expect(html).toContain("<strong>News</strong>");
+    expect(html).toContain("daily 09:00");
+    expect(html).toContain("topic: tea");
+    expect(html).toContain("run News on its own every day at 09:00");
+    expect(html).not.toContain("&quot;when&quot;");
+  });
+
+  test("says what starts it", () => {
+    const after = draw(plan({ tool: "add_trigger", input: { name: "Digest", after: "News" } }));
+    expect(after).toContain("after <strong>News</strong>");
+    const file = draw(plan({ tool: "add_trigger", input: { name: "Read", folder: "inbox" } }));
+    expect(file).toContain("for each new file in");
+    expect(file).toContain("inbox");
   });
 });

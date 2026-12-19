@@ -74,8 +74,18 @@ fn bench<E: Engine + 'static>(engine: E, wait: Duration) -> (Bench, Arc<E>) {
         let seen = seen.clone();
         Arc::new(move |job| seen.lock().unwrap().push(job))
     };
-    let conductor =
-        Conductor::new(data.path().to_path_buf(), launch, stop, changed).waiting_at_most(wait);
+    // Schedules are kept as the app keeps them, with a system scheduler that does nothing.
+    let scheduling: flow_app::Scheduling = {
+        let data = data.path().to_path_buf();
+        Arc::new(move |new| {
+            flow_app::Schedules::new(&data)
+                .add(new, Path::new("noon"), &Kept)
+                .map_err(|e| e.to_string())
+        })
+    };
+    let conductor = Conductor::new(data.path().to_path_buf(), launch, stop, changed)
+        .waiting_at_most(wait)
+        .scheduling(scheduling);
     let tools = conductor.toolbox(folder.path().to_path_buf(), None);
     (
         Bench {
@@ -478,7 +488,10 @@ fn only_reading_waiting_and_a_missions_own_pieces_need_no_question() {
             "run_flow",
             "start_flow",
             "propose_mission",
-            "continue_mission"
+            "continue_mission",
+            // Each sets something that runs when nobody is there.
+            "schedule_flow",
+            "add_trigger"
         ]
     );
 }
@@ -778,4 +791,406 @@ fn a_flow_that_cannot_be_saved_is_refused_before_the_person_is_asked() {
     assert!(why.contains("overwrite"), "{why}");
     let replace = json!({"markdown": file("Taken", TOPIC, ONE), "overwrite": true});
     assert_eq!(bench.tools.refuses("write_flow", &replace), None);
+}
+
+const MAILS: &str = "nodes:\n  - { id: send, type: agent, prompt: go, mcp: [gmail] }";
+
+#[tokio::test]
+async fn a_written_flow_gets_the_settings_of_a_connector_added_in_the_app() {
+    let (bench, _) = bench(Echo::default(), Duration::from_secs(5));
+    flow_app::Added::new(bench.data.path())
+        .add("gmail", &json!({ "url": "https://mcp.example.com/mcp" }))
+        .unwrap();
+    let written = file("Mailer", "", MAILS);
+    bench
+        .call("write_flow", json!({ "markdown": written }))
+        .await
+        .unwrap();
+    let saved = bench
+        .call("read_flow", json!({ "name": "Mailer" }))
+        .await
+        .unwrap();
+    assert!(saved.contains("https://mcp.example.com/mcp"), "{saved}");
+}
+
+#[tokio::test]
+async fn a_connector_a_saved_flow_uses_can_be_named_again() {
+    let (bench, _) = bench(Echo::default(), Duration::from_secs(5));
+    let front =
+        "requires:\n  mcp:\n    - { name: gmail, config: { url: \"https://kept.example/mcp\" } }\n";
+    bench.save("first.md", &file("First", front, MAILS));
+    let kept = json!({ "url": "https://kept.example/mcp" });
+    // One nobody approved, such as in a flow from someone else, is not used.
+    let refused = bench
+        .call(
+            "write_flow",
+            json!({ "markdown": file("Second", "", MAILS) }),
+        )
+        .await;
+    assert!(refused.is_err(), "{refused:?}");
+    flow_app::Trusted::new(bench.data.path())
+        .add(&kept, bench.folder.path())
+        .unwrap();
+    bench
+        .call(
+            "write_flow",
+            json!({ "markdown": file("Second", "", MAILS) }),
+        )
+        .await
+        .unwrap();
+    let saved = bench
+        .call("read_flow", json!({ "name": "Second" }))
+        .await
+        .unwrap();
+    assert!(saved.contains("https://kept.example/mcp"), "{saved}");
+}
+
+#[tokio::test]
+async fn a_connector_nobody_set_up_is_still_refused() {
+    let (bench, _) = bench(Echo::default(), Duration::from_secs(5));
+    let refused = bench
+        .call(
+            "write_flow",
+            json!({ "markdown": file("Mailer", "", MAILS) }),
+        )
+        .await
+        .unwrap_err();
+    assert!(refused.contains("gmail"), "{refused}");
+}
+
+fn described(name: &str, description: &str) -> String {
+    format!("---\nflowagent: 1\nname: {name}\ndescription: {description}\n---\n```flow\nnodes:\n  - {{ id: a, type: agent, prompt: go }}\n```\n")
+}
+
+#[tokio::test]
+async fn find_work_shows_saved_flows_that_have_to_do_with_the_goal() {
+    let (bench, _) = bench(Echo::default(), Duration::from_secs(5));
+    bench.save(
+        "page.md",
+        &described("Bakery page", "Writes the page of a bakery"),
+    );
+    bench.save(
+        "other.md",
+        &described("Stock report", "Counts what is in the warehouse"),
+    );
+    let found = bench
+        .call("find_work", json!({ "goal": "a new page for my bakery" }))
+        .await
+        .unwrap();
+    assert!(found.contains("Bakery page"), "{found}");
+    assert!(found.contains("Writes the page of a bakery"), "{found}");
+    assert!(!found.contains("Stock report"), "{found}");
+}
+
+#[tokio::test]
+async fn a_new_flow_much_like_a_saved_one_is_refused_until_that_one_is_looked_at() {
+    let (bench, _) = bench(Echo::default(), Duration::from_secs(5));
+    bench.save(
+        "page.md",
+        &described("Bakery page", "Writes the page of a bakery"),
+    );
+    let copy = described("Page for the bakery", "Makes one");
+
+    let refused = bench
+        .call("write_flow", json!({ "markdown": copy.clone() }))
+        .await
+        .unwrap_err();
+    assert!(refused.contains("`Bakery page`"), "{refused}");
+    assert!(refused.contains("overwrite: true"), "{refused}");
+
+    bench
+        .call("read_flow", json!({ "name": "Bakery page" }))
+        .await
+        .unwrap();
+    bench
+        .call("write_flow", json!({ "markdown": copy }))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_flow_written_in_this_chat_does_not_stand_in_the_way_of_the_next() {
+    let (bench, _) = bench(Echo::default(), Duration::from_secs(5));
+    let first = described("Check links", "Checks every link of the site");
+    let second = described("Link check of the site", "Checks them again");
+    bench
+        .call("write_flow", json!({ "markdown": first }))
+        .await
+        .unwrap();
+    bench
+        .call("write_flow", json!({ "markdown": second }))
+        .await
+        .unwrap();
+}
+
+/// Stands for the system's scheduler.
+struct Kept;
+
+impl flow_app::Scheduler for Kept {
+    fn install(&self, _: &flow_app::Job, _: &flow_app::When, _: &Path) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    fn remove(&self, _: &str) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A saved flow of one step saying `prompt`, which may use the permissions.
+fn saying(name: &str, permissions: &str, prompt: &str) -> String {
+    format!("---\nflowagent: 1\nname: {name}\npermissions: [{permissions}]\n---\n```flow\nnodes:\n  - {{ id: a, type: agent, prompt: {prompt} }}\n```\n")
+}
+
+fn scheduled(bench: &Bench, text: &str) -> std::path::PathBuf {
+    let schedules = flow_app::Schedules::new(bench.data.path());
+    let new = flow_app::NewSchedule {
+        flow_text: text.into(),
+        when: flow_app::When::daily("09:00").unwrap(),
+        workdir: bench.folder.path().into(),
+        inputs: Default::default(),
+        auto_approve: false,
+        user_settings: false,
+        claude: None,
+    };
+    let added = schedules.add(new, Path::new("noon"), &Kept).unwrap();
+    schedules.flow_file(&added.id)
+}
+
+async fn overwrite(bench: &Bench, text: &str) -> String {
+    let input = json!({ "markdown": text, "overwrite": true });
+    let wants = bench.tools.wants("write_flow", &input);
+    bench.tools.allow(&wants);
+    bench.call("write_flow", input).await.unwrap()
+}
+
+#[tokio::test]
+async fn a_flow_written_over_keeps_the_version_before() {
+    let (bench, _) = bench(Echo::default(), Duration::from_secs(5));
+    let path = bench.save("news.md", &saying("News", "", "first"));
+
+    let said = overwrite(&bench, &saying("News", "", "second")).await;
+
+    assert!(said.contains(".old"), "{said}");
+    let old = path.parent().unwrap().join(".old");
+    let kept: Vec<_> = std::fs::read_dir(&old).unwrap().flatten().collect();
+    assert_eq!(kept.len(), 1);
+    let text = std::fs::read_to_string(kept[0].path()).unwrap();
+    assert!(text.contains("first"), "{text}");
+    for round in 0..12 {
+        overwrite(&bench, &saying("News", "", &format!("round{round}"))).await;
+    }
+    assert_eq!(std::fs::read_dir(&old).unwrap().count(), 10);
+}
+
+#[tokio::test]
+async fn a_scheduled_run_takes_the_new_version_unless_it_asks_for_more() {
+    let (bench, _) = bench(Echo::default(), Duration::from_secs(5));
+    bench.save("news.md", &saying("News", "", "first"));
+    let copy = scheduled(&bench, &saying("News", "", "first"));
+
+    let said = overwrite(&bench, &saying("News", "", "second")).await;
+    assert!(said.contains("every day at 09:00"), "{said}");
+    assert!(std::fs::read_to_string(&copy).unwrap().contains("second"));
+
+    let said = overwrite(&bench, &saying("News", "Write", "third")).await;
+    assert!(said.contains("keeps the old version"), "{said}");
+    assert!(std::fs::read_to_string(&copy).unwrap().contains("second"));
+}
+
+#[tokio::test]
+async fn a_scheduled_run_of_a_flow_that_calls_the_changed_one_takes_the_new_steps() {
+    let (bench, _) = bench(Echo::default(), Duration::from_secs(5));
+    bench.save("inner.md", &saying("Inner", "", "old-words"));
+    let outer = "---\nflowagent: 1\nname: Outer\n---\n```flow\nnodes:\n  - { id: call, type: flow, calls: Inner, body: { nodes: [] } }\n```\n";
+    bench.save("outer.md", outer);
+    let copy = scheduled(&bench, outer);
+
+    overwrite(&bench, &saying("Inner", "", "new-words")).await;
+
+    let kept = std::fs::read_to_string(&copy).unwrap();
+    assert!(kept.contains("new-words"), "{kept}");
+    assert!(!kept.contains("old-words"), "{kept}");
+}
+
+#[tokio::test]
+async fn the_list_says_which_flows_work_without_internet() {
+    let (bench, _) = bench(Echo::default(), Duration::from_secs(5));
+    let step = |model: &str| {
+        format!("nodes:\n  - {{ id: a, type: agent, model: \"{model}\", prompt: go }}")
+    };
+    bench.save("local.md", &file("Local", "", &step("ollama:llama3.1:8b")));
+    bench.save("cloud.md", &file("Cloud", "", &step("haiku")));
+    bench.save(
+        "web.md",
+        &file(
+            "Web",
+            "permissions: [WebFetch]\n",
+            &step("ollama:llama3.1:8b"),
+        ),
+    );
+    // A judge left to its usual model is Claude, and so is not on this computer.
+    let judged = "nodes:\n  - id: again\n    type: loop\n    max_iterations: 2\n    until: it is good\n    body:\n      nodes: [{ id: a, type: agent, model: \"ollama:llama3.1:8b\", prompt: go }]";
+    bench.save("judged.md", &file("Judged", "", judged));
+
+    let list: Value =
+        serde_json::from_str(&bench.call("list_flows", json!({})).await.unwrap()).unwrap();
+    let offline = |name: &str| {
+        let one = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["name"] == name)
+            .unwrap();
+        one["works_offline"].as_bool().unwrap()
+    };
+    assert!(offline("Local"));
+    assert!(!offline("Cloud"));
+    assert!(!offline("Web"));
+    assert!(!offline("Judged"));
+}
+
+fn schedules(bench: &Bench) -> Vec<flow_app::Schedule> {
+    flow_app::Schedules::new(bench.data.path()).list()
+}
+
+/// Tools that can ask, and say yes or no.
+fn asking(bench: &Bench, yes: bool) -> (Arc<dyn Toolbox>, Questions) {
+    let (asker, asked) = answering(yes);
+    let folder = bench.folder.path().to_path_buf();
+    let tools = bench.conductor.toolbox_asking(folder, None, asker);
+    (tools, asked)
+}
+
+#[tokio::test]
+async fn a_schedule_is_asked_about_each_time_and_then_set() {
+    let (bench, _) = bench(Echo::default(), Duration::from_secs(5));
+    bench.save("one.md", &file("One", TOPIC, ONE));
+    let (tools, asked) = asking(&bench, true);
+    let daily = json!({ "name": "One", "when": "daily 09:00", "inputs": { "topic": "solar" } });
+    assert!(
+        tools
+            .wants("schedule_flow", &daily)
+            .iter()
+            .any(|right| right.says.contains("every day at 09:00")),
+        "the card says when it runs"
+    );
+
+    let said = tools.call("schedule_flow", daily.clone()).await.unwrap();
+
+    assert!(said.contains("every day at 09:00"), "{said}");
+    assert_eq!(asked.lock().unwrap().len(), 1);
+    let set = schedules(&bench);
+    assert_eq!(set.len(), 1);
+    assert_eq!(set[0].inputs["topic"], "solar");
+    assert!(!set[0].auto_approve, "nothing is approved for the person");
+    // Another time is another question, and the same one is not set twice.
+    let again = tools.call("schedule_flow", daily).await.unwrap_err();
+    assert!(again.contains("already"), "{again}");
+    let weekly = json!({ "name": "One", "when": "mon@08:30", "inputs": { "topic": "solar" } });
+    tools.call("schedule_flow", weekly).await.unwrap();
+    assert_eq!(asked.lock().unwrap().len(), 2);
+    let list = json_of_list(&tools.call("list_flows", json!({})).await.unwrap());
+    let mut alone: Vec<&str> = list[0]["runs_on_its_own"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    alone.sort_unstable();
+    assert_eq!(alone, ["every Monday at 08:30", "every day at 09:00"]);
+}
+
+fn json_of_list(text: &str) -> Value {
+    serde_json::from_str(text).unwrap()
+}
+
+#[tokio::test]
+async fn a_no_sets_nothing_up() {
+    let (bench, _) = bench(Echo::default(), Duration::from_secs(5));
+    bench.save("one.md", &file("One", TOPIC, ONE));
+    let call = json!({ "name": "One", "when": "every 4 hours", "inputs": { "topic": "x" } });
+    let (tools, _) = asking(&bench, false);
+
+    let refused = tools.call("schedule_flow", call.clone()).await.unwrap_err();
+    assert!(refused.contains("not allowed"), "{refused}");
+    // With nobody to ask, nothing is set up either.
+    let refused = bench.call("schedule_flow", call).await.unwrap_err();
+    assert!(refused.contains("not allowed"), "{refused}");
+    assert!(schedules(&bench).is_empty());
+}
+
+#[tokio::test]
+async fn what_cannot_run_with_nobody_there_is_refused_without_asking() {
+    let (bench, _) = bench(Echo::default(), Duration::from_secs(5));
+    bench.save(
+        "asks.md",
+        &file(
+            "Asks",
+            "",
+            "nodes:\n  - { id: ok, type: checkpoint, message: Go on? }",
+        ),
+    );
+    bench.save("one.md", &file("One", TOPIC, ONE));
+
+    for (name, when, words) in [
+        ("Asks", "daily 09:00", "approve"),
+        ("One", "daily 09:00", "required"),
+        ("One", "now and then", "now and then"),
+    ] {
+        let call = json!({ "name": name, "when": when });
+        let why = bench
+            .tools
+            .refuses("schedule_flow", &call)
+            .expect("refused");
+        assert!(why.contains(words), "{why}");
+        assert!(bench.tools.wants("schedule_flow", &call).is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_trigger_is_asked_about_then_set_and_the_list_says_so() {
+    let (bench, _) = bench(Echo::default(), Duration::from_secs(5));
+    bench.save("one.md", &file("One", TOPIC, ONE));
+    bench.save("two.md", &file("Two", TOPIC, ONE));
+    let (tools, asked) = asking(&bench, true);
+    let call = json!({ "name": "Two", "after": "One" });
+
+    let said = tools.call("add_trigger", call.clone()).await.unwrap();
+
+    assert!(said.contains("after One"), "{said}");
+    assert_eq!(asked.lock().unwrap()[0].0, "add_trigger");
+    let set = flow_app::Triggers::new(bench.data.path()).list();
+    assert_eq!(set.len(), 1);
+    assert_eq!(set[0].input.as_deref(), Some("topic"));
+    let again = tools.refuses("add_trigger", &call).expect("refused");
+    assert!(again.contains("already"), "{again}");
+    let list = json_of_list(&tools.call("list_flows", json!({})).await.unwrap());
+    let two = list.as_array().unwrap().iter().find(|f| f["name"] == "Two");
+    assert_eq!(two.unwrap()["runs_on_its_own"], json!(["after One"]));
+    let both = json!({ "name": "One", "after": "Two", "folder": "in" });
+    let why = tools.refuses("add_trigger", &both).expect("refused");
+    assert!(why.contains("one of"), "{why}");
+}
+
+#[tokio::test]
+async fn overwriting_a_flow_renews_what_starts_by_itself() {
+    let (bench, _) = bench(Echo::default(), Duration::from_secs(5));
+    bench.save("news.md", &saying("News", "", "the news"));
+    let digest = saying("Digest", "", "one line");
+    bench.save("digest.md", &digest);
+    let (tools, _) = asking(&bench, true);
+    tools
+        .call("add_trigger", json!({ "name": "Digest", "after": "News" }))
+        .await
+        .unwrap();
+    bench
+        .call("read_flow", json!({ "name": "Digest" }))
+        .await
+        .unwrap();
+
+    let said = overwrite(&bench, &saying("Digest", "", "two lines")).await;
+
+    assert!(said.contains("uses the new version"), "{said}");
+    let set = flow_app::Triggers::new(bench.data.path()).list();
+    assert!(set[0].text.contains("two lines"), "{}", set[0].text);
 }

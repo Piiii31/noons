@@ -5,13 +5,17 @@ interface Props {
   title: string;
   /** Called on Escape. Leave out for a question that needs an answer. */
   onClose?: () => void;
-  actions: ReactNode;
+  actions?: ReactNode;
   children: ReactNode;
+  /** A window that draws its own head and foot, such as a search; clicking beside it closes it. */
+  bare?: boolean;
   /** Room to read in, for a long text. */
   wide?: boolean;
+  /** Nearly the whole window, for working on a picture. */
+  full?: boolean;
 }
 
-export function Dialog({ title, onClose, actions, children, wide }: Props) {
+export function Dialog({ title, onClose, actions, children, wide, full, bare }: Props) {
   const ref = useRef<HTMLDialogElement>(null);
   // Lists and menus inside draw in here.
   const [layer, setLayer] = useState<HTMLDialogElement | null>(null);
@@ -36,6 +40,11 @@ export function Dialog({ title, onClose, actions, children, wide }: Props) {
       ref={ref}
       aria-label={title}
       data-wide={wide || undefined}
+      data-full={full || undefined}
+      data-bare={bare || undefined}
+      onClick={(event) => {
+        if (bare && event.target === event.currentTarget) onClose?.();
+      }}
       onCancel={(event) => {
         event.preventDefault();
         onClose?.();
@@ -49,9 +58,15 @@ export function Dialog({ title, onClose, actions, children, wide }: Props) {
       }}
     >
       <DialogLayer.Provider value={layer}>
-        <h2 className="dialog-title">{title}</h2>
-        <div className="dialog-body">{children}</div>
-        <div className="dialog-actions">{actions}</div>
+        {bare ? (
+          children
+        ) : (
+          <>
+            <h2 className="dialog-title">{title}</h2>
+            <div className="dialog-body">{children}</div>
+            <div className="dialog-actions">{actions}</div>
+          </>
+        )}
       </DialogLayer.Provider>
     </dialog>
   );

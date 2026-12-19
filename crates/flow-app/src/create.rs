@@ -990,8 +990,11 @@ pub fn model_menu(providers: &[ProviderNote]) -> String {
              for every step unless they name a model written like that."
         );
     }
-    let mut said =
-        format!("{HOW} Besides Claude (haiku, sonnet, opus), these providers are ready:");
+    let cost = providers.first().map(|p| p.cost).unwrap_or_default();
+    let mut said = match cost {
+        ModelCost::Local => format!("{HOW} These providers are ready:"),
+        _ => format!("{HOW} Besides Claude (haiku, sonnet, opus), these providers are ready:"),
+    };
     for provider in providers {
         said.push_str(&format!(
             "\n- {}: {}",
@@ -1009,12 +1012,18 @@ pub fn model_menu(providers: &[ProviderNote]) -> String {
          long input or careful reasoning a stronger one, from any provider above. Use a \
          provider where the person asks for it. Do not use Claude by habit.",
     );
-    said.push_str(match providers.first().map(|p| p.cost).unwrap_or_default() {
+    said.push_str(match cost {
         ModelCost::Any => "",
+        ModelCost::Local => {
+            "\nThe person chose models on this computer only, so that flows work without internet. \
+             Give every step one of the ollama, lmstudio or local models listed above, named \
+             exactly, and never Claude or a cloud provider. Where none is listed, or a step needs \
+             something none of them can do, say so instead."
+        }
         ModelCost::Free => {
             "\nThe person chose FREE models only. Give every step a model that costs nothing: one \
-             on this computer, or a listed one that ends in `:free`. The models above are the \
-             best that fit, strongest first. Never pick a paid model, and do not use Claude by \
+             on this computer, or a listed one that is free (on OpenRouter those end in `:free`). \
+             The models above are the best that fit, strongest first. Never pick a paid model, and do not use Claude by \
              habit. Free models are often slow and many cannot use tools, so a step that needs \
              tools goes to a listed model that takes them. If none does, say so in the summary \
              instead of choosing a paid one."

@@ -5,8 +5,12 @@ import {
   contextWords,
   featuredModels,
   firstProvider,
+  ioWords,
+  readsImages,
   makerChoices,
   priceWords,
+  programModels,
+  searchProviders,
   readyProviders,
   searchModels,
   shortName,
@@ -264,11 +268,17 @@ describe("which model lists the pickers fetch", () => {
     expect(catalogsToFetch([status("openrouter", { hasKey: true })], ["openrouter"])).toEqual([]);
   });
 
-  it("leaves out programs and servers that need no key, which are looked at on the settings page", () => {
+  it("asks a server on this computer when a model of it is in use", () => {
+    const statuses = [status("ollama", { needsKey: false }), status("lmstudio", { needsKey: false })];
+    expect(catalogsToFetch(statuses, [], ["ollama"])).toEqual(["ollama"]);
+    expect(catalogsToFetch(statuses, ["ollama"], ["ollama"])).toEqual([]);
+  });
+
+  it("leaves out servers that need no key and programs that are not installed", () => {
     expect(
       catalogsToFetch(
         [
-          status("gemini", { reach: "program", needsKey: false, installed: true }),
+          status("gemini", { reach: "program", needsKey: false, installed: false }),
           status("ollama", { needsKey: false }),
         ],
         [],
@@ -316,5 +326,95 @@ describe("a list that leaves out what it does not know", () => {
     expect(aboutWords(bare)).toBe("Paid, price not listed");
     expect(contextWords(undefined)).toBeNull();
     expect(contextWords(Number.NaN)).toBeNull();
+  });
+});
+
+describe("a program's own models", () => {
+  const list = [
+    ...["a", "b", "c", "d", "e"].map((id) => model(id, { free: true })),
+    ...["p", "q", "r", "s", "t"].map((id) => model(id)),
+  ];
+
+  it("gives free and paid an even share, in the program's order", () => {
+    expect(ids(programModels(list, [], 4))).toEqual(["a", "b", "p", "q"]);
+  });
+
+  it("fills the room the other kind leaves", () => {
+    expect(ids(programModels(list.slice(0, 6), [], 4))).toEqual(["a", "b", "c", "p"]);
+    const onePart = [model("a", { free: true }), model("p"), model("q"), model("r")];
+    expect(ids(programModels(onePart, [], 3))).toEqual(["a", "p", "q"]);
+  });
+
+  it("keeps the chosen one first", () => {
+    expect(ids(programModels(list, ["s", "not-listed"], 3))).toEqual(["s", "a", "p"]);
+  });
+
+  it("says what a model takes, in place of a price", () => {
+    const plan = model("gpt-6.3-astra", { note: "ChatGPT Plus or an API key", tools: true });
+    expect(priceWords(plan)).toBe("ChatGPT Plus or an API key");
+    expect(aboutWords(plan)).toBe("ChatGPT Plus or an API key · Tools");
+  });
+
+  const status = (id: string, over: Partial<ProviderStatus> = {}): ProviderStatus => ({
+    id,
+    reach: "program",
+    installed: true,
+    signedIn: null,
+    needsKey: false,
+    hasKey: false,
+    keySource: null,
+    address: null,
+    ...over,
+  }) as ProviderStatus;
+  const openrouter = status("openrouter", { reach: "server", installed: null, needsKey: true, hasKey: true });
+
+  it("is asked for when the program is installed, not only when a key is saved", () => {
+    const statuses = [status("claude"), status("gemini"), status("codex", { installed: false }), openrouter];
+    expect(catalogsToFetch(statuses, [])).toEqual(["openrouter", "gemini"]);
+    expect(catalogsToFetch(statuses, ["gemini", "openrouter"])).toEqual([]);
+  });
+
+  it("can be searched, after the servers", () => {
+    const found = searchProviders([status("claude"), status("opencode"), openrouter]);
+    expect(found.map((one) => [one.id, one.ready])).toEqual([
+      ["openrouter", true],
+      ["opencode", true],
+    ]);
+  });
+});
+
+describe("what a model reads and writes", () => {
+  const sees = model("a/sees", { takes: ["text", "image", "file", "audio"], gives: ["text"] });
+
+  it("is said with only what can be given to it here", () => {
+    // Noon's own agent sends words and pictures, so a file or a sound is not claimed.
+    expect(ioWords("openrouter", sees)).toBe("Reads text and images · Writes text");
+    expect(ioWords("ollama", { takes: ["text"], gives: ["text"] })).toBe("Reads text only · Writes text");
+    // Gemini CLI reads files itself.
+    expect(ioWords("gemini", { takes: ["text", "image", "pdf", "audio", "video"], gives: ["text"] })).toBe(
+      "Reads text, images, PDFs, audio and video · Writes text",
+    );
+  });
+
+  it("says when it makes something that cannot be shown", () => {
+    expect(ioWords("openrouter", { takes: ["text"], gives: ["image"] })).toBe(
+      "Reads text only · Makes images, which Noon cannot show",
+    );
+    expect(ioWords("openrouter", { takes: ["text", "image"], gives: ["text", "image"] })).toBe(
+      "Reads text and images · Writes text (Noon cannot show its images)",
+    );
+  });
+
+  it("claims nothing for a list that does not say", () => {
+    expect(ioWords("openai", model("x"))).toBeNull();
+  });
+
+  it("knows whether the chosen model can see", () => {
+    const catalogs = { openrouter: [sees, model("a/blind", { takes: ["text"] }), model("a/unknown")] };
+    expect(readsImages("sonnet", {})).toBe(true);
+    expect(readsImages("openrouter:a/sees", catalogs)).toBe(true);
+    expect(readsImages("openrouter:a/blind", catalogs)).toBe(false);
+    expect(readsImages("openrouter:a/unknown", catalogs)).toBeNull();
+    expect(readsImages("gemini:", catalogs)).toBeNull();
   });
 });

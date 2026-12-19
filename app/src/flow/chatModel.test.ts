@@ -186,3 +186,27 @@ describe("the chat's model list when a provider's models have been fetched", () 
     expect(plain.models).toEqual([{ id: "openrouter:a/b", label: "a/b", checked: false }]);
   });
 });
+
+describe("a program's models in the chat's list", () => {
+  const info = (id: string, over: Partial<ModelInfo> = {}): ModelInfo => ({
+    id,
+    name: id,
+    free: false,
+    tools: true,
+    context: null,
+    inputPrice: null,
+    outputPrice: null,
+    ...over,
+  });
+
+  it("puts its own choice first, then the free ones, then the paid ones", () => {
+    const list = [
+      info("gpt-6.3-astra", { note: "ChatGPT Plus or an API key" }),
+      info("gpt-6-luna", { free: true, note: "Free ChatGPT plan, with limits" }),
+    ];
+    const codex = chatModelGroups("", "sonnet", { codex: [""] }, undefined, { codex: list }).find((g) => g.provider === "codex")!;
+    expect(codex.models.map((m) => m.id)).toEqual(["codex:", "codex:gpt-6-luna", "codex:gpt-6.3-astra"]);
+    expect(codex.models[0].label).toBe("Codex's own default");
+    expect(codex.models[1].about).toContain("Free ChatGPT plan");
+  });
+});

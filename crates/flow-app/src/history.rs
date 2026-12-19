@@ -53,6 +53,10 @@ pub enum NodeStatus {
 pub enum Trigger {
     Manual,
     Scheduled,
+    /// Started because another flow ended well.
+    After,
+    /// Started by a new file in a watched folder.
+    Folder,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
