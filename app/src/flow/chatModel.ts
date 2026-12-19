@@ -5,7 +5,7 @@
 
 import type { ChatMode } from "./chat";
 import { aboutWords, featuredModels, programModels, shortName, type ModelInfo } from "./modelSearch";
-import { modelName, MODELS, supportsAuto, validEffort } from "./models";
+import { claudeModels, modelName, supportsAuto, validEffort } from "./models";
 import { joinModel, PROVIDERS, providerInfo, splitModel, type ProviderId } from "./providers";
 
 export interface ChatModel {
@@ -57,7 +57,7 @@ export function chatModelGroups(
     provider: "claude",
     models: [
       one("", `As in Settings (${modelName(defaultModel)})`),
-      ...MODELS.filter((each) => each.group === "newest" || each.id === chosen).map((each) => one(each.id, each.name)),
+      ...claudeModels().filter((each) => each.group === "newest" || each.id === chosen).map((each) => one(each.id, each.name)),
     ],
   };
   const had = splitModel(chosen);

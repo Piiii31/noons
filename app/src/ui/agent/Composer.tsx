@@ -589,6 +589,7 @@ export function Composer({ talk, folder, defaultModel, canvas, skills, onRemote,
           value={options.model}
           unset={`As in Settings (${modelName(defaultModel)})`}
           standsFor={defaultModel}
+          reads
           onChange={(next) => talk.change({ model: next })}
           onClose={() => setChoosing(false)}
         />

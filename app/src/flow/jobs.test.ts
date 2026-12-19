@@ -56,7 +56,7 @@ describe("the cards of the flows a model started", () => {
   });
 
   it("is kept in a past conversation as a line, not as a live card", () => {
-    const chat = run([said, { type: "update", update: { kind: "session", id: "s1" } }, { type: "job", job: job({ state: "succeeded" }) }]);
+    const chat = run([said, { type: "update", update: { kind: "session", id: "s1", chat: "s1" } }, { type: "job", job: job({ state: "succeeded" }) }]);
     const kept = conversationOf(chat, 1);
     expect(kept?.items.at(-1)).toEqual({ type: "note", tone: "quiet", text: "Flow Research: done" });
   });

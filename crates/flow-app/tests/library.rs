@@ -2,7 +2,7 @@ use std::fs;
 use std::path::Path;
 
 use flow_app::{write_flow, Library};
-use flow_core::parse;
+use flow_core::{parse, to_markdown};
 
 fn flow(name: &str, description: &str) -> flow_core::Flow {
     parse(&format!(
@@ -244,4 +244,134 @@ fn the_flows_of_one_folder_are_those_saved_under_it() {
         .collect();
 
     assert_eq!(names, ["Mine"]);
+}
+
+/// A flow with one step that calls each of `calls`.
+fn calling(name: &str, calls: &[&str]) -> flow_core::Flow {
+    let nodes: String = calls
+        .iter()
+        .enumerate()
+        .map(|(n, called)| {
+            format!("  - id: c{n}\n    type: flow\n    calls: {called}\n    with: {{}}\n    body: {{ nodes: [] }}\n")
+        })
+        .collect();
+    parse(&format!(
+        "---\nflowagent: 1\nname: {name}\n---\n```flow\nnodes:\n{nodes}```\n"
+    ))
+    .unwrap()
+}
+
+#[test]
+fn the_flows_to_share_are_the_ones_no_other_of_them_calls() {
+    let data = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let library = Library::new(data.path());
+    let keep = |file: &str, flow: &flow_core::Flow| {
+        let path = project.path().join(file);
+        write_flow(&path, flow).unwrap();
+        library.record(&path).unwrap();
+    };
+    keep("inner.md", &flow("inner", "The last one down"));
+    keep("news.md", &calling("news", &["inner"]));
+    keep("swarm.md", &calling("Swarm", &["news"]));
+    keep("digest.md", &flow("digest", "By itself"));
+
+    let tops = library.tops(
+        &["Swarm", "News", "inner", "Digest", "gone"].map(String::from),
+        project.path(),
+    );
+
+    let names: Vec<&str> = tops.iter().map(|one| one.name.as_str()).collect();
+    assert_eq!(names, ["Swarm", "digest"]);
+}
+
+#[test]
+fn of_two_flows_with_one_name_the_one_of_the_chats_folder_is_shared() {
+    let data = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let library = Library::new(data.path());
+    let here = saved(project.path(), "news.md", "News");
+    let there = saved(elsewhere.path(), "news.md", "News");
+    library.record(&here).unwrap();
+    library.record(&there).unwrap();
+    let past = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    fs::File::options()
+        .write(true)
+        .open(&here)
+        .unwrap()
+        .set_modified(past)
+        .unwrap();
+
+    let found = library.tops(&["News".into()], project.path());
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].path, here.to_string_lossy());
+
+    // With none of that name under the folder, the latest written one is what there is.
+    let other = tempfile::tempdir().unwrap();
+    let found = library.tops(&["News".into()], other.path());
+    assert_eq!(found[0].path, there.to_string_lossy());
+}
+
+#[test]
+fn a_flow_read_to_be_shared_brings_the_flows_it_calls() {
+    let data = tempfile::tempdir().unwrap();
+    let files = tempfile::tempdir().unwrap();
+    let library = Library::new(data.path());
+    let news = saved(files.path(), "news.md", "news");
+    library.record(&news).unwrap();
+    // As a model saves it: the call is a name only.
+    let swarm = files.path().join("swarm.md");
+    write_flow(&swarm, &calling("Swarm", &["news"])).unwrap();
+    assert!(!fs::read_to_string(&swarm).unwrap().contains("check"));
+
+    let whole = library.whole(&swarm).unwrap();
+
+    assert!(to_markdown(&whole).unwrap().contains("check"));
+    // One that calls a flow that is not there cannot go out as if it were whole.
+    let lone = files.path().join("lone.md");
+    write_flow(&lone, &calling("Lone", &["missing"])).unwrap();
+    assert!(library.whole(&lone).is_err());
+}
+
+#[test]
+fn what_a_flow_will_use_counts_the_flows_it_calls() {
+    let data = tempfile::tempdir().unwrap();
+    let files = tempfile::tempdir().unwrap();
+    let library = Library::new(data.path());
+    let clean = files.path().join("clean.md");
+    fs::write(
+        &clean,
+        "---\nflowagent: 1\nname: clean\npermissions: [Bash]\n---\n```flow\nnodes:\n  - { id: sweep, type: agent, prompt: sweep }\n```\n",
+    )
+    .unwrap();
+    library.record(&clean).unwrap();
+
+    // As a model saves it: the call is a name only, and the caller lists no tool.
+    let filled = library.filled(&calling("Tidy", &["clean"]));
+
+    let found = flow_runner::describe(&filled, files.path());
+    assert_eq!(found.permissions, ["Bash"]);
+    assert_eq!(found.nodes[0].detail, "a flow of 1 step");
+    // One that cannot be filled in is told as it is.
+    let lone = calling("Lone", &["missing"]);
+    assert_eq!(library.filled(&lone), lone);
+}
+
+#[test]
+fn a_call_is_filled_in_before_the_flow_is_checked() {
+    let data = tempfile::tempdir().unwrap();
+    let files = tempfile::tempdir().unwrap();
+    let library = Library::new(data.path());
+    library
+        .record(&saved(files.path(), "news.md", "news"))
+        .unwrap();
+
+    // As a model saves it: the call is a name only, and nothing is wrong with that.
+    let found = library.checked(&calling("Swarm", &["news"]), files.path());
+    assert_eq!(found, Vec::<String>::new());
+
+    // One that calls a flow that is not there says which.
+    let found = library.checked(&calling("Lone", &["gone"]), files.path());
+    assert!(found[0].contains("gone"), "{found:?}");
 }

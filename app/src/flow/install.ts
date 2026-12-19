@@ -2,6 +2,7 @@
 
 import type { InstallKind } from "../api";
 import type { ClaudeStatus } from "./claude";
+import { SIGN_IN_NOTE } from "./providerState";
 
 /** How many lines of an install stay on screen. */
 export const KEPT_LINES = 200;
@@ -54,9 +55,10 @@ export function installDone(kind: InstallKind, claude: ClaudeStatus | null): Fin
       }
       return { title: "Claude Code is installed", text: "Checking that it works…", next: "none" };
     case "gemini":
+      return { title: "Gemini CLI is installed", text: SIGN_IN_NOTE.gemini!, next: "none" };
     case "codex":
     case "opencode": {
-      const name = kind === "gemini" ? "Gemini CLI" : kind === "codex" ? "Codex CLI" : "OpenCode";
+      const name = kind === "codex" ? "Codex CLI" : "OpenCode";
       return {
         title: `${name} is installed`,
         text: `Sign in to ${name} once. A terminal opens: follow what it says there, then close it.`,

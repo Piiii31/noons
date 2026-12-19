@@ -548,3 +548,15 @@ async fn a_program_that_never_stops_asking_is_stopped() {
     assert_eq!(rounds.matches("\n=====\n").count(), 3);
     let _ = std::fs::remove_file(format!("{}.rounds", log.path().display()));
 }
+
+#[test]
+fn codex_is_started_as_an_app_server_to_be_asked_for_its_models() {
+    let program = std::path::Path::new(env!("CARGO_BIN_EXE_fake-cli"));
+    let found = flow_agent::probe::codex_list(program, std::time::Duration::from_secs(20)).unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].id, "gpt-fake");
+
+    // One that cannot be started says so rather than hanging.
+    let missing = std::path::Path::new("no-such-codex");
+    assert!(flow_agent::probe::codex_list(missing, std::time::Duration::from_secs(1)).is_err());
+}

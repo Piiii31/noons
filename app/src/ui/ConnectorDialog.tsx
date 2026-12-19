@@ -44,14 +44,27 @@ export function ConnectorDialog(props: {
   of?: McpServer;
   /** A service to look for at once, such as `gmail`. */
   search?: string;
+  /** One already picked from the open list, to be looked at and added. */
+  found?: Found;
   /** The model that will use it, when it is known: Claude Code's own connectors come first for Claude, the open list first for any other. */
   model?: string;
   onAdd?: (name: string, config: unknown) => void;
   onClose: () => void;
 }) {
-  const [chosen, setChosen] = useState<Chosen | null>(
-    props.of ? { ...props.of, keys: {}, copied: [], fromClaude: null } : null,
-  );
+  /** A connector picked from the open list, ready to be looked at. */
+  const fromList = (one: Found): Chosen => ({
+    name: nameFor(props.servers, nameOf(one.title), one.config),
+    config: one.config,
+    keys: {},
+    copied: [],
+    fromClaude: null,
+    keyHint: one.keyHelp ?? undefined,
+    from: { publisher: one.publisher, own: one.own },
+  });
+  const [chosen, setChosen] = useState<Chosen | null>(() => {
+    if (props.of) return { ...props.of, keys: {}, copied: [], fromClaude: null };
+    return props.found ? fromList(props.found) : null;
+  });
   const [pasted, setPasted] = useState("");
   const [several, setSeveral] = useState<Pasted[]>([]);
   const [known, setKnown] = useState<KnownConnector[] | null>(null);
@@ -72,13 +85,7 @@ export function ConnectorDialog(props: {
     setTest(null);
   };
 
-  const chooseFound = (one: Found) =>
-    choose({
-      name: nameOf(one.title),
-      config: one.config,
-      keyHint: one.keyHelp ?? undefined,
-      from: { publisher: one.publisher, own: one.own },
-    });
+  const chooseFound = (one: Found) => choose(fromList(one));
 
   const choosePasted = (one: Pasted) =>
     choose({

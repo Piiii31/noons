@@ -1,11 +1,11 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import type { AgentNode, Flow } from "../flow/types";
+import type { AgentNode, Flow, FlowNode } from "../flow/types";
 import { NodeSettings } from "./NodeSettings";
 
 const LABEL = "Let this step start this file&#x27;s flows";
 
-function settings(node: AgentNode, keeps: boolean): string {
+function settings(node: FlowNode, keeps: boolean): string {
   const flow: Flow = {
     meta: { flowagent: 1, name: "t", description: "", requires: { skills: [], mcp: [] } },
     body: "",
@@ -64,5 +64,22 @@ describe("a step that is checked", () => {
 
   it("has none of it on a step that only plans", () => {
     expect(settings({ ...step, mode: "plan" }, true)).not.toContain("Check when done");
+  });
+});
+
+describe("a step's thinking", () => {
+  it("is not asked about for a model without levels", () => {
+    const step: AgentNode = { id: "a", type: "agent", prompt: "go", model: "ollama:qwen3:8b" };
+    expect(settings(step, false)).not.toContain("How much it thinks");
+    expect(settings({ ...step, model: "opus" }, false)).toContain("How much it thinks");
+  });
+});
+
+describe("a step that calls a saved flow", () => {
+  it("says where its steps are, and shows no empty list of them", () => {
+    const step: FlowNode = { id: "home", type: "flow", calls: "bakery-page", body: { nodes: [], edges: [] } };
+    const html = settings(step, false);
+    expect(html).toContain("the saved flow bakery-page");
+    expect(html).not.toContain("Open the steps inside");
   });
 });

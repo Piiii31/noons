@@ -1,7 +1,8 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, test } from "vitest";
-import type { ProviderStatus, RunRecord } from "../api";
+import type { ProviderStatus } from "../api";
 import type { ClaudeStatus } from "../flow/claude";
+import type { Conversation } from "../flow/talks";
 import { Rail } from "./Rail";
 
 const shown = (compact: boolean) =>
@@ -34,14 +35,14 @@ describe("the menu at the side", () => {
 
   test("still names every place for a screen reader when short", () => {
     const html = shown(true);
-    for (const name of ["New", "Playground", "Skills", "Flows", "Schedules", "Settings", "Help"]) {
+    for (const name of ["New", "Playground", "Skills", "Flows", "Runs", "Schedules", "Settings", "Help"]) {
       expect(html).toContain(`>${name}</span>`);
     }
   });
 
-  test("has no tab for the runs, which are listed under Recent, and none called Flow", () => {
+  test("has a place for the runs, and none called Flow", () => {
     const html = shown(false);
-    expect(html).not.toContain(">Runs</span>");
+    expect(html).toContain(">Runs</span>");
     expect(html).not.toContain(">Flow</span>");
   });
 
@@ -53,58 +54,71 @@ describe("the menu at the side", () => {
   });
 });
 
-describe("the runs under Recent", () => {
-  const run = (id: string, status: RunRecord["status"], title: string | null = null): RunRecord =>
-    ({
-      id,
-      flow: `Flow ${id}`,
-      title,
-      started: Math.floor(Date.now() / 1000) - 120,
-      finished: null,
-      status,
-      trigger: "manual",
-      workdir: "C:\\work",
-      inputs: {},
-      cost_usd: 0,
-      input_tokens: 0,
-      output_tokens: 0,
-      error: null,
-      nodes: [],
-    }) as unknown as RunRecord;
-  const withRuns = (recent: RunRecord[], compact = false) =>
+describe("the chats under Recent", () => {
+  const chat = (id: string, title: string, folder = "C:\\work\\shop"): Conversation => ({
+    id,
+    folder,
+    title,
+    at: Date.now() - 2 * 60 * 1000,
+    cost: 0,
+    used: 0,
+    window: null,
+    items: [],
+  });
+  const withChats = (chats: Conversation[], more: Partial<Parameters<typeof Rail>[0]> = {}) =>
     renderToStaticMarkup(
       <Rail
         view="home"
         waiting={false}
         claude={null}
         claudeChosen={null}
-        compact={compact}
+        compact={false}
         onToggle={() => {}}
         onView={() => {}}
-        recent={recent}
-        onRun={() => {}}
+        chats={chats}
+        onChat={() => {}}
+        onRemoveChat={() => {}}
+        {...more}
       />,
     );
 
-  test("lists each run by its name, with what became of it and when", () => {
-    const html = withRuns([run("a", "succeeded"), run("b", "failed", "Morning mail")]);
+  test("lists each chat by its title, its folder and how long ago", () => {
+    const html = withChats([chat("a", "Sort my invoices"), chat("b", "Morning mail", "/home/me/mail/")]);
     expect(html).toContain("Recent");
-    expect(html).toContain("Flow a");
+    expect(html).toContain("Sort my invoices");
+    expect(html).toContain("shop");
     expect(html).toContain("Morning mail");
-    expect(html).toContain(", finished");
-    expect(html).toContain(", failed");
+    expect(html).toContain("mail");
     expect(html).toContain("2 minutes ago");
   });
 
-  test("shows only the latest eight, and a way to see them all", () => {
-    const many = Array.from({ length: 12 }, (_, at) => run(String(at), "succeeded"));
-    const html = withRuns(many);
-    expect(html.match(/class="side-run"/g)).toHaveLength(8);
-    expect(html).toContain("See all");
+  test("lists all of them, not only the latest few", () => {
+    const many = Array.from({ length: 30 }, (_, at) => chat(String(at), `Chat ${at}`));
+    expect(withChats(many).match(/class="side-run"/g)).toHaveLength(30);
   });
 
-  test("leaves the heading out when nothing has run yet", () => {
-    expect(withRuns([])).not.toContain("Recent");
+  test("can remove each, and marks the one on the screen", () => {
+    const html = withChats([chat("a", "First"), chat("b", "Second")], { openChat: "b" });
+    expect(html).toContain('aria-label="Remove First"');
+    expect(html).toContain('aria-label="Remove Second"');
+    expect(html.match(/aria-current="true"/g)).toHaveLength(1);
+  });
+
+  test("leaves the one being answered alone", () => {
+    const html = withChats([chat("a", "First"), chat("b", "Second")], { openChat: "a", busy: true });
+    expect(html).toMatch(/aria-label="Remove First" disabled=""/);
+    expect(html).not.toMatch(/aria-label="Remove Second" disabled=""/);
+  });
+
+  test("can share the flows of each, the one being answered too", () => {
+    const html = withChats([chat("a", "First"), chat("b", "Second")], { openChat: "a", busy: true });
+    expect(html).toContain('aria-label="Share the flows of First"');
+    expect(html).toContain('aria-label="Share the flows of Second"');
+    expect(html).not.toMatch(/aria-label="Share the flows of First" disabled=""/);
+  });
+
+  test("leaves the heading out before the first chat", () => {
+    expect(withChats([])).not.toContain("Recent");
   });
 });
 

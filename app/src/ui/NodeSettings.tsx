@@ -2,7 +2,7 @@ import { useContext, useState, type ReactNode } from "react";
 import { references, type Path } from "../flow/graph";
 import { groupState, groupTools } from "../flow/permissions";
 import { aboutStep, modelName } from "../flow/labels";
-import { supportsAuto } from "../flow/models";
+import { effortsFor, supportsAuto } from "../flow/models";
 import { OUTPUT_CHOICES } from "../flow/output";
 import { moreSummary, withModel } from "../flow/step";
 import { onlyAnswers } from "../flow/wire";
@@ -177,9 +177,16 @@ export function NodeSettings(props: Props) {
 
       {node.type === "flow" && (
         <>
-          <button type="button" className="btn mt-3 w-full" onClick={props.onEnter}>
-            <Workflow size={14} aria-hidden="true" /> Open the steps inside
-          </button>
+          {node.calls && node.body.nodes.length === 0 ? (
+            <p className="hint mt-3">
+              Its steps are those of the saved flow {node.calls}, as it is when this runs. Open that flow to see or
+              change them.
+            </p>
+          ) : (
+            <button type="button" className="btn mt-3 w-full" onClick={props.onEnter}>
+              <Workflow size={14} aria-hidden="true" /> Open the steps inside
+            </button>
+          )}
           <Field label="What it does" hint="Shown on the card and in the file.">
             <textarea
               className="field"
@@ -208,17 +215,21 @@ export function NodeSettings(props: Props) {
               ))}
             </>
           )}
-          <span className="label">Steps inside</span>
-          <ul className="inside-list">
-            {node.body.nodes.map((inner) => {
-              const InnerIcon = STEP_ICONS[inner.type];
-              return (
-                <li key={inner.id}>
-                  <InnerIcon size={14} aria-hidden="true" /> {inner.id}
-                </li>
-              );
-            })}
-          </ul>
+          {node.body.nodes.length > 0 && (
+            <>
+              <span className="label">Steps inside</span>
+              <ul className="inside-list">
+                {node.body.nodes.map((inner) => {
+                  const InnerIcon = STEP_ICONS[inner.type];
+                  return (
+                    <li key={inner.id}>
+                      <InnerIcon size={14} aria-hidden="true" /> {inner.id}
+                    </li>
+                  );
+                })}
+              </ul>
+            </>
+          )}
         </>
       )}
 
@@ -444,13 +455,17 @@ function AgentSettings(props: {
       {node.browser && <p className="bad mt-2">Uses your browser, signed in as you.</p>}
 
       <More node={node}>
-        <span className="label">How much it thinks</span>
-        <EffortPicker
-          label="Thinking"
-          model={node.model}
-          value={node.effort}
-          onChange={(effort) => onPatch({ effort })}
-        />
+        {effortsFor(node.model).length > 0 && (
+          <>
+            <span className="label">How much it thinks</span>
+            <EffortPicker
+              label="Thinking"
+              model={node.model}
+              value={node.effort}
+              onChange={(effort) => onPatch({ effort })}
+            />
+          </>
+        )}
         <Switch
           label="Auto mode"
           danger

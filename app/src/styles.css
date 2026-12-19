@@ -451,18 +451,6 @@ dialog[open] {
   font-weight: 700;
   letter-spacing: 0.02em;
 }
-.side-link {
-  border: 0;
-  background: transparent;
-  color: var(--sidebar-muted);
-  font: inherit;
-  font-size: 0.75rem;
-  cursor: pointer;
-}
-.side-link:hover {
-  color: var(--sidebar-text);
-  text-decoration: underline;
-}
 .side-recent ul {
   display: flex;
   flex-direction: column;
@@ -472,11 +460,21 @@ dialog[open] {
   list-style: none;
   overflow-y: auto;
 }
-.side-run {
+.side-recent li {
   display: flex;
   align-items: center;
-  gap: 0.55rem;
-  width: 100%;
+  border-radius: var(--radius-md);
+}
+.side-recent li:hover,
+.side-recent li[data-open] {
+  background: var(--sidebar-raised);
+}
+.side-run {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 0.1rem;
+  min-width: 0;
   border: 0;
   border-radius: var(--radius-md);
   background: transparent;
@@ -484,23 +482,57 @@ dialog[open] {
   font: inherit;
   font-size: 0.8125rem;
   text-align: left;
-  padding: 0.4rem 0.75rem;
+  padding: 0.35rem 0.25rem 0.35rem 0.75rem;
   cursor: pointer;
 }
-.side-run:hover {
-  background: var(--sidebar-raised);
-}
-.side-run-name {
-  flex: 1;
+.side-run-name,
+.side-run-folder {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.side-run-when {
-  flex-shrink: 0;
+.side-run-about {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
   color: var(--sidebar-muted);
   font-size: 0.6875rem;
+}
+.side-run-when {
+  flex-shrink: 0;
+}
+/* Kept out of the way until its chat is pointed at or reached by keyboard: they take no room
+   until then, and are still there to be tabbed to. */
+.side-share,
+.side-remove {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 0;
+  height: 1.5rem;
+  overflow: hidden;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--sidebar-muted);
+  cursor: pointer;
+  opacity: 0;
+}
+.side-recent li:is(:hover, :focus-within) :is(.side-share, .side-remove) {
+  width: 1.5rem;
+  opacity: 1;
+}
+.side-recent li:is(:hover, :focus-within) .side-remove {
+  margin-right: 0.35rem;
+}
+.side-share:hover,
+.side-remove:hover {
+  color: var(--sidebar-text);
+}
+.side-remove:disabled {
+  visibility: hidden;
 }
 .brand svg {
   flex-shrink: 0;
@@ -704,6 +736,15 @@ dialog[open] {
   cursor: default;
   opacity: 0.5;
   transform: none;
+}
+
+/* A list that is opened over its button scrolls without showing a bar: the library's own
+   class, which it can no longer style by itself (see main.tsx). */
+.base-ui-disable-scrollbar {
+  scrollbar-width: none;
+}
+.base-ui-disable-scrollbar::-webkit-scrollbar {
+  display: none;
 }
 
 /* Soft shapes in a corner. They carry no meaning. */
@@ -3381,6 +3422,26 @@ kbd {
   margin: 0;
 }
 
+/* The window can be as low as 600: what the menu holds closes up, so that all of it shows. */
+@media (max-height: 700px) {
+  .side {
+    gap: 0.15rem;
+    padding-top: 0.6rem;
+  }
+  .side .brand {
+    padding-bottom: 0.4rem;
+  }
+  .side .side-item {
+    padding-block: 0.4rem;
+  }
+  .side .side-recent {
+    margin-top: 0.35rem;
+  }
+  .side[data-compact] .conn-stack {
+    gap: 0.2rem;
+  }
+}
+
 @media (max-width: 1500px) {
   .workspace {
     --left-w: 16rem;
@@ -3613,6 +3674,27 @@ dialog[data-bare] {
   background: transparent;
   color: var(--text-primary);
   font: inherit;
+}
+/* The model that reads skills, above the models to chat with. */
+.mw-reads {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 0.55rem 0.95rem;
+  border-bottom: 1px solid var(--border);
+  background: var(--lime-wash);
+}
+.mw-reads .hint {
+  color: var(--text-primary);
+}
+.mw-reads-art {
+  display: inline-flex;
+  justify-content: center;
+  width: 1.6rem;
+}
+.mw-reads-art .art {
+  width: 1.6rem;
+  height: 1.6rem;
 }
 .mw-list {
   flex: 1;
@@ -4598,6 +4680,32 @@ dialog[data-bare] {
   gap: 0.5rem;
   margin-top: 0.6rem;
 }
+/* A chat's flows, each with its way to share it. */
+.share-flows {
+  display: grid;
+  gap: 0.5rem;
+  margin: 0.75rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+.share-flows li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 0.6rem 0.75rem;
+}
+.share-flows li > span {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.share-flows .btn {
+  flex-shrink: 0;
+}
 .publish-choice {
   display: grid;
   gap: 0.5rem;
@@ -5092,22 +5200,6 @@ button.status-chip:hover {
 }
 .recent-row:hover {
   border-color: var(--border-strong);
-}
-.recent-dot {
-  flex: none;
-  width: 0.6rem;
-  height: 0.6rem;
-  border-radius: 50%;
-  background: var(--secondary-ink);
-}
-.recent-dot[data-status="succeeded"] {
-  background: var(--success);
-}
-.recent-dot[data-status="failed"] {
-  background: var(--danger);
-}
-.recent-dot[data-status="cancelled"] {
-  background: var(--amber);
 }
 .home-hint {
   display: flex;

@@ -8,7 +8,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use flow_core::StepMode;
@@ -26,7 +26,7 @@ use crate::memory::Memory;
 use crate::permit::{Rules, Verdict};
 use crate::pictures;
 use crate::price::Prices;
-use crate::probe::{explain_model, tools_refused};
+use crate::probe::{explain_model, tools_refused, ModelInfo};
 use crate::repair::{repair_json, written_calls};
 use crate::skills;
 use crate::tools::{self, BUILT_IN};
@@ -46,6 +46,18 @@ pub(crate) const CHARS_PER_TOKEN: usize = 4;
 const REMOVED: &str = "[an earlier result was removed to save space]";
 /// How many of the latest messages keep their tool results whole.
 const KEEP_WHOLE: usize = 8;
+/// Older messages are summed up only when they take this much, and at least a quarter of the
+/// model's room: summing up is a call of its own.
+const WORTH_SUMMING: usize = 4_000;
+/// How much of a tool's arguments and of its result the notes are made from.
+const SUMMED_ARGUMENTS: usize = 200;
+const SUMMED_RESULT: usize = 800;
+const SUMMING_ROLE: &str = "You write short notes of a conversation, so that it can go on without \
+    its full text.";
+const SUMMING_ASK: &str = "Write notes of the conversation below. Keep what the person asked \
+    for, what was done and found, the names of files and flows, and what is still to do. Reply \
+    with the notes alone.";
+const NOTES: &str = "Notes of the conversation so far, in place of its older messages:";
 /// How many turns a helper takes, and how much of its report is kept.
 const HELPER_TURNS: u32 = 20;
 const HELPER_REPORT: usize = 12_000;
@@ -66,6 +78,32 @@ pub struct AgentEngine {
     /// How much a model can read at once, in tokens. Old tool results are
     /// shrunk to stay under it.
     pub context_tokens: usize,
+    /// What the providers' lists say of each model's room, which may be less.
+    pub rooms: Rooms,
+}
+
+/// The least room a model is taken to have, whatever its list says.
+const LEAST_ROOM: usize = 2_000;
+
+/// How much each model can read at once, as its provider's list last said.
+#[derive(Clone, Default)]
+pub struct Rooms(Arc<Mutex<HashMap<(Provider, String), u64>>>);
+
+impl Rooms {
+    /// Keeps what a provider's list says of its models.
+    pub fn note(&self, provider: Provider, list: &[ModelInfo]) {
+        let mut held = self.0.lock().unwrap_or_else(|held| held.into_inner());
+        for model in list {
+            if let Some(room) = model.context {
+                held.insert((provider, model.id.clone()), room);
+            }
+        }
+    }
+
+    fn of(&self, provider: Provider, model: &str) -> Option<u64> {
+        let held = self.0.lock().unwrap_or_else(|held| held.into_inner());
+        held.get(&(provider, model.to_string())).copied()
+    }
 }
 
 impl AgentEngine {
@@ -76,6 +114,18 @@ impl AgentEngine {
             prices: Prices::default(),
             memory: None,
             context_tokens: 32_000,
+            rooms: Rooms::default(),
+        }
+    }
+
+    /// The room a conversation with a model has: what its list says, and no more than the
+    /// person allows.
+    pub(crate) fn room(&self, provider: Provider, model: &str) -> usize {
+        match self.rooms.of(provider, model) {
+            Some(listed) => (listed as usize)
+                .min(self.context_tokens)
+                .max(LEAST_ROOM.min(self.context_tokens)),
+            None => self.context_tokens,
         }
     }
 
@@ -165,12 +215,13 @@ impl AgentEngine {
         let address = self
             .address(provider)
             .ok_or_else(|| "there is no address for this provider".to_string())?;
+        let context = self.room(provider, &model);
         Ok(Setup {
             provider,
             model,
             address,
             key,
-            context: self.context_tokens,
+            context,
         })
     }
 
@@ -248,7 +299,25 @@ impl AgentEngine {
         // Whether the server takes tools. Many free models do not.
         let mut native_tools = true;
         for _ in 0..max_turns {
-            shrink(&mut messages, self.context_tokens * CHARS_PER_TOKEN);
+            let budget = setup.context * CHARS_PER_TOKEN;
+            // Old results are dropped first, which costs nothing.
+            shrink(&mut messages, budget);
+            if let Some(upto) = older_part(&messages, budget) {
+                if let Some((notes, usage)) =
+                    sum_up(&setup, &messages[1..upto], budget / 2, &stop).await
+                {
+                    total.prompt += usage.prompt;
+                    total.completion += usage.completion;
+                    cost += self.prices.cost(
+                        setup.provider,
+                        &setup.model,
+                        usage.prompt,
+                        usage.completion,
+                    );
+                    let notes = json!({ "role": "user", "content": format!("{NOTES}\n{notes}") });
+                    messages.splice(1..upto, [notes]);
+                }
+            }
             let sent: usize = messages.iter().map(weigh).sum();
             let turn = loop {
                 let offered: &[Value] = if native_tools { &definitions } else { &[] };
@@ -932,6 +1001,80 @@ fn weigh(message: &Value) -> usize {
         }
         None => message.to_string().len(),
     }
+}
+
+/// Where the part of a conversation that can be summed up ends, when what is left does not fit
+/// and summing it up is worth a call. The instructions and the newest messages stay as they are.
+fn older_part(messages: &[Value], budget_chars: usize) -> Option<usize> {
+    let size = |messages: &[Value]| -> usize { messages.iter().map(weigh).sum() };
+    if size(messages) <= budget_chars {
+        return None;
+    }
+    let mut upto = messages.len().saturating_sub(KEEP_WHOLE);
+    // A tool's result stays with the call it answers.
+    while upto > 1 && messages[upto]["role"] == "tool" {
+        upto -= 1;
+    }
+    let worth = WORTH_SUMMING.max(budget_chars / 4);
+    (upto > 1 && size(&messages[1..upto]) > worth).then_some(upto)
+}
+
+/// The messages as text to make notes from, no longer than `most` characters.
+fn as_text(messages: &[Value], most: usize) -> String {
+    let clip = |text: &str, to: usize| -> String { text.chars().take(to).collect() };
+    let mut lines = Vec::new();
+    for message in messages {
+        let content = message["content"].as_str().unwrap_or_default();
+        match message["role"].as_str().unwrap_or_default() {
+            "tool" => lines.push(format!("Result: {}", clip(content, SUMMED_RESULT))),
+            "user" => lines.push(format!("The person: {content}")),
+            _ => {
+                if !content.is_empty() {
+                    lines.push(format!("You: {content}"));
+                }
+                for call in message["tool_calls"].as_array().into_iter().flatten() {
+                    let name = call["function"]["name"].as_str().unwrap_or_default();
+                    let given = call["function"]["arguments"].as_str().unwrap_or_default();
+                    lines.push(format!(
+                        "You used {name}: {}",
+                        clip(given, SUMMED_ARGUMENTS)
+                    ));
+                }
+            }
+        }
+    }
+    let text = lines.join("\n");
+    let count = text.chars().count();
+    if count <= most {
+        return text;
+    }
+    // The start says what was wanted, and the end how far it has come.
+    let start: String = clip(&text, most / 4);
+    let end: String = text.chars().skip(count - (most - most / 4)).collect();
+    format!("{start}\n…\n{end}")
+}
+
+/// Notes of `older`, made by the same model. `None` when it gives none.
+async fn sum_up(
+    setup: &Setup,
+    older: &[Value],
+    most: usize,
+    stop: &Arc<AtomicBool>,
+) -> Option<(String, Usage)> {
+    let text = as_text(older, most);
+    let asked = [
+        json!({ "role": "system", "content": SUMMING_ROLE }),
+        json!({ "role": "user", "content": format!("{SUMMING_ASK}\n\n{text}") }),
+    ];
+    // The notes are not said to anybody.
+    let (unheard, _) = unbounded_channel();
+    let turn = ask_model(setup, &asked, &[], &unheard, stop).await.ok()?;
+    let usage = turn.usage.unwrap_or(Usage {
+        prompt: (text.len() / CHARS_PER_TOKEN) as u64,
+        completion: (turn.text.len() / CHARS_PER_TOKEN) as u64,
+    });
+    let notes = turn.text.trim();
+    (!notes.is_empty()).then(|| (notes.to_string(), usage))
 }
 
 /// Shrinks the oldest tool results until the conversation fits. The newest

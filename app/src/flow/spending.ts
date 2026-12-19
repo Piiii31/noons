@@ -3,7 +3,7 @@
 
 import type { RunRecord } from "../api";
 import { money, shortTokens } from "./form";
-import { MODELS, type ModelChoice } from "./models";
+import { claudeModels, type ModelChoice } from "./models";
 
 /** The start of `now`'s day, in seconds since 1970 like the run records. */
 export const startOfDay = (now: Date): number =>
@@ -102,7 +102,7 @@ const familyOf = (model: string | null): number => {
 
 /** The newest models that cost less than `model`, which may be none. */
 export const cheaperThan = (model: string | null): ModelChoice[] =>
-  MODELS.filter((choice) => choice.group === "newest" && familyOf(choice.id) > familyOf(model));
+  claudeModels().filter((choice) => choice.group === "newest" && familyOf(choice.id) > familyOf(model));
 
 /** What the run bar shows of the money: how much, and how close to the end of it. */
 export interface Meter {

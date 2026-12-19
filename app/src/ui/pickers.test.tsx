@@ -2,7 +2,14 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { ModelInfo } from "../flow/modelSearch";
 import { ModelCatalog, ProviderModels } from "./providerModels";
-import { ADD_OTHER_MODELS, ModelChooser, ModelPicker, modelOptions, SEARCH_MODELS } from "./pickers";
+import {
+  ADD_OTHER_MODELS,
+  EffortPicker,
+  ModelChooser,
+  ModelPicker,
+  modelOptions,
+  SEARCH_MODELS,
+} from "./pickers";
 
 describe("the models a step can be given", () => {
   it("offers Claude's, then the models found on other providers, grouped by provider", () => {
@@ -243,5 +250,15 @@ describe("what a model reads and writes", () => {
     const io = (value: string) => options.find((option) => option.value === value)?.io;
     expect(io("sonnet")).toBe("Reads text, images and PDFs · Writes text");
     expect(io("ollama:llava")).toBe("Reads text and images · Writes text");
+  });
+});
+
+describe("how much a model thinks", () => {
+  const picker = (model: string) =>
+    renderToStaticMarkup(<EffortPicker label="Thinking" model={model} value={undefined} onChange={() => {}} />);
+
+  it("is asked only of a model that has levels", () => {
+    expect(picker("opus")).toContain('aria-label="Thinking"');
+    expect(picker("ollama:qwen3:8b")).toBe("");
   });
 });

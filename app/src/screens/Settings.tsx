@@ -8,7 +8,7 @@ import { ProviderAccountsPanel } from "../ui/ProviderAccounts";
 import { Dialog } from "../ui/Dialog";
 import { Providers } from "../ui/Providers";
 import { NumberField } from "../ui/fields";
-import { ModelPicker } from "../ui/pickers";
+import { AUTOMATIC_READER, ModelPicker } from "../ui/pickers";
 import { GithubConnect } from "../ui/GithubConnect";
 import { GithubMark } from "../ui/GithubMark";
 import {
@@ -245,11 +245,11 @@ export function Settings({ settings, folder, onChange, onPickFolder, claude, onC
             </SettingRow>
             <SettingRow
               label="Model for searching skills"
-              hint="Searches, reads and judges the skills and programs found on GitHub. Any model you connected will do, and Claude Code is not needed."
+              hint="Searches, reads and judges the skills and programs found on GitHub. Left to Noon, it takes a free or cheap model you connected, and moves to the next one if that one does not answer."
             >
               <ModelPicker
                 label="Model for searching skills"
-                unset="Automatic (the cheapest one that is ready)"
+                unset={AUTOMATIC_READER}
                 value={settings.readingModel ?? ""}
                 onChange={(readingModel) => onChange({ readingModel: readingModel || null })}
               />

@@ -19,6 +19,12 @@ export const SIGN_IN_WITH: Partial<Record<ProviderId, string>> = {
   opencode: "opencode auth login",
 };
 
+/** What signing in to a program takes, where running it once is no longer enough. */
+export const SIGN_IN_NOTE: Partial<Record<ProviderId, string>> = {
+  gemini:
+    "It needs a key from aistudio.google.com: Google stopped letting personal accounts sign in to Gemini CLI in June 2026. Put the line GEMINI_API_KEY=your-key in a file called .env in the .gemini folder of your home folder, or set GEMINI_API_KEY on your computer.",
+};
+
 export interface ProviderGroup {
   id: "program" | "local" | "cloud";
   title: string;

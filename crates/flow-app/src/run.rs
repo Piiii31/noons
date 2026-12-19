@@ -21,6 +21,7 @@ use crate::providers::engine_for;
 use crate::roles::fill_roles;
 use crate::schedule::{ScheduleError, Schedules};
 use crate::settings::Settings;
+use crate::takeover::{moving_on, others_now, Others};
 use crate::tools::with_tools;
 use crate::triggers::Triggers;
 
@@ -95,15 +96,34 @@ pub async fn run_scheduled(
         hide_window,
         ..claude
     };
+    // Who takes over a step whose model is at its limit.
+    let program = Some(claude.program.clone());
+    let others = others_now(
+        data.to_path_buf(),
+        program,
+        hide_window,
+        Arc::default(),
+        Arc::default(),
+    );
     // Claude Code runs the Claude steps; the rest go where their model names say.
     let engine = engine_for(data, &Settings::load(data), claude);
-    run_scheduled_with(data, id, Arc::new(engine)).await
+    run_scheduled_standing_by(data, id, Arc::new(engine), Some(others)).await
 }
 
 pub async fn run_scheduled_with<E: Engine>(
     data: &Path,
     id: &str,
     engine: Arc<E>,
+) -> Result<RunRecord, ScheduleError> {
+    run_scheduled_standing_by(data, id, engine, None).await
+}
+
+/// The same, with other models to move a step to when its own is at its limit.
+pub async fn run_scheduled_standing_by<E: Engine>(
+    data: &Path,
+    id: &str,
+    engine: Arc<E>,
+    others: Option<Others>,
 ) -> Result<RunRecord, ScheduleError> {
     let schedules = Schedules::new(data);
     let schedule = schedules.load(id)?;
@@ -119,7 +139,7 @@ pub async fn run_scheduled_with<E: Engine>(
         by: Trigger::Scheduled,
     };
     let recorder = alone.recorder(data)?;
-    let (record, result) = run_alone(data, alone, recorder, engine.clone()).await;
+    let (record, result) = run_alone(data, alone, recorder, engine.clone(), others.clone()).await;
 
     // What is to start after it runs here too, while this program is up.
     let mut next: VecDeque<_> = match result {
@@ -132,7 +152,8 @@ pub async fn run_scheduled_with<E: Engine>(
         let Ok(recorder) = alone.recorder(data) else {
             continue;
         };
-        if let (_, Some(result)) = run_alone(data, alone, recorder, engine.clone()).await {
+        let ran = run_alone(data, alone, recorder, engine.clone(), others.clone()).await;
+        if let (_, Some(result)) = ran {
             next.extend(Triggers::new(data).after(&flow, &result, depth));
         }
     }
@@ -197,6 +218,7 @@ pub(crate) async fn run_alone<E: Engine>(
     alone: Alone,
     recorder: Recorder,
     engine: Arc<E>,
+    others: Option<Others>,
 ) -> (RunRecord, Option<String>) {
     let flow = alone
         .text
@@ -208,13 +230,16 @@ pub(crate) async fn run_alone<E: Engine>(
     };
     let settings = Settings::load(data);
     fill_roles(&mut flow, &settings);
-    // Nobody is there to choose, so limits are waited out, up to a cap.
-    let patience = settings.unattended_wait_minutes;
+    // Nobody is there to choose, so a limit is got round with a model that costs nothing
+    // more, or else waited out, up to a cap.
+    let patience = u64::from(settings.unattended_wait_minutes);
+    let patient = LimitGate::patient(Duration::from_secs(patience * 60));
     let options = RunOptions {
         timeout: Some(CALL_TIMEOUT),
-        on_limit: Some(LimitGate::patient(Duration::from_secs(
-            u64::from(patience) * 60,
-        ))),
+        on_limit: Some(match others {
+            Some(others) => moving_on(others, patient),
+            None => patient,
+        }),
         ..alone_options(
             alone.inputs,
             alone.workdir,

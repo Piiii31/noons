@@ -109,6 +109,33 @@ fn the_conduct_skill_names_every_tool_and_the_rules() {
 }
 
 #[test]
+fn the_conduct_skill_gives_every_job_the_same_way_of_working() {
+    let plugin = builtin_plugin().unwrap();
+    let text = skill(plugin.path(), "conduct");
+    let way = text.find("The way of working").expect("the way of working");
+    // In this order, whatever the job is.
+    let mut from = way;
+    for words in [
+        "one question",
+        "Look for what exists",
+        "Show the plan as flows",
+        "skills and connectors",
+        "Build",
+        "Run",
+        "Check the result yourself before you say it is done",
+        "Say what was made",
+    ] {
+        let at = text[from..]
+            .find(words)
+            .unwrap_or_else(|| panic!("{words}, in its turn: {text}"));
+        from += at + words.len();
+    }
+    assert!(text[way..from].contains("plain words"), "{text}");
+    // Before the details, so that it is read first.
+    assert!(way < text.find("The tools:").unwrap(), "{text}");
+}
+
+#[test]
 fn only_these_count_as_the_apps_own() {
     assert!(is_builtin_skill("flowagent:flows"));
     assert!(!is_builtin_skill("flows"));

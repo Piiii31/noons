@@ -49,7 +49,7 @@ export const PROVIDERS: ProviderInfo[] = [
     reach: "program",
     local: false,
     needsKey: false,
-    about: "Google's Gemini CLI, with your own sign-in",
+    about: "Google's Gemini CLI, with your own Google AI Studio key",
     example: "gemini-2.5-pro",
   },
   {

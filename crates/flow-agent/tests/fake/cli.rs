@@ -1,11 +1,15 @@
 //! A stand-in for Gemini CLI, Codex CLI and OpenCode. `exec` as the first argument
 //! means Codex and `run` means OpenCode. It writes what it was given to the file named by FAKE_CLI_LOG, and
-//! answers with the lines those programs print.
+//! answers with the lines those programs print. `app-server` stands for Codex's: it
+//! answers one message at a time until its input ends.
 
 use std::io::{Read, Write};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "app-server") {
+        return app_server();
+    }
     let mut prompt = String::new();
     let _ = std::io::stdin().read_to_string(&mut prompt);
     if let Ok(path) = std::env::var("FAKE_CLI_LOG") {
@@ -175,5 +179,20 @@ fn said(codex: bool, opencode: bool, words: &str) -> Vec<String> {
             r#"{"type":"result","status":"success","stats":{"input_tokens":10,"output_tokens":5}}"#
                 .into(),
         ]
+    }
+}
+
+fn app_server() {
+    let mut out = std::io::stdout();
+    for line in std::io::stdin().lines().map_while(Result::ok) {
+        let answer = if line.contains("\"method\":\"initialize\"") {
+            r#"{"id":1,"result":{"userAgent":"fake-codex"}}"#
+        } else if line.contains("\"model/list\"") {
+            r#"{"id":2,"result":{"data":[{"id":"gpt-fake","model":"gpt-fake","displayName":"GPT Fake","hidden":false}],"nextCursor":null}}"#
+        } else {
+            continue;
+        };
+        let _ = writeln!(out, "{answer}");
+        let _ = out.flush();
     }
 }

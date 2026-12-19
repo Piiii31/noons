@@ -57,6 +57,9 @@ const MAY: Record<Group, string> = {
   run: "run commands",
 };
 
+/** What a flow brings that the one it joins may not do yet. */
+export const gained = (here: string[], found: string[]) => found.filter((tool) => !here.includes(tool));
+
 /** What the steps may do, in one sentence, never saying less than is allowed.
  *  `beyond` is for a flow with steps the list does not hold: Auto and browser. */
 export function permissionSentence(tools: string[], beyond = false): string {

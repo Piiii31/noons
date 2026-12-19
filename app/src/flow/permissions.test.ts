@@ -3,6 +3,7 @@ import {
   groupState,
   groupTools,
   otherTools,
+  gained,
   permissionSentence,
   setGroup,
 } from "./permissions";
@@ -83,5 +84,12 @@ describe("permissionSentence", () => {
   test("does not promise no tools when a step can go beyond the list", () => {
     expect(permissionSentence([], true)).toBe("The flow lists no tools.");
     expect(permissionSentence(["Read"], true)).toBe("Steps may read files.");
+  });
+});
+
+describe("what a flow would add to the one it joins", () => {
+  test("is what it may use and the open flow may not", () => {
+    expect(gained(["Read"], ["Read", "Bash"])).toEqual(["Bash"]);
+    expect(gained(["Read", "Bash"], ["Bash"])).toEqual([]);
   });
 });

@@ -3,7 +3,9 @@
 
 pub mod artifact;
 mod builtin;
+pub mod carry;
 mod chat;
+pub mod chooser;
 mod claude_status;
 mod conductor;
 mod conductor_http;
@@ -44,13 +46,14 @@ mod shelf;
 mod skills;
 mod store;
 mod system;
+mod takeover;
 mod templates;
 mod token;
 pub mod tools;
 mod triggers;
 
 pub use builtin::{builtin_plugin, handbook, is_builtin_skill};
-pub use chat::{Chat, ChatError, ChatMessage, ChatUpdate, Earlier};
+pub use chat::{Chat, ChatError, ChatMessage, ChatUpdate, Earlier, Standby};
 pub use claude_status::{
     claude_status, claude_status_as, parse_auth_status, sign_in, ClaudeStatus,
 };
@@ -87,15 +90,16 @@ pub use hub::{global_skills, project_skills, web_hub};
 pub use learned::{record_written, written_by_mission};
 pub use library::{Library, SavedFlow};
 pub use links::is_claude_link;
-pub use models::{
-    reading_choices, reading_model, reading_without_claude, ModelList, ReadingChoices,
-};
+pub use models::{reading_choices, reading_model, ModelList, ReadingChoices};
 pub use pack::{pack, read_brought, receive, BuiltFile, Pack, PackChoices, Received, Written};
 pub use planner::{Approved, PlanTurn, PlanView, Planner};
 pub use profiles::{Profile, ProfileError, Profiles, OWN_ACCOUNT};
 pub use provider_accounts::{Book, ProviderAccount, ProviderAccounts};
 pub use roles::{fill_roles, works_offline};
-pub use run::{run_recorded, run_scheduled, run_scheduled_with, Outcome, CALL_TIMEOUT};
+pub use run::{
+    run_recorded, run_scheduled, run_scheduled_standing_by, run_scheduled_with, Outcome,
+    CALL_TIMEOUT,
+};
 pub use runs::{Runs, Sink, StartRun, Update};
 pub use saver::{find_python, python_candidates, Saver, SaverError, SAVER_PIN};
 pub use schedule::{NewSchedule, Schedule, ScheduleError, Schedules, When};
@@ -107,6 +111,7 @@ pub use system::{
     cron_line, crontab_with, crontab_without, launch_agent, task_xml, Job, Scheduler,
     SystemScheduler,
 };
+pub use takeover::{every_model, others_now, Others};
 pub use templates::{templates, Template};
 pub use token::{choose_token, clean_token, set_token, stored_token};
 pub use triggers::{FlowTrigger, NewTrigger, On, Start, TriggerError, Triggers, Watch};

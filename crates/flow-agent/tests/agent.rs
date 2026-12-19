@@ -378,6 +378,74 @@ async fn old_tool_results_are_shrunk_when_the_conversation_gets_long() {
     assert!(latest["content"].as_str().unwrap().starts_with("1\tline"));
 }
 
+/// A conversation of long answers, saved as the agent keeps one.
+fn long_talk(saved: &std::path::Path) {
+    let mut messages = vec![
+        json!({"role": "system", "content": "old instructions"}),
+        json!({"role": "user", "content": "build me a boat"}),
+    ];
+    for turn in 0..10 {
+        let answer = format!("step {turn}: {}", "wood ".repeat(400));
+        messages.push(json!({"role": "assistant", "content": answer}));
+        messages.push(json!({"role": "user", "content": format!("go on {turn}")}));
+    }
+    Memory::new(saved).save("talk", &messages);
+}
+
+async fn go_on(fake: &Fake) -> (NodeResult, Vec<ClaudeEvent>) {
+    let dir = tempfile::tempdir().unwrap();
+    let saved = tempfile::tempdir().unwrap();
+    long_talk(saved.path());
+    let mut engine = engine(fake, Provider::Ollama);
+    engine.memory = Some(Memory::new(saved.path()));
+    engine.context_tokens = 3_000;
+    let mut req = request("ollama:m", "and now?", dir.path());
+    req.session = Session::Resume("talk".into());
+    let (result, events) = run(&engine, req).await;
+    (result.unwrap(), events)
+}
+
+#[tokio::test]
+async fn a_long_conversation_is_summed_up_when_dropping_results_is_not_enough() {
+    let fake = serve(vec![says("NOTES: the boat is half built"), says("done")]);
+
+    let (result, events) = go_on(&fake).await;
+
+    assert_eq!(result.text, "done");
+    // Both calls are paid for.
+    assert_eq!((result.input_tokens, result.output_tokens), (20, 10));
+    let asked = fake.requests();
+    assert_eq!(asked.len(), 2);
+    // The first asks for notes of what is too old to send, and offers no tools.
+    let summing = asked[0].to_string();
+    assert!(
+        summing.contains("build me a boat") && summing.contains("step 0"),
+        "{summing}"
+    );
+    assert!(asked[0]["tools"].is_null());
+    // The second is the conversation with the notes in place of what they tell.
+    let messages = asked[1]["messages"].as_array().unwrap();
+    assert!(messages.len() <= 10, "{}", messages.len());
+    let notes = messages[1]["content"].as_str().unwrap();
+    assert!(notes.contains("NOTES: the boat is half built"), "{notes}");
+    assert_eq!(messages.last().unwrap()["content"], "and now?");
+    assert!(!asked[1].to_string().contains("step 0"));
+    // The notes are not said to the person.
+    assert!(!events
+        .iter()
+        .any(|e| matches!(e, ClaudeEvent::TextDelta(text) if text.contains("NOTES"))));
+}
+
+#[tokio::test]
+async fn a_conversation_that_cannot_be_summed_up_goes_on_as_it_is() {
+    let fake = serve(vec![Reply::Status(500, "no".into(), None), says("done")]);
+
+    let (result, _) = go_on(&fake).await;
+
+    assert_eq!(result.text, "done");
+    assert!(fake.requests()[1].to_string().contains("step 0"));
+}
+
 #[tokio::test]
 async fn a_step_that_runs_out_of_time_is_stopped() {
     let fake = serve(vec![Reply::Hang]);

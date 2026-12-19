@@ -26,6 +26,7 @@ use crate::events::{ClaudeEvent, NodeResult};
 use crate::limit::{self, AccountChange, Limit, LimitChoice, Paused, RateLimit, Spend};
 use crate::manage::{Board, Hands, Listed, Order, MOST_MANAGED};
 use crate::preflight::{plan, Checkpoint, Plan, PreflightError, RunOptions};
+use crate::provider::{split_model, Provider, Reach};
 use crate::skills::PLUGIN_NAME;
 use crate::toolbox::SERVER as TOOLBOX_SERVER;
 
@@ -323,8 +324,35 @@ struct Attempt {
 #[derive(Default)]
 struct Switched {
     config_dir: Option<PathBuf>,
-    /// This model is used in place of that one.
-    replace: Option<(Option<String>, String)>,
+    /// Each model that was left, and the one used in its place.
+    replace: HashMap<Option<String>, String>,
+}
+
+impl Switched {
+    /// `from` gives way to `to`, and so does all that had already given way to `from`.
+    fn take_over(&mut self, from: Option<String>, to: &str) {
+        for held in self.replace.values_mut() {
+            if Some(held.as_str()) == from.as_deref() {
+                *held = to.to_string();
+            }
+        }
+        self.replace.insert(from, to.to_string());
+    }
+}
+
+/// Who holds a model's conversation: a program holds its own, and every model behind a server
+/// is driven by Noon's own agent, which holds them all.
+fn holder(model: Option<&str>) -> Option<Provider> {
+    let provider = split_model(model).provider;
+    (provider.reach() == Reach::Program).then_some(provider)
+}
+
+/// A model as a person is told of it: without the word for who serves it.
+fn called(model: Option<&str>) -> String {
+    let target = split_model(model);
+    target
+        .model
+        .unwrap_or_else(|| target.provider.id().to_string())
 }
 
 struct Runner<'f, E> {
@@ -737,10 +765,8 @@ impl<E: Engine> Runner<'_, E> {
         // A person may have moved the run to another account or model since.
         let (config_dir, model) = {
             let switched = self.switched.lock().unwrap_or_else(|e| e.into_inner());
-            let model = match &switched.replace {
-                Some((from, to)) if *from == call.model => Some(to.clone()),
-                _ => call.model.clone(),
-            };
+            let model = switched.replace.get(&call.model).cloned();
+            let model = model.or_else(|| call.model.clone());
             (switched.config_dir.clone(), model)
         };
         let task = call.prompt.clone();
@@ -1109,6 +1135,7 @@ impl<E: Engine> Runner<'_, E> {
         };
         let mut other_account = false;
         let mut raised = 0.0;
+        let before = request.model.clone();
         match choice {
             // A spending limit has always ended a step with its own words.
             LimitChoice::Stop if stopped.spend.is_some() => return Err(stopped.reason),
@@ -1128,7 +1155,12 @@ impl<E: Engine> Runner<'_, E> {
                 switched.config_dir.clone_from(&now);
                 request.config_dir = now;
                 if let Some(model) = to.model {
-                    switched.replace = Some((request.model.clone(), model.clone()));
+                    switched.take_over(request.model.clone(), &model);
+                    let (from, to) = (called(request.model.as_deref()), called(Some(&model)));
+                    self.warn(
+                        node,
+                        format!("{from} reached its limit. Going on with {to}."),
+                    );
                     request.model = Some(model);
                 }
             }
@@ -1137,7 +1169,7 @@ impl<E: Engine> Runner<'_, E> {
                 *self.raised.lock().unwrap_or_else(|e| e.into_inner()) += raised;
                 if let Some(model) = model {
                     let mut switched = self.switched.lock().unwrap_or_else(|e| e.into_inner());
-                    switched.replace = Some((request.model.clone(), model.clone()));
+                    switched.take_over(request.model.clone(), &model);
                     request.model = Some(model);
                 }
             }
@@ -1153,12 +1185,19 @@ impl<E: Engine> Runner<'_, E> {
             Session::None => None,
         };
         let fresh = || Session::New(uuid::Uuid::new_v4().to_string());
+        // Nor does it cross to a model that another holds the conversation of.
+        let elsewhere =
+            other_account || holder(before.as_deref()) != holder(request.model.as_deref());
+        let told = || match seen.tools {
+            0 => recap(task, &seen.partial),
+            _ => format!("{}\n\n{DONE_BY_TOOLS}", recap(task, &seen.partial)),
+        };
         match conversation {
             // A conversation does not cross to another account, so the new one
             // is told the task and what the first had written.
-            Some(_) if other_account => {
+            Some(_) if elsewhere => {
                 request.session = fresh();
-                request.prompt = recap(task, &seen.partial);
+                request.prompt = told();
             }
             Some(id) if seen.worked => {
                 request.session = Session::Resume(id);
@@ -1167,7 +1206,7 @@ impl<E: Engine> Runner<'_, E> {
             // It had done nothing: asking again loses nothing. The old
             // conversation may hold the question, so the id is not used twice.
             Some(_) => request.session = fresh(),
-            None if other_account => request.prompt = recap(task, &seen.partial),
+            None if elsewhere => request.prompt = told(),
             None => {}
         }
         if remembered {
@@ -2065,6 +2104,10 @@ fn startable<'f>(
     }
     Ok((name.clone(), whole, inputs))
 }
+
+/// Told to whoever takes over a step that had used tools: it cannot see what they did.
+const DONE_BY_TOOLS: &str = "It had already done some of the work with its tools. Look at what is \
+    there before you change anything, and do not do again what is done.";
 
 fn recap(task: &str, partial: &str) -> String {
     match partial.trim().is_empty() {

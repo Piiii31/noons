@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use common::{serve_ollama, Fake, Reply};
+use flow_agent::probe::ModelInfo;
 use flow_agent::AgentEngine;
 use flow_runner::{ClaudeRequest, Engine, NodeResult, Provider};
 use serde_json::{json, Value};
@@ -140,4 +141,37 @@ async fn an_ollama_model_without_tools_still_gets_them_in_words() {
     let requests = fake.requests();
     assert!(requests[1]["tools"].is_null(), "{}", requests[1]);
     assert_eq!(requests[1]["options"]["num_ctx"], 16_000);
+}
+
+#[tokio::test]
+async fn a_model_is_given_no_more_room_than_its_list_says_it_has() {
+    let dir = tempfile::tempdir().unwrap();
+    for (said, room) in [(8_000, 8_000), (200_000, 16_000)] {
+        let fake = serve_ollama(vec![says("ok")]);
+        let mut engine = AgentEngine::new(Arc::new(|_| None));
+        engine.addresses = HashMap::from([(Provider::Ollama, fake.address.clone())]);
+        engine.context_tokens = 16_000;
+        let listed = ModelInfo {
+            id: "qwen3:8b".into(),
+            name: "qwen3:8b".into(),
+            free: true,
+            tools: None,
+            context: Some(said),
+            input_price: None,
+            output_price: None,
+            note: None,
+            takes: Vec::new(),
+            gives: Vec::new(),
+        };
+        engine.rooms.note(Provider::Ollama, &[listed]);
+        let request = ClaudeRequest {
+            prompt: "hello".into(),
+            model: Some("ollama:qwen3:8b".into()),
+            cwd: dir.path().to_path_buf(),
+            ..Default::default()
+        };
+        let (events, _heard) = unbounded_channel();
+        engine.run(request, events).await.unwrap();
+        assert_eq!(fake.requests()[0]["options"]["num_ctx"], room);
+    }
 }

@@ -240,3 +240,35 @@ describe("a flow to run on its own", () => {
     expect(file).toContain("inbox");
   });
 });
+
+describe("a model that is paid by use, asked before it takes over", () => {
+  const swap = (patch: Partial<Ask> = {}): Ask =>
+    plan({
+      tool: "switch_model",
+      summary: "GPT",
+      input: { from: "Sonnet", model: "openai:gpt", name: "GPT", why: "limit" },
+      ...patch,
+    });
+
+  test("says why, what it costs, and has two clear ways to answer", () => {
+    const html = draw(swap());
+    expect(html).toContain("Go on with a model that is paid by use?");
+    expect(html).toContain("Sonnet reached its limit");
+    expect(html).toContain("Each use of GPT is charged");
+    expect(html).toContain("Use GPT");
+    expect(html).toContain("Stop here");
+    expect(html).not.toContain("wants to");
+  });
+
+  test("says in words why the other one stopped", () => {
+    const gone = swap({ input: { from: "Sonnet", name: "GPT", why: "gone" } });
+    expect(draw(gone)).toContain("Sonnet could not answer");
+    const long = swap({ input: { from: "Sonnet", name: "GPT", why: "long" } });
+    expect(draw(long)).toContain("This chat is too long for Sonnet");
+  });
+
+  test("says afterwards what was answered", () => {
+    expect(draw(swap({ answer: "allowed" }))).toContain("Allowed: go on with GPT");
+    expect(draw(swap({ answer: "denied" }))).toContain("Denied: go on with GPT");
+  });
+});

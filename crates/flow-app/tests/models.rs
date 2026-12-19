@@ -1,4 +1,4 @@
-use flow_app::{reading_choices, reading_model, reading_without_claude, ModelList};
+use flow_app::{reading_choices, reading_model, ModelList};
 use flow_runner::{ClaudeCli, ModelInfo};
 
 fn model(value: &str, resolved: &str, name: &str) -> ModelInfo {
@@ -66,39 +66,4 @@ async fn a_claude_that_cannot_be_asked_gives_no_list() {
         hide_window: false,
     };
     assert!(ModelList::default().of(&claude).await.is_empty());
-}
-
-#[test]
-fn without_claude_code_the_model_that_plans_reads_the_skills_too() {
-    // Nothing chosen: the plan's own model reads, since Claude is not there to.
-    assert_eq!(
-        reading_without_claude(None, "openrouter:google/gemma-3-27b-it:free"),
-        "openrouter:google/gemma-3-27b-it:free"
-    );
-    assert_eq!(
-        reading_without_claude(Some(""), "ollama:llama3.1:8b"),
-        "ollama:llama3.1:8b"
-    );
-}
-
-#[test]
-fn without_claude_code_a_chosen_reader_of_another_provider_still_reads() {
-    assert_eq!(
-        reading_without_claude(
-            Some("openai:gpt-5-mini"),
-            "openrouter:google/gemma-3-27b-it:free"
-        ),
-        "openai:gpt-5-mini"
-    );
-}
-
-#[test]
-fn without_claude_code_a_chosen_claude_reader_cannot_so_the_plans_model_does() {
-    for chosen in ["claude-haiku-5-5", "haiku", "claude:opus"] {
-        assert_eq!(
-            reading_without_claude(Some(chosen), "ollama:llama3.1:8b"),
-            "ollama:llama3.1:8b",
-            "{chosen}"
-        );
-    }
 }

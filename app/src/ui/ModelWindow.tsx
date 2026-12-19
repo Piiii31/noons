@@ -66,6 +66,8 @@ export function ModelWindow(props: {
   /** The longer search, by price, tools and maker. */
   onSearchAll?: () => void;
   onAddOther?: () => void;
+  /** Said above the list, about the other models at work beside the one chosen here. */
+  top?: ReactNode;
 }) {
   const id = useId();
   const favorites = useContext(ModelFavorites);
@@ -119,6 +121,7 @@ export function ModelWindow(props: {
             onKeyDown={keys}
           />
         </div>
+        {props.top}
         <div className="mw-list" id={`${id}-list`} role="grid" aria-label="Models">
           {sections.map((section) => (
             <div key={section.heading ?? ""} role="rowgroup" aria-label={section.heading ?? undefined} className="mw-group">

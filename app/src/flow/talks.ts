@@ -8,7 +8,7 @@ export interface Conversation extends Resumed {
   at: number;
 }
 
-const MOST = 20;
+const MOST = 100;
 const MOST_ITEMS = 200;
 const MOST_TEXT = 20_000;
 const TITLE = 60;
@@ -44,7 +44,8 @@ export function conversationOf(chat: Chat, at: number): Conversation | null {
   if (!chat.session || first?.type !== "you") return null;
   const line = first.text.trim().split("\n")[0];
   return {
-    id: chat.session,
+    id: chat.chat ?? chat.session,
+    session: chat.session,
     folder: chat.folder,
     title: line.length > TITLE ? `${line.slice(0, TITLE)}…` : line,
     at,
@@ -57,7 +58,23 @@ export function conversationOf(chat: Chat, at: number): Conversation | null {
 
 /** The latest first. */
 export function remember(list: Conversation[], one: Conversation): Conversation[] {
-  return [one, ...list.filter((each) => each.id !== one.id)].slice(0, MOST);
+  return [one, ...forget(list, one.id)].slice(0, MOST);
+}
+
+export const forget = (list: Conversation[], id: string): Conversation[] =>
+  list.filter((each) => each.id !== id);
+
+/** Writes as many of the latest conversations as there is room for. */
+export function keepConversations(storage: Pick<Storage, "setItem">, key: string, list: Conversation[]) {
+  // Fewer at a time while there are many, so that a full store is not tried a hundred times.
+  for (let count = list.length; count >= 0; count = count > 4 ? Math.floor(count * 0.8) : count - 1) {
+    try {
+      storage.setItem(key, JSON.stringify(list.slice(0, count)));
+      return;
+    } catch {
+      // No room: try with fewer.
+    }
+  }
 }
 
 const looksRight = (value: unknown): value is Conversation => {

@@ -91,6 +91,16 @@ describe("the providers page", () => {
     expect(html).toContain("npm install -g @google/gemini-cli");
   });
 
+  test("Gemini says where its key goes, installed or not, and that a personal sign-in ended", () => {
+    const signedOut = all.map((s) => (s.id === "gemini" ? { ...s, installed: true, signedIn: false } : s));
+    for (const statuses of [all, signedOut]) {
+      const html = draw(statuses, null, "gemini");
+      expect(html).toContain("aistudio.google.com");
+      expect(html).toContain("GEMINI_API_KEY");
+      expect(html).not.toContain("Run <code>gemini</code> once in a terminal and sign in");
+    }
+  });
+
   test("a program that is not signed in says what to run, and that the password stays private", () => {
     const html = draw(all, null, "codex");
     expect(html).toContain("Run <code>codex</code> once in a terminal");
@@ -101,6 +111,12 @@ describe("the providers page", () => {
     const html = draw(all, null, "opencode");
     expect(html).toContain("Run <code>opencode auth login</code> once in a terminal");
     expect(draw(all, null, "opencode")).toContain("OpenCode");
+  });
+
+  test("a program's models are picked from a list, and can still be written by name", () => {
+    const html = draw(all, null, "gemini");
+    expect(html).toContain("Model list");
+    expect(html).toContain("<code>gemini:gemini-2.5-pro</code> in a flow file");
   });
 
   test("OpenCode can list its models, the other programs have no list to ask for", () => {

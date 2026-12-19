@@ -87,6 +87,19 @@ function Plan({ ask, drawn }: { ask: Ask; drawn: Drawn }) {
 /** Everything the person is asked to allow, in full: nothing is cut off. */
 function Detail({ ask, drawn }: { ask: Ask; drawn: Drawn }) {
   const text = (key: string) => (typeof ask.input[key] === "string" ? (ask.input[key] as string) : "");
+  if (ask.tool === "switch_model") {
+    const from = text("from");
+    const why = {
+      limit: `${from} reached its limit.`,
+      gone: `${from} could not answer.`,
+      long: `This chat is too long for ${from}.`,
+    }[text("why")];
+    return (
+      <p>
+        {why} {text("name")} can go on with this chat. Each use of {text("name")} is charged.
+      </p>
+    );
+  }
   const block = (content: string, label: string) => (
     <pre className="mono selectable ask-text" tabIndex={0} aria-label={label}>
       {content}
@@ -225,7 +238,13 @@ export function PermissionCard(props: {
   const { ask, who = "Claude", goesOn = "" } = props;
   const plan = ask.tool === "ExitPlanMode";
   const mission = ["propose_mission", "continue_mission"].includes(flowTool(ask.tool) ?? "");
-  const wants = plan ? `${who} has a plan` : `${who} wants to ${askWords(ask.tool)}`;
+  /** Whether another model, paid by use, is to go on with the chat. */
+  const swap = ask.tool === "switch_model";
+  const wants = plan
+    ? `${who} has a plan`
+    : swap
+      ? "Go on with a model that is paid by use?"
+      : `${who} wants to ${askWords(ask.tool)}`;
   const suggestion = useSuggestion(sourceOf(ask), ask.id, props.drafts);
   const { before, draft } = suggestion;
   const noun: Noun = mission ? "piece" : "step";
@@ -261,8 +280,14 @@ export function PermissionCard(props: {
     return (
       <details className="ask-done" onToggle={(e) => e.target === e.currentTarget && setOpened(e.currentTarget.open)}>
         <summary>
-          {ANSWERS[ask.answer]}: {plan ? "the plan" : askWords(ask.tool)}{" "}
-          {!plan && <span className="mono">{ask.summary}</span>}
+          {swap ? (
+            `${ANSWERS[ask.answer]}: ${askWords(ask.tool)} ${ask.summary}`
+          ) : (
+            <>
+              {ANSWERS[ask.answer]}: {plan ? "the plan" : askWords(ask.tool)}{" "}
+              {!plan && <span className="mono">{ask.summary}</span>}
+            </>
+          )}
         </summary>
         <Detail ask={ask} drawn={drawn} />
         <Wants wants={ask.wants} />
@@ -283,7 +308,7 @@ export function PermissionCard(props: {
           Nothing else is asked while it keeps inside these. It shows on a board beside the chat.
         </p>
       ) : (
-        ask.wants.length > 0 && <p className="hint">A yes holds for the rest of this chat.</p>
+        (swap || ask.wants.length > 0) && <p className="hint">A yes holds for the rest of this chat.</p>
       )}
       {ask.risky && (
         <p className="warn">
@@ -323,10 +348,12 @@ export function PermissionCard(props: {
               ? "Approve and go ahead"
               : mission
                 ? "Approve the mission"
-                : "Allow"}
+                : swap
+                  ? `Use ${ask.summary}`
+                  : "Allow"}
         </button>
         <button type="button" className="btn" onClick={() => props.onAnswer(ask.id, false)}>
-          {plan ? "Change the plan" : mission ? "Not now" : "Deny"}
+          {plan ? "Change the plan" : mission ? "Not now" : swap ? "Stop here" : "Deny"}
         </button>
         {EDITS.includes(ask.tool) && !ask.risky && (
           <button type="button" className="btn btn-quiet" onClick={() => props.onAnswer(ask.id, true, true)}>

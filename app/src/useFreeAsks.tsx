@@ -2,7 +2,7 @@
 // installed or set up before the person says yes; the model is then told what to use.
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { api } from "./api";
+import { api, type Found } from "./api";
 import { connectorAddedWords, lastAsk, skillAddedWords, type ConnectorNeed, type SkillNeed } from "./flow/agent";
 import { freeKey, searchFor } from "./flow/freeAsks";
 import { graphAt, pathTo } from "./flow/graph";
@@ -49,7 +49,7 @@ export function useFreeAsks({ talk, folder, defaultModel, readingModel, onReadin
   const asked = useRef(new Map<string, SkillNeed>());
   const [given, setGiven] = useState<Record<string, string[]>>({});
   const [reviewing, setReviewing] = useState<Suggestion | null>(null);
-  const [connecting, setConnecting] = useState<ConnectorNeed | null>(null);
+  const [connecting, setConnecting] = useState<{ need: ConnectorNeed; found?: Found } | null>(null);
 
   const lookFor = async (needs: SkillNeed[]) => {
     if (!folder) return showToast({ kind: "info", text: "Choose a working folder first." });
@@ -109,7 +109,7 @@ export function useFreeAsks({ talk, folder, defaultModel, readingModel, onReadin
     onChoose: (one) => void choose(one),
     reading: { model: readingModel, onChange: onReadingModel },
   };
-  const connectors: ConnectorHand = { has: () => true, onFind: setConnecting };
+  const connectors: ConnectorHand = { has: () => true, onFind: (need, found) => setConnecting({ need, found }) };
 
   const dialogs = (
     <>
@@ -132,10 +132,11 @@ export function useFreeAsks({ talk, folder, defaultModel, readingModel, onReadin
         <ConnectorDialog
           folder={folder}
           servers={[]}
-          search={connecting.service}
+          search={connecting.need.service}
+          found={connecting.found}
           model={talk.options.model || defaultModel}
           onClose={() => setConnecting(null)}
-          onAdd={(name) => talk.sendAside(connectorAddedWords(name, connecting), folder, defaultModel)}
+          onAdd={(name) => talk.sendAside(connectorAddedWords(name, connecting.need), folder, defaultModel)}
         />
       )}
     </>

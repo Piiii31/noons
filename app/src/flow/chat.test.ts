@@ -3,6 +3,7 @@ import {
   askWords,
   chatReducer,
   EMPTY_CHAT,
+  switchedWords,
   type Chat,
   type ChatAction,
   type ChatUpdate,
@@ -121,12 +122,12 @@ describe("what the Agent panel keeps track of", () => {
   it("notes the session and how full it is", () => {
     const chat = run([
       said("hi"),
-      heard({ kind: "session", id: "s1" }),
+      heard({ kind: "session", id: "s1", chat: "c1" }),
       heard({ kind: "context", used: 1200 }),
       heard({ kind: "window", size: 1_000_000 }),
     ]);
 
-    expect(chat).toMatchObject({ session: "s1", used: 1200, window: 1_000_000 });
+    expect(chat).toMatchObject({ session: "s1", chat: "c1", used: 1200, window: 1_000_000 });
     expect(chat.items).toHaveLength(1);
   });
 
@@ -159,7 +160,22 @@ describe("what the Agent panel keeps track of", () => {
       },
     ]);
 
-    expect(chat).toEqual({ ...EMPTY_CHAT, folder: "C:/work", items, cost: 0.5, used: 10, session: "s9" });
+    expect(chat).toEqual({
+      ...EMPTY_CHAT,
+      folder: "C:/work",
+      items,
+      cost: 0.5,
+      used: 10,
+      session: "s9",
+      chat: "s9",
+    });
+  });
+
+  // A chat that another model took over goes on in that model's conversation.
+  it("goes on where an earlier conversation last was", () => {
+    const conversation = { id: "c1", session: "s2", folder: "C:/work", items: [], cost: 0, used: 0, window: null };
+
+    expect(run([{ type: "resumed", conversation }])).toMatchObject({ session: "s2", chat: "c1" });
   });
 });
 
@@ -200,7 +216,7 @@ describe("remote control", () => {
   });
 
   it("learns the id to come back to even before anything is said here", () => {
-    const session = heard({ kind: "session", id: "s1" });
+    const session = heard({ kind: "session", id: "s1", chat: "s1" });
 
     expect(run([on, session]).session).toBe("s1");
     expect(run([session]).session).toBe(null);
@@ -214,5 +230,52 @@ describe("remote control", () => {
     expect(chat.folder).toBe("C:/new");
     expect(chat.busy).toBe(true);
     expect(chat.remote).toEqual({ state: "off", url: null });
+  });
+});
+
+describe("when another model takes over", () => {
+  type Switched = Extract<ChatUpdate, { kind: "switched" }>;
+  const by = (more: Partial<Switched> = {}): Switched => ({
+    kind: "switched",
+    from: "Sonnet",
+    to: "openrouter:x:free",
+    name: "X",
+    why: "limit",
+    pays: "free",
+    ...more,
+  });
+  const summed = by({ to: "sonnet", name: "Sonnet", why: "long", pays: null });
+
+  it("says so in a line, and the chat goes on with that model", () => {
+    const chat = run([said("hi"), heard(by())]);
+
+    expect(chat.items.at(-1)).toEqual({
+      type: "note",
+      tone: "quiet",
+      text: "Sonnet reached its limit. Going on with X (free).",
+    });
+    expect(chat.standIn).toBe("openrouter:x:free");
+  });
+
+  it("says why: gone, or a chat too long", () => {
+    expect(switchedWords(by({ why: "gone", pays: "plan" }))).toBe(
+      "Sonnet could not answer. Going on with X (on your plan).",
+    );
+    expect(switchedWords(summed)).toBe("This chat was getting too long, so it was summed up.");
+    expect(switchedWords(by({ why: "long", pays: "peruse" }))).toBe(
+      "This chat was too long for Sonnet. Going on with X (paid by use).",
+    );
+  });
+
+  it("keeps the person's model when the chat was only summed up", () => {
+    expect(run([said("hi"), heard(summed)]).standIn).toBe(null);
+  });
+
+  it("goes back to the person's own model when they pick one or leave the chat", () => {
+    const taken = run([said("hi"), heard(by())]);
+
+    expect(run([{ type: "picked" }], taken).standIn).toBe(null);
+    expect(run([{ type: "cleared" }], taken).standIn).toBe(null);
+    expect(run([said("hi", "C:/other")], taken).standIn).toBe(null);
   });
 });

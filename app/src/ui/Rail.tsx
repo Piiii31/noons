@@ -1,20 +1,23 @@
 import { Tooltip } from "@base-ui/react/tooltip";
-import type { ProviderStatus, RunRecord } from "../api";
+import type { ProviderStatus } from "../api";
 import type { ClaudeStatus } from "../flow/claude";
 import { connectedTools } from "../flow/connected";
 import { ago } from "../flow/form";
-import { runLabel } from "../flow/runs";
+import type { Conversation } from "../flow/talks";
 import { ProviderArt } from "./brand";
 import {
   CalendarClockDuo as CalendarClock,
   CircleHelpDuo as CircleHelp,
   FolderDuo as Folder,
+  History,
   MessagesSquareDuo as NewChat,
   PanelLeftClose,
   PanelLeftOpen,
   PuzzleDuo as Puzzle,
   SettingsDuo as Settings,
+  Share2,
   WorkflowDuo as Workflow,
+  X,
 } from "./icons";
 import { Logo, Wordmark } from "./Logo";
 import { Waves } from "./Waves";
@@ -34,20 +37,13 @@ const PLACES = [
   { view: "canvas", name: "Playground", icon: Workflow },
   { view: "skills", name: "Skills", icon: Puzzle },
   { view: "flows", name: "Flows", icon: Folder },
+  { view: "history", name: "Runs", icon: History },
   { view: "schedules", name: "Schedules", icon: CalendarClock },
   { view: "settings", name: "Settings", icon: Settings },
 ] as const;
 
-/** How many runs the sidebar lists. The rest are one press away. */
-export const RECENT_SHOWN = 8;
-
-const STATUS_WORD: Record<RunRecord["status"], string> = {
-  running: "running",
-  succeeded: "finished",
-  failed: "failed",
-  cancelled: "stopped",
-  paused: "paused at a limit",
-};
+/** A folder by its own name, which is enough to tell chats apart. */
+const folderName = (folder: string) => folder.split(/[\\/]+/).filter(Boolean).pop() ?? folder;
 
 /** The same places, in the same order, wherever you are. */
 export function Rail(props: {
@@ -64,13 +60,19 @@ export function Rail(props: {
   /** Opens the menu if only the pictures show, and shortens it if not. */
   onToggle: () => void;
   onView: (view: View) => void;
-  /** The latest runs, newest first, as a list to go back to, like the chats in a chat app. */
-  recent?: RunRecord[];
-  /** Opens one of them. */
-  onRun?: (id: string) => void;
+  /** Every chat kept, from every folder, the latest first. */
+  chats?: Conversation[];
+  /** The one on the screen. */
+  openChat?: string | null;
+  /** The one on the screen is being answered. */
+  busy?: boolean;
+  onChat?: (chat: Conversation) => void;
+  onRemoveChat?: (chat: Conversation) => void;
+  /** Shares the flows a chat made or ran. */
+  onShareChat?: (chat: Conversation) => void;
 }) {
   const connected = connectedTools(props.claude, props.claudeChosen, props.providers ?? []);
-  const recent = (props.recent ?? []).slice(0, RECENT_SHOWN);
+  const chats = props.chats ?? [];
   const now = Date.now();
   const foldLabel = props.compact ? "Open the menu" : "Fold the menu";
 
@@ -128,30 +130,51 @@ export function Rail(props: {
         <span className="side-label">Help</span>
       </button>
 
-      {recent.length > 0 ? (
+      {chats.length > 0 ? (
         <section className="side-recent" aria-labelledby="side-recent-title">
           <div className="side-recent-head">
             <h2 id="side-recent-title">Recent</h2>
-            <button type="button" className="side-link" onClick={() => props.onView("history")}>
-              See all
-            </button>
           </div>
           <ul>
-            {recent.map((run) => (
-              <li key={run.id}>
-                <button
-                  type="button"
-                  className="side-run"
-                  title={`${runLabel(run)}, ${STATUS_WORD[run.status]}`}
-                  onClick={() => props.onRun?.(run.id)}
-                >
-                  <span className="recent-dot" data-status={run.status} aria-hidden="true" />
-                  <span className="side-run-name">{runLabel(run)}</span>
-                  <span className="side-run-when">{ago(run.started, now)}</span>
-                  <span className="sr-only">, {STATUS_WORD[run.status]}</span>
-                </button>
-              </li>
-            ))}
+            {chats.map((chat) => {
+              const open = chat.id === props.openChat;
+              return (
+                <li key={chat.id} data-open={open || undefined}>
+                  <button
+                    type="button"
+                    className="side-run"
+                    title={`${chat.title}\n${chat.folder}`}
+                    aria-current={open ? "true" : undefined}
+                    onClick={() => props.onChat?.(chat)}
+                  >
+                    <span className="side-run-name">{chat.title}</span>
+                    <span className="side-run-about">
+                      <span className="side-run-folder">{folderName(chat.folder)}</span>
+                      <span className="side-run-when">{ago(chat.at / 1000, now)}</span>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className="side-share"
+                    title="Share its flows"
+                    aria-label={`Share the flows of ${chat.title}`}
+                    onClick={() => props.onShareChat?.(chat)}
+                  >
+                    <Share2 size={14} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    className="side-remove"
+                    title="Remove"
+                    aria-label={`Remove ${chat.title}`}
+                    disabled={open && props.busy}
+                    onClick={() => props.onRemoveChat?.(chat)}
+                  >
+                    <X size={14} aria-hidden="true" />
+                  </button>
+                </li>
+              );
+            })}
           </ul>
         </section>
       ) : (

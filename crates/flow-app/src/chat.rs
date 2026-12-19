@@ -2,28 +2,33 @@
 //! do, and what the person answers. Each turn has a Claude of its own, or, with
 //! Remote Control, one is kept running and takes turn after turn.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use flow_core::Flow;
 use flow_runner::{
-    build_plugin, claude_name, split_model, ChatEvent, ChatMode, ChatRequest, Converse,
-    EngineError, Hooked, NodeResult, Provider, Reply, Right, Session, Told, Toolbox,
+    build_plugin, claude_name, split_model, unix_now, ChatEvent, ChatMode, ChatRequest, Converse,
+    EngineError, Hooked, NodeResult, Provider, Reply, Right, Session, Told, Toolbox, DEFAULT_WAIT,
     TOOLBOX_SERVER,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::sync::oneshot;
 
 use crate::builtin::{builtin_plugin, guidance, handbook, is_builtin_skill, FLOW_FORMAT};
+use crate::carry::{carry_over, trouble, Entry, Keeper, Logs, Trouble, CARRIED};
+use crate::chooser::{Candidate, Pays};
 use crate::conductor::Asker;
 use crate::connectors::ConnectorNote;
 use crate::create::{model_menu, shown_file, ProviderNote};
 use crate::files::editable;
+use crate::library::{Library, SavedFlow};
 use crate::rights::said;
 use crate::skills::available_skills;
+use crate::takeover::{next_of, normal};
 
 /// The tools "always allow edits" speaks about. Commands are always asked.
 const EDITS: [&str; 3] = ["Write", "Edit", "NotebookEdit"];
@@ -58,11 +63,48 @@ const CONNECTORS_NAMED: usize = 30;
 const FLOWS_NAMED: usize = 20;
 const FLOW_ABOUT: usize = 160;
 
+/// How many other models may take over for one message.
+const MOST_SWITCHES: usize = 3;
+/// What is carried over is given as it is up to this; more than that is written shorter first.
+const SHORT_ENOUGH: usize = 3000;
+/// The question whether a model that is paid by use may take over, as a tool's name.
+const SWITCH: &str = "switch_model";
+/// What a model of the same maker is told when it goes on where another stopped.
+const GO_ON: &str = "The model before you stopped part way through the message below. Go on with \
+it, and do not do again what is done already.";
+
+/// Who can take over when the model of a chat stops answering.
+pub trait Standby: Send + Sync {
+    /// The models that could, the best first.
+    fn others(&self) -> impl Future<Output = Vec<Candidate>> + Send;
+    /// The same in fewer words, by `model`. `None` when that cannot be had.
+    fn shorter(&self, model: &str, text: &str) -> impl Future<Output = Option<String>> + Send;
+}
+
+/// Nobody: a model that fails, fails.
+struct Nobody;
+
+impl Standby for Nobody {
+    async fn others(&self) -> Vec<Candidate> {
+        Vec::new()
+    }
+
+    async fn shorter(&self, _model: &str, _text: &str) -> Option<String> {
+        None
+    }
+}
+
+/// The person stopped the turn.
+struct Halted;
+
 /// An earlier conversation to go on with.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct Earlier {
     pub id: String,
+    /// The chat's own name, which stays when another model takes over. Empty for one from
+    /// before chats had one.
+    pub chat: String,
     /// What it has cost so far, which a resumed call reports again.
     pub spent: f64,
 }
@@ -150,9 +192,20 @@ pub enum ChatUpdate {
         error: Option<String>,
         stopped: bool,
     },
-    /// The id that continues this conversation later.
+    /// The id that continues this conversation later, and the chat's own name.
     Session {
         id: String,
+        chat: String,
+    },
+    /// Another model goes on with the message, or the same one with the chat summed up.
+    Switched {
+        /// The name of the model that could not go on.
+        from: String,
+        /// The model that goes on, as a message names it.
+        to: String,
+        name: String,
+        why: Trouble,
+        pays: Option<Pays>,
     },
     /// How many tokens the conversation takes now.
     Context {
@@ -199,6 +252,8 @@ pub struct Chat {
     state: Mutex<State>,
     /// Where a question of the app's own goes while a turn runs.
     questions: Questions,
+    /// What happened in each chat, for a model that takes over.
+    logs: Logs,
 }
 
 /// A question the app itself puts to the person, about a tool a model called.
@@ -225,6 +280,28 @@ struct State {
     live: Option<Live>,
     /// Counts the kept ones, so that one that was let go changes nothing.
     lives: u64,
+    /// What the running turn has said and done that is not yet in the log.
+    so_far: SoFar,
+    /// Models at their limit, and when it lifts, in Unix seconds.
+    limited: HashMap<String, u64>,
+    /// The models paid by use that the person let take over, with the chat it was said in.
+    paid: HashSet<(String, String)>,
+}
+
+#[derive(Default)]
+struct SoFar {
+    /// The chat the turn belongs to.
+    chat: String,
+    answer: String,
+    /// The tools that have not ended.
+    doing: Vec<Doing>,
+}
+
+struct Doing {
+    id: String,
+    what: String,
+    /// What to keep of it as a flow of the chat, once it has gone through.
+    flow: Option<Entry>,
 }
 
 struct Live {
@@ -239,16 +316,36 @@ struct Live {
     shown: Option<String>,
     /// Why Remote Control stopped working.
     lost: Option<String>,
+    /// What happened before with another model, to be told with the first message.
+    carry: Option<String>,
 }
 
 #[derive(Clone)]
 struct Talk {
+    /// The conversation that holds the chat now. Empty until a model has begun one.
     id: String,
+    /// The chat's own name, whatever conversations it goes through.
+    chat: String,
     folder: PathBuf,
     /// What Claude has reported for the conversation so far.
     spent: f64,
     /// The flow file it has seen.
     shown: Option<String>,
+    /// Who holds the conversation, when that is known.
+    by: Option<Keeper>,
+}
+
+impl Talk {
+    fn begun(folder: &Path) -> Self {
+        Talk {
+            id: String::new(),
+            chat: uuid::Uuid::new_v4().to_string(),
+            folder: folder.into(),
+            spent: 0.0,
+            shown: None,
+            by: None,
+        }
+    }
 }
 
 struct Waiting {
@@ -277,6 +374,14 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Chat {
+    /// A chat whose history is kept in `dir`, for models that take over after a restart too.
+    pub fn keeping(dir: impl Into<PathBuf>) -> Self {
+        Self {
+            logs: Logs::in_dir(dir),
+            ..Self::default()
+        }
+    }
+
     fn lock(&self) -> MutexGuard<'_, State> {
         lock(&self.state)
     }
@@ -306,6 +411,18 @@ impl Chat {
         &self,
         message: ChatMessage,
         claude: &C,
+        sink: impl FnMut(ChatUpdate) + Send,
+    ) -> Result<(), ChatError> {
+        self.send_with(message, claude, &Nobody, sink).await
+    }
+
+    /// [`Chat::send`] with others to take over: when the model is at its limit, gone or full,
+    /// the next one goes on with the message, told what happened so far.
+    pub async fn send_with<C: Converse, S: Standby>(
+        &self,
+        message: ChatMessage,
+        claude: &C,
+        standby: &S,
         mut sink: impl FnMut(ChatUpdate) + Send,
     ) -> Result<(), ChatError> {
         let folder = PathBuf::from(&message.folder);
@@ -326,6 +443,9 @@ impl Chat {
             let mut state = self.lock();
             if state.live.is_some() {
                 if continues(&state, &message, &folder) {
+                    let chat = state.so_far.chat.clone();
+                    let text = message.text.clone();
+                    self.logs.add(&chat, Entry::Said { text });
                     tell(&mut state, &message, &folder);
                     return Ok(());
                 }
@@ -335,50 +455,173 @@ impl Chat {
             if state.busy {
                 return Err(ChatError::Busy);
             }
-            settle(&mut state, &message, &folder);
+            settle(&mut state, &message, &folder, &self.logs);
             state.busy = true;
             state.stop = Some(stop);
             state.toolbox = message.toolbox.clone();
-            (state.talk.clone(), Turn(self))
+            // Named before any model starts, so that a try that fails is known to the next.
+            let talk = state
+                .talk
+                .get_or_insert_with(|| Talk::begun(&folder))
+                .clone();
+            state.so_far = SoFar {
+                chat: talk.chat.clone(),
+                ..SoFar::default()
+            };
+            (talk, Turn(self))
         };
 
         let (ask, mut asked) = unbounded_channel();
         *lock(&self.questions) = Some(ask);
         let skills = folder_skills(&folder);
         let ours = own_skills()?;
-        let seen = talk.as_ref().and_then(|t| t.shown.clone());
-        let spent = talk.as_ref().map_or(0.0, |t| t.spent);
-        let by_claude = split_model(message.model.as_deref()).provider == Provider::Claude;
-        let mut resume = talk.map(|t| t.id);
-        let (id, file, outcome) = loop {
+        // A chat's first conversation takes the chat's name.
+        let mut unnamed = self.logs.read(&talk.chat).is_empty();
+        let text = message.text.clone();
+        self.logs.add(&talk.chat, Entry::Said { text });
+        let mut model = message.model.clone();
+        // Only who holds the conversation can go on in it.
+        let holds = talk.by.is_none_or(|by| by == Keeper::of(model.as_deref()));
+        let mut resume = Some(talk.id.clone()).filter(|id| holds && !id.is_empty());
+        let mut note = None;
+        let mut tried = vec![normal(model.as_deref())];
+        let mut switched = 0;
+        let mut summed = false;
+        let mut cost_usd = 0.0;
+        let outcome = loop {
+            message.model = model.clone();
+            let keeper = Keeper::of(model.as_deref());
             let session = match &resume {
                 Some(id) => Session::Resume(id.clone()),
-                None => Session::New(uuid::Uuid::new_v4().to_string()),
+                None => Session::New(match std::mem::take(&mut unnamed) {
+                    true => talk.chat.clone(),
+                    false => uuid::Uuid::new_v4().to_string(),
+                }),
             };
             let fresh = matches!(session, Session::New(_));
-            let seen = seen.as_deref().filter(|_| !fresh);
-            let (text, file) = dressed(&message, &folder, fresh, seen, by_claude);
+            let carried = match fresh {
+                true => {
+                    let by = normal(model.as_deref());
+                    let carried =
+                        self.carried(&talk.chat, &message.text, &by, standby, &mut stopped);
+                    match carried.await {
+                        Ok(carried) => carried,
+                        Err(Halted) => break None,
+                    }
+                }
+                false => note.map(String::from),
+            };
+            let seen = talk.shown.as_deref().filter(|_| !fresh);
+            let by_claude = keeper == Keeper::Claude;
+            let (text, file) = dressed(
+                &message,
+                &folder,
+                fresh,
+                seen,
+                by_claude,
+                carried.as_deref(),
+            );
             let id = id_of(&session);
+            let spent = match fresh {
+                true => 0.0,
+                false => self.lock().talk.as_ref().map_or(0.0, |t| t.spent),
+            };
             let request = ChatRequest {
                 message: text,
                 spent,
                 ..request(&message, &folder, session, &ours, skills.as_ref())
             };
             let run = self.run(claude, request, &mut stopped, &mut asked, &mut sink);
-            match run.await {
+            let outcome = match run.await {
                 // Claude has cleared it away since; begin another.
-                Some(Err(e)) if resume.is_some() && forgotten(&e) => resume = None,
-                outcome => break (id, file, outcome),
+                Some(Err(e)) if resume.is_some() && forgotten(&e) => {
+                    (resume, note) = (None, None);
+                    continue;
+                }
+                outcome => outcome,
+            };
+            self.close_log();
+            if !matches!(outcome, Some(Err(_))) {
+                self.saw(&id, file);
             }
+            let Some(outcome) = outcome else {
+                break None;
+            };
+            if let Ok(result) = &outcome {
+                cost_usd += self.cost(&id, result);
+            }
+            let started = self.kept_by(&id, keeper);
+            let Some((why, resets_at)) = trouble(&outcome) else {
+                break Some(outcome);
+            };
+            let from = normal(model.as_deref());
+            if why == Trouble::Long && !summed {
+                // The same model, with the chat summed up, begins a conversation with room.
+                summed = true;
+                (resume, note) = (None, None);
+                let name = model_name(&from, &[]);
+                sink(ChatUpdate::Switched {
+                    from: name.clone(),
+                    to: from,
+                    name,
+                    why,
+                    pays: None,
+                });
+                continue;
+            }
+            if why == Trouble::Limit {
+                let until = resets_at.unwrap_or_else(|| unix_now() + DEFAULT_WAIT.as_secs());
+                self.lock().limited.insert(from.clone(), until);
+            }
+            if switched == MOST_SWITCHES {
+                break Some(outcome);
+            }
+            let others = tokio::select! {
+                biased;
+                _ = &mut stopped => break None,
+                others = standby.others() => others,
+            };
+            let Some(next) = self.pick(&others, &tried) else {
+                break Some(outcome);
+            };
+            let from_name = model_name(&from, &others);
+            if next.pays == Pays::PerUse {
+                let said = self.may_pay(
+                    &talk.chat,
+                    &folder,
+                    &from_name,
+                    &next,
+                    why,
+                    &mut stopped,
+                    &mut sink,
+                );
+                match said.await {
+                    Ok(true) => {}
+                    Ok(false) => break Some(outcome),
+                    Err(Halted) => break None,
+                }
+            }
+            switched += 1;
+            tried.push(normal(Some(&next.model)));
+            // A model of the same maker goes on where the last one was, and is told not to
+            // start over. Any other begins its own, and is told what happened.
+            let same = started && why != Trouble::Long && Keeper::of(Some(&next.model)) == keeper;
+            resume = same.then(|| id.clone());
+            note = same.then_some(GO_ON);
+            model = Some(next.model.clone());
+            sink(ChatUpdate::Switched {
+                from: from_name,
+                to: next.model,
+                name: next.name,
+                why,
+                pays: Some(next.pays),
+            });
         };
-        if !matches!(outcome, Some(Err(_))) {
-            self.saw(&id, file);
-        }
 
-        let (cost_usd, error, stopped) = match outcome {
-            None => (0.0, None, true),
-            Some(Ok(result)) => (self.cost(&result), failure(result), false),
-            Some(Err(e)) => (0.0, Some(e.to_string()), false),
+        let (error, stopped) = match outcome {
+            None => (None, true),
+            Some(Ok(result)) => (failure(result), false),
+            Some(Err(e)) => (Some(e.to_string()), false),
         };
         // Free before the window hears of it, so it can send at once.
         drop(turn);
@@ -415,18 +658,33 @@ impl Chat {
             if state.busy {
                 return Err(ChatError::Busy);
             }
-            settle(&mut state, &message, &folder);
+            settle(&mut state, &message, &folder, &self.logs);
+            let talk = state
+                .talk
+                .get_or_insert_with(|| Talk::begun(&folder))
+                .clone();
+            // Only Claude's own conversation can be gone on with here.
+            let goes_on = !talk.id.is_empty() && talk.by.is_none_or(|by| by == Keeper::Claude);
+            let carry = match goes_on {
+                true => None,
+                false => carry_over(&self.logs.read(&talk.chat), ""),
+            };
+            state.so_far = SoFar {
+                chat: talk.chat.clone(),
+                ..SoFar::default()
+            };
             state.lives += 1;
             state.live = Some(Live {
                 number: state.lives,
                 told: unused,
                 folder: folder.clone(),
-                fresh: state.talk.is_none(),
+                fresh: !goes_on,
                 stopped: false,
-                shown: state.talk.as_ref().and_then(|t| t.shown.clone()),
+                shown: talk.shown.clone().filter(|_| goes_on),
                 lost: None,
+                carry,
             });
-            (state.lives, state.talk.clone())
+            (state.lives, goes_on.then_some(talk))
         };
 
         let skills = folder_skills(&folder);
@@ -466,7 +724,14 @@ impl Chat {
                 }
             };
             match outcome {
-                Err(e) if resume.is_some() && forgotten(&e) => resume = None,
+                Err(e) if resume.is_some() && forgotten(&e) => {
+                    resume = None;
+                    let mut state = self.lock();
+                    let carry = carry_over(&self.logs.read(&state.so_far.chat), "");
+                    if let Some(live) = state.live.as_mut() {
+                        (live.fresh, live.carry, live.shown) = (true, carry, None);
+                    }
+                }
                 outcome => break outcome,
             }
         };
@@ -501,6 +766,16 @@ impl Chat {
             },
         });
         Ok(())
+    }
+
+    /// The flows a chat wrote or ran that there is to share.
+    pub fn flows(&self, chat: &str, library: &Library, folder: &Path) -> Vec<SavedFlow> {
+        library.tops(&self.logs.flows(chat), folder)
+    }
+
+    /// Forgets what was kept of a chat the person removed.
+    pub fn forget(&self, chat: &str) {
+        self.logs.forget(chat);
     }
 
     /// Ends whatever Claude is running, for when the app closes.
@@ -560,7 +835,9 @@ impl Chat {
             ChatEvent::Heard(text) => {
                 live.fresh = false;
                 state.busy = true;
+                let chat = state.so_far.chat.clone();
                 drop(state);
+                self.logs.add(&chat, Entry::Said { text: text.clone() });
                 sink(ChatUpdate::Heard { text });
             }
             ChatEvent::Turn(result) => {
@@ -568,7 +845,9 @@ impl Chat {
                 state.busy = false;
                 state.waiting.clear();
                 drop(state);
-                let cost_usd = self.cost(&result);
+                self.close_log();
+                let cost_usd = self.cost(session, &result);
+                self.kept_by(session, Keeper::Claude);
                 sink(ChatUpdate::Done {
                     cost_usd,
                     error: failure(result).filter(|_| !stopped),
@@ -588,6 +867,128 @@ impl Chat {
                 if started {
                     self.saw(session, shown);
                 }
+            }
+        }
+    }
+
+    /// Puts the answer so far in the log, so that what follows it stays after it.
+    fn log_answer(&self) {
+        let mut state = self.lock();
+        let text = std::mem::take(&mut state.so_far.answer);
+        let chat = state.so_far.chat.clone();
+        drop(state);
+        if !text.trim().is_empty() {
+            self.logs.add(&chat, Entry::Answered { text });
+        }
+    }
+
+    /// The end of a turn: what was said, and what was started and not finished.
+    fn close_log(&self) {
+        self.log_answer();
+        let mut state = self.lock();
+        let doing = std::mem::take(&mut state.so_far.doing);
+        let chat = state.so_far.chat.clone();
+        drop(state);
+        for Doing { what, .. } in doing {
+            self.logs.add(&chat, Entry::Did { what, ok: false });
+        }
+    }
+
+    /// Notes who holds a conversation. False when it never began.
+    fn kept_by(&self, session: &str, by: Keeper) -> bool {
+        let mut state = self.lock();
+        let Some(talk) = state.talk.as_mut().filter(|t| t.id == session) else {
+            return false;
+        };
+        talk.by = Some(by);
+        let (chat, spent) = (talk.chat.clone(), talk.spent);
+        drop(state);
+        let session = session.to_string();
+        self.logs.add(&chat, Entry::Kept { session, by, spent });
+        true
+    }
+
+    /// What a model that begins here is told of the chat so far, written shorter by `model`
+    /// when it is long.
+    async fn carried<S: Standby>(
+        &self,
+        chat: &str,
+        now: &str,
+        model: &str,
+        standby: &S,
+        stopped: &mut oneshot::Receiver<()>,
+    ) -> Result<Option<String>, Halted> {
+        let Some(text) = carry_over(&self.logs.read(chat), now) else {
+            return Ok(None);
+        };
+        if text.chars().count() <= SHORT_ENOUGH {
+            return Ok(Some(text));
+        }
+        let shorter = tokio::select! {
+            biased;
+            _ = stopped => return Err(Halted),
+            shorter = standby.shorter(model, &text) => shorter,
+        };
+        let shorter = shorter.filter(|short| !short.trim().is_empty() && short.len() < text.len());
+        Ok(Some(match shorter {
+            Some(short) => format!("{CARRIED}\n\n{}", short.trim()),
+            None => text,
+        }))
+    }
+
+    /// Which of the others goes on with this message.
+    fn pick(&self, others: &[Candidate], tried: &[String]) -> Option<Candidate> {
+        next_of(others, tried, &self.lock().limited, unix_now()).cloned()
+    }
+
+    /// Whether a model that is paid by use may take over: asked once in a chat.
+    #[allow(clippy::too_many_arguments)]
+    async fn may_pay(
+        &self,
+        chat: &str,
+        folder: &Path,
+        from: &str,
+        next: &Candidate,
+        why: Trouble,
+        stopped: &mut oneshot::Receiver<()>,
+        sink: &mut (impl FnMut(ChatUpdate) + Send),
+    ) -> Result<bool, Halted> {
+        let said_before = (chat.to_string(), next.model.clone());
+        if self.lock().paid.contains(&said_before) {
+            return Ok(true);
+        }
+        let id = format!("switch-{}", uuid::Uuid::new_v4());
+        let (reply, answer) = oneshot::channel();
+        let waiting = Waiting {
+            tool: SWITCH.into(),
+            folder: folder.into(),
+            reply,
+            allows: Vec::new(),
+        };
+        self.lock().waiting.insert(id.clone(), waiting);
+        sink(ChatUpdate::Ask {
+            id,
+            tool: SWITCH.into(),
+            summary: next.name.clone(),
+            input: json!({ "from": from, "model": next.model, "name": next.name, "why": why }),
+            risky: false,
+            wants: Vec::new(),
+        });
+        let said = tokio::select! {
+            biased;
+            _ = &mut *stopped => return Err(Halted),
+            said = answer => said,
+        };
+        match said {
+            Ok(Reply::Allow) => {
+                self.lock().paid.insert(said_before);
+                Ok(true)
+            }
+            Ok(_) => Ok(false),
+            // Stop lets every question go just before it stops the turn.
+            Err(_) => {
+                let _ = stopped.await;
+                Err(Halted)
             }
         }
     }
@@ -653,31 +1054,61 @@ impl Chat {
             // The conversation exists from here on.
             ChatEvent::Started => {
                 let mut state = self.lock();
+                let chat = state.so_far.chat.clone();
                 if state.talk.as_ref().is_none_or(|t| t.id != session) {
                     state.talk = Some(Talk {
                         id: session.into(),
+                        chat: chat.clone(),
                         folder: folder.into(),
                         spent: 0.0,
                         shown: None,
+                        by: None,
                     });
                 }
                 drop(state);
-                sink(ChatUpdate::Session { id: session.into() });
+                sink(ChatUpdate::Session {
+                    id: session.into(),
+                    chat,
+                });
             }
             ChatEvent::Context(used) => sink(ChatUpdate::Context { used }),
             ChatEvent::Window(size) => sink(ChatUpdate::Window { size }),
-            ChatEvent::Text(text) => sink(ChatUpdate::Text { text }),
+            ChatEvent::Text(text) => {
+                self.lock().so_far.answer.push_str(&text);
+                sink(ChatUpdate::Text { text });
+            }
             ChatEvent::Tool { id, name, input } => {
                 let (name, summary) = match own_skill(&name, &input) {
                     true => ("Read".into(), "Noon's guide".into()),
                     false => {
+                        self.log_answer();
                         let summary = summary(folder, &name, &input);
+                        let tool = name.strip_prefix("mcp__noon__").unwrap_or(&name);
+                        let doing = Doing {
+                            id: id.clone(),
+                            what: format!("{tool} {summary}").trim().to_string(),
+                            flow: flow_entry(&name, &summary, &input),
+                        };
+                        self.lock().so_far.doing.push(doing);
                         (name, summary)
                     }
                 };
                 sink(ChatUpdate::Tool { id, name, summary });
             }
-            ChatEvent::ToolDone { id, ok } => sink(ChatUpdate::ToolDone { id, ok }),
+            ChatEvent::ToolDone { id, ok } => {
+                let mut state = self.lock();
+                let at = state.so_far.doing.iter().position(|doing| doing.id == id);
+                let ended = at.map(|at| state.so_far.doing.remove(at));
+                let chat = state.so_far.chat.clone();
+                drop(state);
+                if let Some(Doing { what, flow, .. }) = ended {
+                    self.logs.add(&chat, Entry::Did { what, ok });
+                    if let Some(entry) = flow.filter(|_| ok) {
+                        self.logs.add(&chat, entry);
+                    }
+                }
+                sink(ChatUpdate::ToolDone { id, ok });
+            }
             ChatEvent::Ask {
                 id,
                 tool,
@@ -736,8 +1167,8 @@ impl Chat {
     }
 
     /// What this turn cost, out of the total Claude reports.
-    fn cost(&self, result: &NodeResult) -> f64 {
-        match self.lock().talk.as_mut() {
+    fn cost(&self, session: &str, result: &NodeResult) -> f64 {
+        match self.lock().talk.as_mut().filter(|t| t.id == session) {
             Some(talk) => {
                 let before = talk.spent;
                 talk.spent = before.max(result.cost_usd);
@@ -825,7 +1256,7 @@ fn continues(state: &State, message: &ChatMessage, folder: &Path) -> bool {
 }
 
 /// Makes the conversation the one the message is about.
-fn settle(state: &mut State, message: &ChatMessage, folder: &Path) {
+fn settle(state: &mut State, message: &ChatMessage, folder: &Path, logs: &Logs) {
     let moved = state.talk.as_ref().is_some_and(|t| t.folder != folder);
     if message.restart || moved {
         state.talk = None;
@@ -834,11 +1265,18 @@ fn settle(state: &mut State, message: &ChatMessage, folder: &Path) {
     let earlier = message.resume.as_ref().filter(|e| !e.id.is_empty());
     if let Some(earlier) = earlier.filter(|_| !message.restart) {
         if state.talk.as_ref().is_none_or(|t| t.id != earlier.id) {
+            let chat = match earlier.chat.is_empty() {
+                true => earlier.id.clone(),
+                false => earlier.chat.clone(),
+            };
+            let kept = logs.kept(&chat, &earlier.id);
             state.talk = Some(Talk {
                 id: earlier.id.clone(),
+                chat,
                 folder: folder.into(),
-                spent: earlier.spent,
+                spent: kept.map_or(earlier.spent, |(_, spent)| spent),
                 shown: None,
+                by: kept.map(|(by, _)| by),
             });
             state.edits_allowed = None;
         }
@@ -851,7 +1289,9 @@ fn tell(state: &mut State, message: &ChatMessage, folder: &Path) {
         return;
     };
     // Only Claude is kept running, with Remote Control.
-    let (text, file) = dressed(message, folder, live.fresh, live.shown.as_deref(), true);
+    let carry = live.carry.take();
+    let seen = live.shown.as_deref();
+    let (text, file) = dressed(message, folder, live.fresh, seen, true, carry.as_deref());
     live.fresh = false;
     live.stopped = false;
     live.shown = file.or(live.shown.take());
@@ -869,6 +1309,19 @@ fn let_go(state: &mut State) {
         let _ = live.told.send(Told::Off);
         state.busy = false;
         state.waiting.clear();
+    }
+}
+
+/// What a person calls a model: its name in the list, else the model without its provider.
+fn model_name(model: &str, others: &[Candidate]) -> String {
+    let listed = others.iter().find(|one| normal(Some(&one.model)) == model);
+    if let Some(one) = listed {
+        return one.name.clone();
+    }
+    match model.split_once(':') {
+        Some((provider, "")) => provider.into(),
+        Some((_, name)) => name.into(),
+        None => model.into(),
     }
 }
 
@@ -922,6 +1375,7 @@ fn dressed(
     fresh: bool,
     seen: Option<&str>,
     by_claude: bool,
+    carried: Option<&str>,
 ) -> (String, Option<String>) {
     let mut parts = Vec::new();
     // Claude Code reads these itself when the person's setup is loaded.
@@ -976,6 +1430,7 @@ fn dressed(
             parts.push(format!("The step chosen on the canvas is `{step}`."));
         }
     }
+    parts.extend(carried.map(String::from));
     // Last, so that it outweighs the examples above it.
     if writes_flows && !by_claude {
         parts.push(OWN_MODELS.to_string());
@@ -1137,6 +1592,22 @@ fn flow_tool(tool: &str) -> Option<&str> {
     ]
     .contains(&name)
     .then_some(name)
+}
+
+/// Which flow a call is about, when it writes one, runs one or sets one to run.
+fn flow_entry(tool: &str, summary: &str, input: &Value) -> Option<Entry> {
+    match flow_tool(tool)? {
+        // What these write is named in their line.
+        "write_flow" | "propose_mission" => Some(Entry::Flow {
+            name: summary.into(),
+        }),
+        "run_flow" | "start_flow" | "schedule_flow" | "add_trigger" | "continue_mission" => {
+            input["name"].as_str().map(|name| Entry::Ran {
+                name: name.trim().into(),
+            })
+        }
+        _ => None,
+    }
 }
 
 /// What one of those tools is about, in a few words: which flow, and given what.

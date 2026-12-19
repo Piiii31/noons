@@ -300,6 +300,8 @@ impl AgentEngine {
                 .collect(),
             toolbox: req.toolbox.clone(),
         };
+        let target = flow_runner::split_model(req.model.as_deref());
+        let room = self.room(target.provider, target.model.as_deref().unwrap_or_default());
         let (told, heard) = unbounded_channel();
         let (result, _) = tokio::join!(
             self.work(step, told, Some(&talk)),
@@ -316,7 +318,7 @@ impl AgentEngine {
             })
             .unwrap_or(result.input_tokens as usize);
         let _ = events.send(ChatEvent::Context(used as u64));
-        let _ = events.send(ChatEvent::Window(self.context_tokens as u64));
+        let _ = events.send(ChatEvent::Window(room as u64));
         Ok(result)
     }
 }

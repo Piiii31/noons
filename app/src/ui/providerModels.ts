@@ -19,3 +19,6 @@ export const ModelFavorites = createContext<{ list: string[]; toggle: (id: strin
   list: [],
   toggle: () => {},
 });
+
+/** Which model reads skills, so that the window a chat's model is chosen in can show and change it. */
+export const SkillReader = createContext<{ value: string; choose: (model: string) => void } | null>(null);

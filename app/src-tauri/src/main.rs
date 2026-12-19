@@ -2,6 +2,7 @@
 
 mod commands;
 mod launch;
+mod startup;
 mod voice;
 
 use std::path::PathBuf;
@@ -9,7 +10,8 @@ use std::process::ExitCode;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use flow_app::{data_dir, run_scheduled, Chat, ModelList, Planner, RunStatus, Runs};
+use flow_app::chooser::Lists;
+use flow_app::{data_dir, others_now, run_scheduled, Chat, ModelList, Planner, RunStatus, Runs};
 use tauri::Manager;
 
 use crate::commands::App;
@@ -60,8 +62,15 @@ fn main() -> ExitCode {
     if let Some(code) = scheduled_run() {
         return code;
     }
-    let runs = Runs::default();
     let data = data_dir();
+    // What Claude Code and the providers offer, asked for once and shared.
+    let models = Arc::new(ModelList::default());
+    let lists: Arc<Lists> = Arc::default();
+    // A step whose model is at its limit goes on with another.
+    let others = others_now(data.clone(), None, true, models.clone(), lists.clone());
+    let runs = Runs::default().standing_by(others);
+    // Made first, so that each check sees the data folder as the last run left it.
+    let checks = startup::checks(&data);
     let window = Arc::new(OnceLock::new());
     commands::watch_folders(runs.clone(), data.clone());
     let conductor = commands::conductor_for(data.clone(), runs.clone(), window.clone());
@@ -73,12 +82,20 @@ fn main() -> ExitCode {
         .manage(launch::Launch::now())
         .setup(move |app| {
             let _ = window.set(app.handle().clone());
+            launch::start_checks(app.handle(), checks);
             let handle = app.handle().clone();
             std::thread::spawn(move || {
                 std::thread::sleep(launch::MOST);
                 launch::open_main(&handle);
             });
             Ok(())
+        })
+        // What the checks found so far is drawn once the launch window can draw.
+        .on_page_load(|webview, payload| {
+            let loaded = payload.event() == tauri::webview::PageLoadEvent::Finished;
+            if loaded && webview.label() == launch::SPLASH {
+                launch::show(webview.app_handle());
+            }
         })
         // Closing the launch window while it is all there is means: do not start.
         .on_window_event(|window, event| {
@@ -99,10 +116,11 @@ fn main() -> ExitCode {
                 .build(),
         )
         .manage(App {
-            models: ModelList::default(),
+            models,
+            lists,
             runs,
             planner: Planner::default(),
-            chat: Chat::default(),
+            chat: Chat::keeping(data.join("chats")),
             installing: flow_app::install::Installing::default(),
             data,
             conductor,
@@ -125,6 +143,8 @@ fn main() -> ExitCode {
             commands::chat_answer,
             commands::chat_revise,
             commands::chat_stop,
+            commands::chat_forget,
+            commands::chat_flows,
             commands::chat_remote_on,
             commands::chat_remote_off,
             commands::flow_from_answer,
@@ -135,6 +155,8 @@ fn main() -> ExitCode {
             commands::settings_save,
             commands::claude_check,
             commands::reading_models,
+            commands::claude_models,
+            commands::skill_reader_now,
             commands::find_step_skills,
             commands::find_step_tools,
             commands::flow_tools,

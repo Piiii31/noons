@@ -451,7 +451,7 @@ pub fn opencode_args(
 /// Where the program asked for is, or why it is not there.
 pub fn find_program(provider: Provider) -> Result<PathBuf, String> {
     let (variable, name, how) = match provider {
-        Provider::Gemini => ("FLOWAGENT_GEMINI", "gemini", "Gemini CLI is not installed. Install it with npm install -g @google/gemini-cli, then run gemini once to sign in."),
+        Provider::Gemini => ("FLOWAGENT_GEMINI", "gemini", "Gemini CLI is not installed. Install it with npm install -g @google/gemini-cli, then give it a key from aistudio.google.com as GEMINI_API_KEY."),
         Provider::Codex => ("FLOWAGENT_CODEX", "codex", "Codex CLI is not installed. Install it with npm install -g @openai/codex, then run codex once to sign in."),
         Provider::OpenCode => ("FLOWAGENT_OPENCODE", "opencode", "OpenCode is not installed. Install it with npm install -g opencode-ai, then run opencode auth login to sign in."),
         _ => return Err("this provider is not a program".into()),

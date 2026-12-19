@@ -595,3 +595,98 @@ async fn going_back_to_the_own_account_is_a_switch_too() {
     assert_eq!(last("two").config_dir, None);
     assert_eq!(ran.report.outputs["b"], "two");
 }
+
+fn switch_to(model: &str) -> LimitChoice {
+    LimitChoice::Switch(Switch {
+        account: AccountChange::Keep,
+        model: Some(model.into()),
+    })
+}
+
+#[tokio::test]
+async fn a_model_of_another_maker_begins_anew_with_what_was_written() {
+    let ran = run(
+        Scripted::new([Turn::Limit { worked: true }, Turn::Says("the report")]),
+        "nodes: [{id: a, type: agent, model: opus, prompt: 'write the report'}]",
+        vec![switch_to("openrouter:vendor/free")],
+        |o| o.keep_sessions = true,
+    )
+    .await;
+    let calls = ran.engine.seen();
+    // The new model cannot see Claude's conversation, so it is told what happened.
+    assert!(
+        matches!(calls[1].session, Session::New(_)),
+        "{:?}",
+        calls[1].session
+    );
+    assert!(
+        calls[1].prompt.contains("write the report"),
+        "{}",
+        calls[1].prompt
+    );
+    assert!(
+        calls[1].prompt.contains("half of it"),
+        "{}",
+        calls[1].prompt
+    );
+    // It had used a tool, which may have changed something.
+    assert!(calls[1].prompt.contains("tools"), "{}", calls[1].prompt);
+    assert_eq!(calls[1].model.as_deref(), Some("openrouter:vendor/free"));
+}
+
+#[tokio::test]
+async fn models_that_noons_own_agent_drives_hand_the_conversation_on() {
+    let ran = run(
+        Scripted::new([Turn::Limit { worked: true }, Turn::Says("x")]),
+        "nodes: [{id: a, type: agent, model: 'ollama:qwen3', prompt: 'write the report'}]",
+        vec![switch_to("openrouter:vendor/free")],
+        |o| o.keep_sessions = true,
+    )
+    .await;
+    let calls = ran.engine.seen();
+    let Session::New(id) = &calls[0].session else {
+        panic!("{:?}", calls[0].session)
+    };
+    assert_eq!(calls[1].session, Session::Resume(id.clone()));
+}
+
+#[tokio::test]
+async fn a_second_switch_moves_every_step_of_the_first_model() {
+    let ran = run(
+        Scripted::new([
+            Turn::Limit { worked: false },
+            Turn::Limit { worked: false },
+        ]),
+        "nodes: [{id: a, type: agent, model: opus, prompt: one},{id: b, type: agent, model: opus, prompt: two},{id: c, type: agent, model: sonnet, prompt: three}]\nedges: [a -> b, b -> c]",
+        vec![switch_to("sonnet"), switch_to("haiku")],
+        |_| {},
+    )
+    .await;
+    let calls = ran.engine.seen();
+    let by_prompt = |p: &str| calls.iter().rfind(|r| r.prompt.starts_with(p)).unwrap();
+    // Opus went to Sonnet, and Sonnet to Haiku: what asked for either gets Haiku.
+    for step in ["one", "two", "three"] {
+        assert_eq!(by_prompt(step).model.as_deref(), Some("haiku"), "{step}");
+    }
+    assert_eq!(ran.paused(), 2);
+}
+
+#[tokio::test]
+async fn going_on_with_another_model_is_said() {
+    let ran = run(
+        Scripted::new([Turn::Limit { worked: false }, Turn::Says("x")]),
+        "nodes: [{id: a, type: agent, model: opus, prompt: one}]",
+        vec![switch_to("openrouter:vendor/free")],
+        |_| {},
+    )
+    .await;
+    let said: Vec<&str> = ran
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            RunEvent::Warning { message, .. } => Some(message.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(said, ["opus reached its limit. Going on with vendor/free."]);
+}

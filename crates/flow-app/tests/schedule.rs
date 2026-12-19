@@ -4,11 +4,13 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use flow_app::chooser::{Candidate, Pays};
 use flow_app::{
-    cron_line, crontab_with, crontab_without, launch_agent, run_scheduled_with, task_xml, History,
-    Job, Library, NewSchedule, RunStatus, Scheduler, Schedules, Trigger, When,
+    cron_line, crontab_with, crontab_without, launch_agent, run_scheduled_standing_by,
+    run_scheduled_with, task_xml, History, Job, Library, NewSchedule, Others, RunStatus, Scheduler,
+    Schedules, Trigger, When,
 };
-use flow_runner::{ClaudeEvent, ClaudeRequest, Engine, EngineError, NodeResult};
+use flow_runner::{split_model, ClaudeEvent, ClaudeRequest, Engine, EngineError, NodeResult};
 use tokio::sync::mpsc::UnboundedSender;
 
 #[derive(Default)]
@@ -365,4 +367,84 @@ fn a_schedule_keeps_the_called_steps_it_was_made_with() {
 
     let kept = fs::read_to_string(schedules.flow_file(&added.id)).unwrap();
     assert!(kept.contains("the first words"), "{kept}");
+}
+
+/// Every model but `works` is at its limit, for longer than anyone will wait.
+struct Limited {
+    works: &'static str,
+}
+
+impl Engine for Limited {
+    async fn run(
+        &self,
+        req: ClaudeRequest,
+        _events: UnboundedSender<ClaudeEvent>,
+    ) -> Result<NodeResult, EngineError> {
+        let model = req.model.unwrap_or_default();
+        let is_error = model != self.works;
+        Ok(NodeResult {
+            subtype: "success".into(),
+            is_error,
+            text: match is_error {
+                true => "You've hit your limit|9999999999".into(),
+                false => format!("out:{model}"),
+            },
+            ..Default::default()
+        })
+    }
+}
+
+fn standing_by(model: &str, pays: Pays) -> Others {
+    let one = Candidate {
+        model: model.to_string(),
+        provider: split_model(Some(model)).provider,
+        name: model.to_string(),
+        pays,
+        tools: Some(true),
+        context: None,
+        price: None,
+    };
+    Arc::new(move || {
+        let list = vec![one.clone()];
+        Box::pin(async move { list })
+    })
+}
+
+#[tokio::test]
+async fn a_scheduled_run_at_its_limit_moves_to_a_free_model_and_never_to_a_paid_one() {
+    let data = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let added = Schedules::new(data.path())
+        .add(
+            new_schedule(plain(), work.path()),
+            Path::new("fa"),
+            &Fake::default(),
+        )
+        .unwrap();
+    let free = "openrouter:vendor/free";
+    let record = run_scheduled_standing_by(
+        data.path(),
+        &added.id,
+        Arc::new(Limited { works: free }),
+        Some(standing_by(free, Pays::Free)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(record.status, RunStatus::Succeeded, "{:?}", record.error);
+    assert_eq!(record.nodes[0].output, format!("out:{free}"));
+
+    let paid = "openai:mini";
+    let record = run_scheduled_standing_by(
+        data.path(),
+        &added.id,
+        Arc::new(Limited { works: paid }),
+        Some(standing_by(paid, Pays::PerUse)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        record.status,
+        RunStatus::Failed,
+        "nothing is charged unasked"
+    );
 }

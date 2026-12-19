@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use flow_runner::{cheapest, split_model, ClaudeCli, ModelInfo, Provider};
+use flow_runner::{cheapest, ClaudeCli, ModelInfo};
 use serde::Serialize;
 
 /// The list is asked for once for each Claude Code, since asking starts it.
@@ -38,16 +38,6 @@ pub fn reading_model(chosen: Option<&str>, list: &[ModelInfo]) -> String {
     match chosen.filter(|chosen| !chosen.is_empty()) {
         Some(chosen) => chosen.into(),
         None => cheapest(list),
-    }
-}
-
-/// The model that reads skills for a plan when Claude Code is not on this computer. A
-/// reader of another provider that the person chose still reads; otherwise the model
-/// that makes the plan reads too, since it is the one that can be reached.
-pub fn reading_without_claude(chosen: Option<&str>, planning: &str) -> String {
-    match chosen.filter(|chosen| !chosen.is_empty()) {
-        Some(chosen) if split_model(Some(chosen)).provider != Provider::Claude => chosen.into(),
-        _ => planning.into(),
     }
 }
 

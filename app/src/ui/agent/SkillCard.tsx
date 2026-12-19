@@ -2,7 +2,7 @@ import type { SkillNeed } from "../../flow/agent";
 import { money } from "../../flow/form";
 import type { Finding, Suggestion } from "../../flow/skills";
 import { Check, LoaderCircle, Plus } from "../icons";
-import { ModelPicker } from "../pickers";
+import { AUTOMATIC_READER, ModelPicker } from "../pickers";
 
 /** The search for skills, as the panel shows it beside the flow. */
 export interface SkillHand {
@@ -30,7 +30,7 @@ export function SkillCard({ needs, hand }: { needs: SkillNeed[]; hand: SkillHand
           <span className="hint">Searches skills with</span>
           <ModelPicker
             label="Model for searching skills"
-            unset="Automatic (the cheapest one that is ready)"
+            unset={AUTOMATIC_READER}
             value={hand.reading.model}
             onChange={hand.reading.onChange}
           />

@@ -2,11 +2,12 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use flow_app::{History, RunStatus, Runs, Sink, StartRun, Update};
+use flow_app::chooser::{Candidate, Pays};
+use flow_app::{History, Others, RunStatus, Runs, Sink, StartRun, Update};
 use flow_core::parse;
 use flow_runner::{
-    ClaudeEvent, ClaudeRequest, Engine, EngineError, Hooked, LimitChoice, NodeResult, RateLimit,
-    RunEvent, Session,
+    split_model, ClaudeEvent, ClaudeRequest, Engine, EngineError, Hooked, LimitChoice, NodeResult,
+    RateLimit, RunEvent, Session,
 };
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
@@ -617,4 +618,74 @@ async fn a_step_at_its_spending_limit_asks_and_goes_on_when_more_is_allowed() {
         u,
         Update::Event { event: RunEvent::Spent { spent, .. }, .. } if *spent > 0.7
     )));
+}
+
+/// The models the person has connected, the best first.
+fn standing_by(models: &[(&str, Pays)]) -> Others {
+    let list: Vec<Candidate> = models
+        .iter()
+        .map(|(model, pays)| Candidate {
+            model: model.to_string(),
+            provider: split_model(Some(model)).provider,
+            name: model.to_string(),
+            pays: *pays,
+            tools: Some(true),
+            context: None,
+            price: None,
+        })
+        .collect();
+    Arc::new(move || {
+        let list = list.clone();
+        Box::pin(async move { list })
+    })
+}
+
+#[tokio::test]
+async fn a_run_at_its_limit_goes_on_with_a_model_that_costs_nothing() {
+    let data = tempfile::tempdir().unwrap();
+    let (sink, mut updates) = listen();
+    let runs = Runs::default().standing_by(standing_by(&[
+        ("sonnet", Pays::Plan),
+        ("openrouter:vendor/free", Pays::Free),
+        ("openai:mini", Pays::PerUse),
+    ]));
+    let engine = Arc::new(AtLimit::default());
+    runs.start(start_run(STOPS), engine.clone(), data.path(), sink)
+        .unwrap();
+
+    let all = to_the_end(&mut updates).await;
+    assert_eq!(status(&all), RunStatus::Succeeded);
+    // Nobody had to be asked.
+    assert!(!all.iter().any(|u| matches!(u, Update::Paused { .. })));
+    let last = engine.seen.lock().unwrap().last().unwrap().clone();
+    assert_eq!(last.model.as_deref(), Some("openrouter:vendor/free"));
+    assert!(last.prompt.contains("half"), "{}", last.prompt);
+}
+
+#[tokio::test]
+async fn a_run_never_takes_a_paid_model_by_itself() {
+    let data = tempfile::tempdir().unwrap();
+    let (sink, mut updates) = listen();
+    let runs = Runs::default().standing_by(standing_by(&[
+        ("sonnet", Pays::Plan),
+        ("openai:mini", Pays::PerUse),
+    ]));
+    let engine = Arc::new(AtLimit::default());
+    let id = runs
+        .start(start_run(STOPS), engine.clone(), data.path(), sink)
+        .unwrap();
+
+    // The person is asked, as they are with no other model at all.
+    let Update::Paused { node, .. } = to_the_pause(&mut updates).await else {
+        unreachable!()
+    };
+    assert_eq!(node, "b");
+    assert!(engine
+        .seen
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|request| request.model.is_none()));
+    assert!(runs.choose(&id, "b", LimitChoice::Stop));
+    assert_eq!(status(&to_the_end(&mut updates).await), RunStatus::Failed);
 }

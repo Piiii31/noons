@@ -40,8 +40,15 @@ describe("what is said when an install is done", () => {
     expect(installDone("claude", null).next).toBe("none");
   });
 
-  it("asks for one sign-in in a terminal after Gemini, Codex or OpenCode", () => {
-    for (const kind of ["gemini", "codex", "opencode"] as const) {
+  it("asks Gemini for a key, since Google no longer signs personal accounts in to it", () => {
+    const done = installDone("gemini", null);
+    expect(done.next).toBe("none");
+    expect(done.text).toContain("aistudio.google.com");
+    expect(done.text).toContain("GEMINI_API_KEY");
+  });
+
+  it("asks for one sign-in in a terminal after Codex or OpenCode", () => {
+    for (const kind of ["codex", "opencode"] as const) {
       const done = installDone(kind, null);
       expect(done.next).toBe("terminal");
       expect(done.text).toMatch(/sign in/i);

@@ -19,7 +19,7 @@ pub mod tools;
 pub mod wire;
 mod words;
 
-pub use agent::{AgentEngine, Keys};
+pub use agent::{AgentEngine, Keys, Rooms};
 pub use any::AnyEngine;
 pub use chat::AnyChat;
 pub use memory::Memory;

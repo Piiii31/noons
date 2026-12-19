@@ -7,7 +7,16 @@ import type { Flow } from "../../flow/types";
 import type { Talk } from "../../useChat";
 import { Dialog } from "../Dialog";
 import type { SkillChoice } from "../Extras";
-import { Check, ChevronDown, MessageSquare, MonitorSmartphone, Sparkles, SquarePen, Trash2 } from "../icons";
+import {
+  Check,
+  ChevronDown,
+  MessageSquare,
+  MonitorSmartphone,
+  Share2,
+  Sparkles,
+  SquarePen,
+  Trash2,
+} from "../icons";
 import { IconButton } from "../kit/IconButton";
 import { Menu, type MenuEntry } from "../kit/Menu";
 import { showToast } from "../kit/toasts";
@@ -42,6 +51,8 @@ interface Props {
   onOpenFlow?: (path: string) => void;
   /** Opens what the model did in this chat as one new flow. */
   onKeep?: (flow: Flow) => void;
+  /** Shares the flows this chat made or ran. */
+  onShare?: (chat: string, folder: string) => void;
 }
 
 const IDEAS = {
@@ -51,7 +62,8 @@ const IDEAS = {
 };
 
 /** Claude, beside the work: what was said, and the box to say more in. */
-export function AgentPanel({ talk, folder, defaultModel, canvas, free, onOpenFlow, onKeep }: Props) {
+export function AgentPanel(props: Props) {
+  const { talk, folder, defaultModel, canvas, free, onOpenFlow, onKeep, onShare } = props;
   const { chat } = talk;
   const who = chatModel(talk.options.model || defaultModel);
   const [skills, setSkills] = useState<SkillChoice[]>([]);
@@ -66,6 +78,8 @@ export function AgentPanel({ talk, folder, defaultModel, canvas, free, onOpenFlo
   const first = chat.items.find((item) => item.type === "you");
   const title = first?.type === "you" ? first.text.trim().split("\n")[0] : "New conversation";
   const connected = chat.remote.state !== "off";
+  /** The name Noon keeps this chat under. */
+  const kept = chat.chat ?? chat.session;
   const elsewhere = chat.items.length > 0 && chat.folder !== folder;
   // A turn asked from another device can be left behind: the connection is let go.
   const locked = chat.busy && !connected;
@@ -112,6 +126,14 @@ export function AgentPanel({ talk, folder, defaultModel, canvas, free, onOpenFlo
           <span className="hint" title="What this conversation has cost">
             {money(chat.cost)}
           </span>
+        )}
+        {onShare && (
+          <IconButton
+            label="Share this chat's flows"
+            icon={<Share2 size={17} aria-hidden="true" />}
+            disabled={!kept || !chat.items.length}
+            onClick={() => kept && onShare(kept, chat.folder || folder)}
+          />
         )}
         <IconButton
           label={connected ? "Turn Remote Control off" : who.byClaude ? "Remote Control" : "Remote Control (Claude models only)"}

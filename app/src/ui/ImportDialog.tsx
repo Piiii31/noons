@@ -3,7 +3,7 @@ import { api, type BuiltFile, type Description, type ToolState } from "../api";
 import { money } from "../flow/form";
 import { allNodes } from "../flow/graph";
 import { modelsNamed } from "../flow/pack";
-import { permissionSentence, POWERFUL } from "../flow/permissions";
+import { gained, permissionSentence, POWERFUL } from "../flow/permissions";
 import { risks } from "../flow/risks";
 import type { Flow, SkillRef } from "../flow/types";
 import { BroughtFiles } from "./BroughtFiles";
@@ -34,8 +34,8 @@ export function ImportDialog(props: {
   asStep?: boolean;
   /** Left out when there is no open flow it could go into. */
   onAdd?: () => void;
-  /** What the open flow's steps may not do yet, and could if this were added. */
-  gains?: string[];
+  /** What the open flow's steps may do already. */
+  here?: string[];
   /** Files it would write on this computer, when it is opened. */
   brought?: BuiltFile[];
   onCancel: () => void;
@@ -68,6 +68,8 @@ export function ImportDialog(props: {
     };
   }, [props.flow, props.folder, installs]);
 
+  // Read from the description, which counts the flows this one calls.
+  const gains = gained(props.here ?? [], found?.permissions ?? []);
   const files = props.brought ?? [];
   const refused = files.some((file) => file.left_out !== null);
   const models = modelsNamed(props.flow);
@@ -144,10 +146,10 @@ export function ImportDialog(props: {
               {line}
             </p>
           ))}
-          {props.onAdd && (props.gains?.length ?? 0) > 0 && (
+          {props.onAdd && gains.length > 0 && (
             <p className="bad mt-2">
               If you add it to your flow, every step there may also use{" "}
-              <code className="mono">{props.gains!.join(", ")}</code>.
+              <code className="mono">{gains.join(", ")}</code>.
             </p>
           )}
 

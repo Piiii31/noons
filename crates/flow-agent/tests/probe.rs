@@ -1,7 +1,9 @@
 mod common;
 
 use common::{calls, says, serve, Reply};
-use flow_agent::probe::{catalog, list_models, test_model, tools_refused, ToolSkill};
+use flow_agent::probe::{
+    catalog, codex_models, google_models, list_models, test_model, tools_refused, ToolSkill,
+};
 use flow_runner::Provider;
 use serde_json::json;
 
@@ -322,4 +324,95 @@ fn an_ollama_that_cannot_say_is_asked_only_once() {
     assert_eq!(list.len(), 2);
     assert!(list.iter().all(|model| model.takes.is_empty()));
     assert_eq!(server.requests().len(), 2);
+}
+
+#[test]
+fn google_lists_the_models_that_can_talk_with_how_much_they_read() {
+    let server = serve(vec![
+        body(json!({"models": [
+            {"name": "models/gemini-9-flash", "displayName": "Gemini 9 Flash",
+             "inputTokenLimit": 1000000, "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-embedding-9", "displayName": "Embedding",
+             "supportedGenerationMethods": ["embedContent"]},
+            {"name": "models/imagen-9", "supportedGenerationMethods": ["predict"]},
+        ], "nextPageToken": "more"})),
+        body(json!({"models": [
+            {"name": "models/gemma-9-27b-it", "displayName": "Gemma 9",
+             "supportedGenerationMethods": ["generateContent", "countTokens"]},
+        ]})),
+    ]);
+    let found = google_models(&server.address, "a-key").unwrap();
+    let ids: Vec<&str> = found.iter().map(|one| one.id.as_str()).collect();
+    assert_eq!(ids, ["gemini-9-flash", "gemma-9-27b-it"]);
+    assert_eq!(found[0].name, "Gemini 9 Flash");
+    assert_eq!(found[0].context, Some(1_000_000));
+}
+
+#[test]
+fn a_google_key_that_is_refused_is_said_in_words() {
+    let server = serve(vec![Reply::Status(400, "API key not valid".into(), None)]);
+    let error = google_models(&server.address, "bad").unwrap_err();
+    assert!(error.contains("API key not valid"), "{error}");
+}
+
+fn lines(said: &[serde_json::Value]) -> String {
+    said.iter().map(|one| format!("{one}\n")).collect()
+}
+
+#[test]
+fn codex_is_asked_for_its_models_over_its_app_server() {
+    let answers = lines(&[
+        json!({"id": 1, "result": {"userAgent": "codex"}}),
+        json!({"method": "remoteControl/status/changed", "params": {}}),
+        json!({"id": 2, "result": {"data": [
+            {"id": "gpt-x", "model": "gpt-x", "displayName": "GPT X", "hidden": false,
+             "isDefault": true, "inputModalities": ["text", "image"]},
+            {"id": "secret", "model": "secret", "displayName": "Secret", "hidden": true},
+        ], "nextCursor": "page-2"}}),
+        json!({"id": 3, "result": {"data": [
+            {"id": "gpt-y", "model": "gpt-y", "displayName": "GPT Y", "hidden": false},
+        ], "nextCursor": null}}),
+    ]);
+    let mut told = Vec::new();
+    let found = codex_models(answers.as_bytes(), &mut told).unwrap();
+    let ids: Vec<&str> = found.iter().map(|one| one.id.as_str()).collect();
+    assert_eq!(ids, ["gpt-x", "gpt-y"]);
+    assert_eq!(found[0].takes, ["text", "image"]);
+    let told: Vec<serde_json::Value> = String::from_utf8(told)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let methods: Vec<&str> = told
+        .iter()
+        .filter_map(|one| one["method"].as_str())
+        .collect();
+    assert_eq!(
+        methods,
+        ["initialize", "initialized", "model/list", "model/list"]
+    );
+    assert_eq!(told[3]["params"]["cursor"], "page-2");
+}
+
+#[test]
+fn a_codex_that_will_not_list_is_said_in_words() {
+    let refused = lines(&[
+        json!({"id": 1, "result": {}}),
+        json!({"id": 2, "error": {"message": "not signed in"}}),
+    ]);
+    let error = codex_models(refused.as_bytes(), &mut Vec::new()).unwrap_err();
+    assert!(error.contains("not signed in"), "{error}");
+    // One that stops talking.
+    assert!(codex_models(&b""[..], &mut Vec::new()).is_err());
+}
+
+#[test]
+fn ollama_says_how_much_a_model_reads_when_asked_about_it() {
+    let server = serve(vec![
+        body(json!({"data": [{"id": "m"}]})),
+        body(json!({"capabilities": ["completion"], "model_info": {
+            "general.architecture": "llama", "llama.context_length": 8192}})),
+    ]);
+    let found = catalog(Provider::Ollama, &server.address, None).unwrap();
+    assert_eq!(found[0].context, Some(8192));
 }

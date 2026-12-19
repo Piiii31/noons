@@ -1,6 +1,7 @@
 <!doctype html>
 <!-- The launch window: the logo, small and in the middle of the screen, while the main
-     window loads hidden. Only HTML and CSS, so it shows at once. See src-tauri/src/launch.rs. -->
+     window loads hidden and the start is checked. Plain HTML, CSS and one small script, so it
+     shows at once. See src-tauri/src/launch.rs and src-tauri/src/startup. -->
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
@@ -48,48 +49,44 @@
         display: grid;
         justify-items: center;
         gap: 1.1rem;
+        /* One telling of the story. Every part of it shares this, so that they stay in step. */
+        --story: 3600ms;
       }
       .splash-logo {
         width: 15rem;
         max-width: 78vw;
         height: auto;
         overflow: visible;
-        animation: splash-breathe 2.6s ease-in-out 2.3s infinite;
+        animation: splash-fade var(--story) linear infinite;
       }
-      /* The story, in 2.2 seconds: "nn" draws, they make room, an 8 stands in the room,
-         the 8 lies down to become two o's, and the word reads "noon". */
-      .splash-nl,
-      .splash-nr,
-      .splash-8 {
-        animation-duration: 2200ms;
-        animation-fill-mode: both;
-      }
+      /* The story, in 2.2 of the 3.6 seconds: "nn" draws, they make room, an 8 stands in the
+         room, the 8 lies down to become two o's, and the word reads "noon". It holds, fades
+         and is told again. */
       .splash-nl {
-        animation-name: splash-nl;
+        animation: splash-nl var(--story) infinite both;
       }
       .splash-nr {
-        animation-name: splash-nr;
+        animation: splash-nr var(--story) infinite both;
       }
       .splash-8 {
         transform-origin: 199.5px 48px;
-        animation-name: splash-turn;
+        animation: splash-turn var(--story) infinite both;
       }
       .splash-draw {
         stroke-dasharray: 1;
         stroke-dashoffset: 1;
         opacity: 0;
-        animation: splash-draw 520ms cubic-bezier(0.3, 0.7, 0.2, 1) forwards;
+        animation: splash-draw var(--story) infinite both;
       }
       .splash-n {
         stroke: #ecedf0;
       }
       .splash-ribbon {
-        animation-delay: 860ms;
-        animation-duration: 480ms;
+        animation: splash-ribbon var(--story) infinite both;
       }
       .splash-over {
         opacity: 0;
-        animation: splash-rise-in 200ms ease 1280ms forwards;
+        animation: splash-over var(--story) infinite both;
       }
       .splash-track {
         width: 5.5rem;
@@ -98,7 +95,7 @@
         border-radius: 3px;
         background: rgb(255 255 255 / 0.1);
         opacity: 0;
-        animation: splash-rise 360ms ease 2000ms forwards;
+        animation: splash-rise 360ms ease 600ms forwards;
       }
       .splash-track span {
         display: block;
@@ -108,65 +105,136 @@
         background: #9bea52;
         animation: splash-run 1.3s ease-in-out infinite;
       }
+      #checks {
+        display: grid;
+        align-content: start;
+        gap: 0.3rem;
+        min-height: 5.5rem;
+        width: 17rem;
+        max-width: 84vw;
+        margin: 0;
+        padding: 0;
+        list-style: none;
+        font: 12px/1.35 system-ui, sans-serif;
+        color: #c3c6ce;
+      }
+      #checks li {
+        display: grid;
+        grid-template-columns: 1rem 1fr;
+        column-gap: 0.4rem;
+      }
+      #checks li::before {
+        content: "\2022";
+        text-align: center;
+        color: #6b6f7a;
+      }
+      #checks li[data-state="ok"]::before {
+        content: "\2713";
+        color: #9bea52;
+      }
+      #checks li[data-state="warn"]::before {
+        content: "!";
+        color: #f5b84b;
+      }
+      #checks li[data-state="fail"]::before {
+        content: "\00d7";
+        color: #fe3494;
+      }
+      #checks small {
+        grid-column: 2;
+        color: #8f94a0;
+      }
       @keyframes splash-draw {
         0% {
           stroke-dashoffset: 1;
           opacity: 0;
+          animation-timing-function: cubic-bezier(0.3, 0.7, 0.2, 1);
         }
-        10% {
+        1.4% {
           opacity: 1;
         }
+        14.4%,
         100% {
           stroke-dashoffset: 0;
           opacity: 1;
         }
       }
+      @keyframes splash-ribbon {
+        0%,
+        23.9% {
+          stroke-dashoffset: 1;
+          opacity: 0;
+          animation-timing-function: cubic-bezier(0.3, 0.7, 0.2, 1);
+        }
+        25.2% {
+          opacity: 1;
+        }
+        37.2%,
+        100% {
+          stroke-dashoffset: 0;
+          opacity: 1;
+        }
+      }
+      @keyframes splash-over {
+        0%,
+        35.6% {
+          opacity: 0;
+        }
+        41.1%,
+        100% {
+          opacity: 1;
+        }
+      }
+      @keyframes splash-fade {
+        0%,
+        88.9% {
+          opacity: 1;
+        }
+        100% {
+          opacity: 0;
+        }
+      }
       @keyframes splash-nl {
         0%,
-        31.8% {
+        19.4% {
           transform: translateX(123.5px);
           animation-timing-function: cubic-bezier(0.65, 0, 0.35, 1);
         }
-        47.7%,
-        61.4% {
+        29.2%,
+        37.5% {
           transform: translateX(95.5px);
           animation-timing-function: cubic-bezier(0.65, 0, 0.35, 1);
         }
-        88.6%,
+        54.1%,
         100% {
           transform: translateX(0);
         }
       }
       @keyframes splash-nr {
         0%,
-        31.8% {
+        19.4% {
           transform: translateX(-123.5px);
           animation-timing-function: cubic-bezier(0.65, 0, 0.35, 1);
         }
-        47.7%,
-        61.4% {
+        29.2%,
+        37.5% {
           transform: translateX(-95.5px);
           animation-timing-function: cubic-bezier(0.65, 0, 0.35, 1);
         }
-        88.6%,
+        54.1%,
         100% {
           transform: translateX(0);
         }
       }
       @keyframes splash-turn {
         0%,
-        61.4% {
+        37.5% {
           transform: rotate(90deg) scale(0.42);
           animation-timing-function: cubic-bezier(0.45, 0, 0.2, 1.12);
         }
-        88.6%,
+        54.1%,
         100% {
           transform: rotate(0deg) scale(1);
-        }
-      }
-      @keyframes splash-rise-in {
-        to {
-          opacity: 1;
         }
       }
       @keyframes splash-rise {
@@ -177,11 +245,6 @@
         to {
           opacity: 1;
           transform: translateY(0);
-        }
-      }
-      @keyframes splash-breathe {
-        50% {
-          transform: scale(1.05);
         }
       }
       @keyframes splash-run {
@@ -212,11 +275,11 @@
     </style>
   </head>
   <body>
-    <div id="splash" aria-hidden="true">
+    <div id="splash">
       <div class="splash-wave splash-wave-a"></div>
       <div class="splash-wave splash-wave-b"></div>
       <div class="splash-center">
-        <svg class="splash-logo" viewBox="0 0 399 96">
+        <svg class="splash-logo" viewBox="0 0 399 96" aria-hidden="true">
           <defs>
             <linearGradient id="splash-g" gradientUnits="userSpaceOnUse" x1="-100" y1="0" x2="100" y2="0">
               <stop offset=".4" stop-color="#9bea52" />
@@ -245,7 +308,9 @@
           </g>
         </svg>
         <div class="splash-track"><span></span></div>
+        <ul id="checks" aria-live="polite"></ul>
       </div>
     </div>
+    <script src="splash.js"></script>
   </body>
 </html>

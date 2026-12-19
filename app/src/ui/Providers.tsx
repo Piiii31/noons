@@ -8,6 +8,7 @@ import {
   INSTALL,
   PROVIDER_GROUPS,
   readiness,
+  SIGN_IN_NOTE,
   SIGN_IN_WITH,
   toolWords,
 } from "../flow/providerState";
@@ -135,17 +136,31 @@ export function ProviderCard(props: {
               )}
               <p className={installKind && actions.onInstall ? "hint" : undefined}>
                 {installKind && actions.onInstall ? "Or install" : "Install"} it with{" "}
-                <code className="selectable">{INSTALL[info.id]}</code>, then run{" "}
-                <code>{SIGN_IN_WITH[info.id]}</code> once in a terminal to sign in.
+                <code className="selectable">{INSTALL[info.id]}</code>
+                {SIGN_IN_NOTE[info.id] ? (
+                  "."
+                ) : (
+                  <>
+                    , then run <code>{SIGN_IN_WITH[info.id]}</code> once in a terminal to sign in.
+                  </>
+                )}
               </p>
+              {SIGN_IN_NOTE[info.id] && <p className="hint">{SIGN_IN_NOTE[info.id]}</p>}
             </>
           )}
           {status?.installed && status.signedIn === false && (
             <>
-              <p>
-                Run <code>{SIGN_IN_WITH[info.id]}</code> once in a terminal and sign in. Noon never sees your
-                password.
-              </p>
+              {SIGN_IN_NOTE[info.id] ? (
+                <p>
+                  {SIGN_IN_NOTE[info.id]} A work account with Gemini Code Assist can still sign in from a
+                  terminal.
+                </p>
+              ) : (
+                <p>
+                  Run <code>{SIGN_IN_WITH[info.id]}</code> once in a terminal and sign in. Noon never sees your
+                  password.
+                </p>
+              )}
               {installKind && actions.onSignIn && (
                 <div className="row">
                   <button
@@ -180,11 +195,11 @@ export function ProviderCard(props: {
             </div>
           )}
           <p className="hint">
-            Steps use its own choice of model. To pick one, write{" "}
+            Steps use its own choice of model. Pick another in a step's Model list, or write{" "}
             <code>
               {info.id}:{info.example}
-            </code>
-            .
+            </code>{" "}
+            in a flow file.
           </p>
         </div>
       ) : (

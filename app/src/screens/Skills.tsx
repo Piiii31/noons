@@ -3,7 +3,7 @@ import { api, type InstalledSkill, type Listing, type RepoHit } from "../api";
 import { explain } from "../flow/result";
 import { isOfficial, OFFICIAL, repoIn, SUGGESTIONS } from "../flow/skills";
 import { BadgeCheck } from "../ui/icons";
-import { ModelPicker } from "../ui/pickers";
+import { AUTOMATIC_READER, ModelPicker } from "../ui/pickers";
 import { SkillReview } from "../ui/SkillReview";
 
 interface Props {
@@ -28,7 +28,7 @@ export function Skills(props: Props) {
         <span className="hint">Skills for your steps are searched with</span>
         <ModelPicker
           label="Model for searching skills"
-          unset="Automatic (the cheapest one that is ready)"
+          unset={AUTOMATIC_READER}
           value={props.readingModel}
           onChange={props.onReadingModel}
         />

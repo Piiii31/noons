@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { EMPTY_CHAT, type Chat } from "./chat";
-import { conversationOf, remember, storedConversations, type Conversation } from "./talks";
+import { conversationOf, forget, keepConversations, remember, storedConversations, type Conversation } from "./talks";
 
 const chat = (more: Partial<Chat>): Chat => ({
   ...EMPTY_CHAT,
@@ -28,6 +28,12 @@ describe("a conversation worth keeping", () => {
       at: 5,
       cost: 0.2,
     });
+  });
+
+  // Another model's conversation takes over; the chat keeps its name and its place.
+  it("is kept under the chat's name, with the conversation to go on in", () => {
+    expect(conversationOf(chat({ session: "s2", chat: "c1" }), 5)).toMatchObject({ id: "c1", session: "s2" });
+    expect(conversationOf(chat({ chat: null }), 5)).toMatchObject({ id: "s1", session: "s1" });
   });
 
   it("is not kept before Claude has started it, or with nothing said", () => {
@@ -67,12 +73,38 @@ describe("the list of past conversations", () => {
     expect(list.map((c) => c.id)).toEqual(["b", "c", "a"]);
   });
 
-  it("keeps twenty", () => {
+  it("keeps a hundred", () => {
     let list: Conversation[] = [];
-    for (let i = 0; i < 25; i++) list = remember(list, one(`s${i}`, i));
+    for (let i = 0; i < 105; i++) list = remember(list, one(`s${i}`, i));
 
-    expect(list).toHaveLength(20);
-    expect(list[0].id).toBe("s24");
+    expect(list).toHaveLength(100);
+    expect(list[0].id).toBe("s104");
+  });
+
+  it("drops the one that is removed", () => {
+    expect(forget([one("a"), one("b")], "a").map((c) => c.id)).toEqual(["b"]);
+  });
+
+  it("writes as many of the latest as there is room for", () => {
+    const written: string[] = [];
+    let room = 4;
+    const storage = {
+      setItem: (_: string, value: string) => {
+        if (JSON.parse(value).length > room) throw new Error("full");
+        written.push(value);
+      },
+    };
+    const list = Array.from({ length: 100 }, (_, i) => one(`s${i}`, i));
+
+    keepConversations(storage, "k", list);
+
+    const kept = JSON.parse(written[0]) as Conversation[];
+    expect(kept.length).toBeGreaterThan(0);
+    expect(kept.length).toBeLessThanOrEqual(4);
+    expect(kept[0].id).toBe("s0");
+
+    room = -1;
+    expect(() => keepConversations(storage, "k", list)).not.toThrow();
   });
 
   it("reads back only what is shaped like a conversation", () => {

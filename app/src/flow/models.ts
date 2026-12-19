@@ -1,5 +1,6 @@
-// The models Claude Code offers, and what each one can do. Claude Code's model
-// settings page is the source; an id not listed here can still be typed in.
+// The models Claude Code offers, and what each one can do. Claude Code is asked for its
+// list, so a new model is there by itself. The list typed here, from Claude Code's model
+// settings page, is for when it has not said; an id in neither can still be typed in.
 // A model of another provider is written `provider:model` (see providers.ts).
 
 import { providerInfo, splitModel } from "./providers";
@@ -22,6 +23,20 @@ export interface ModelChoice {
   group: "newest" | "fixed";
   efforts: Effort[];
   auto: boolean;
+  /** What Claude Code says of it, for one it listed. */
+  about?: string;
+}
+
+/** What Claude Code says of one of its models. */
+export interface ClaudeModel {
+  /** What a step is given. */
+  value: string;
+  /** The exact version behind that name, when it says. */
+  resolvedModel: string | null;
+  displayName: string;
+  description: string;
+  disabled: boolean;
+  supportsEffort: boolean;
 }
 
 /** Thinking cannot be turned off. */
@@ -60,7 +75,47 @@ export const MODELS: ModelChoice[] = [
   model("claude-haiku-4-5", "Haiku 4.5", "fixed", NO_LEVELS, false),
 ];
 
-const known = (id: string) => MODELS.find((choice) => choice.id === id);
+const typed = (id: string) => MODELS.find((choice) => choice.id === id);
+
+/** What Claude Code last said it offers. */
+let heard: ModelChoice[] = [];
+
+/** `claude-sonnet-5-5` is Sonnet 5.5. A date at the end is not part of the name. */
+function versionName(id: string): string {
+  const [first = id, ...rest] = id.replace(/^claude-/, "").replace(/\[.*\]$/, "").split("-");
+  const numbers = rest.filter((part) => /^\d{1,3}$/.test(part)).join(".");
+  return `${first.charAt(0).toUpperCase()}${first.slice(1)} ${numbers}`.trim();
+}
+
+/** Takes Claude Code's own list in place of the typed one. An empty one leaves it. */
+export function hearClaudeModels(list: ClaudeModel[]): void {
+  // "default" is another name for one that is listed by itself.
+  const offered = list.filter((each) => !each.disabled && each.value !== "default");
+  const efforts = (id: string, takes: boolean) => typed(id)?.efforts ?? (takes ? ALWAYS : NO_LEVELS);
+  const named = offered.map(
+    (each): ModelChoice => ({
+      id: each.value,
+      name: typed(each.value)?.name ?? (each.displayName || versionName(each.value)),
+      group: each.value.startsWith("claude-") ? "fixed" : "newest",
+      efforts: efforts(each.value, each.supportsEffort),
+      auto: typed(each.value)?.auto ?? true,
+      about: each.description || undefined,
+    }),
+  );
+  const versions = offered.flatMap((each): ModelChoice[] => {
+    const id = each.resolvedModel;
+    if (!id?.startsWith("claude-") || id === each.value) return [];
+    const name = typed(id)?.name ?? versionName(id);
+    return [{ id, name, group: "fixed", efforts: efforts(id, each.supportsEffort), auto: typed(id)?.auto ?? true }];
+  });
+  heard = [...new Map([...named, ...versions].map((each) => [each.id, each])).values()];
+}
+
+/** The models of Claude's to choose from. */
+export const claudeModels = (): ModelChoice[] => (heard.length ? heard : MODELS);
+
+// One the list has no more keeps what is known of it, for the flows that name it.
+const known = (id: string) => heard.find((choice) => choice.id === id) ?? typed(id);
 
 export type Family = "haiku" | "sonnet" | "opus" | "fable" | "default" | "other";
 
@@ -87,7 +142,7 @@ export function modelAbout(id: string | undefined): string {
   if (provider !== "claude") return providerInfo(provider).about;
   const choice = known(id);
   if (!choice) return ABOUT.other;
-  return choice.group === "fixed" ? "Stays on this version" : ABOUT[family(id)];
+  return choice.group === "fixed" ? "Stays on this version" : (choice.about ?? ABOUT[family(id)]);
 }
 
 export function modelName(id: string | undefined): string {

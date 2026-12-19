@@ -199,6 +199,25 @@ fn signed_in_to_gemini_is_a_file_or_a_key() {
 }
 
 #[test]
+fn a_key_in_gemini_clis_own_env_file_signs_it_in() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join(".gemini")).unwrap();
+    let file = home.path().join(".gemini").join(".env");
+    let signed_in = |text: &str| {
+        std::fs::write(&file, text).unwrap();
+        program_signed_in(Provider::Gemini, Some(home.path()), no_env)
+    };
+
+    assert_eq!(signed_in("OTHER=1\nGEMINI_API_KEY=abc\n"), Some(true));
+    assert_eq!(signed_in("export GOOGLE_API_KEY=\"abc\"\n"), Some(true));
+    // One that is empty, or set aside, is no key.
+    assert_eq!(
+        signed_in("# GEMINI_API_KEY=abc\nGEMINI_API_KEY=\"\"\n"),
+        Some(false)
+    );
+}
+
+#[test]
 fn signed_in_to_codex_is_its_auth_file() {
     let home = tempfile::tempdir().unwrap();
     assert_eq!(
@@ -807,4 +826,67 @@ fn the_chat_learns_of_the_local_models_it_can_use() {
     );
     assert_eq!(with.len(), 1);
     assert_eq!(with[0].models, ["a"]);
+}
+
+/// A web server that gives one answer, and the address it is at.
+fn answering(body: String) -> String {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let _ = stream.read(&mut [0u8; 8192]);
+        let head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close";
+        let _ = write!(
+            stream,
+            "{head}\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+    });
+    address
+}
+
+#[test]
+fn a_gemini_key_gets_googles_own_list() {
+    let address = answering(
+        r#"{"models":[
+            {"name":"models/gemini-9-pro","displayName":"Gemini 9 Pro",
+             "supportedGenerationMethods":["generateContent"]},
+            {"name":"models/gemini-3.8-flash","displayName":"Gemini 3.8 Flash",
+             "inputTokenLimit":1000000,"supportedGenerationMethods":["generateContent"]}
+        ]}"#
+        .to_string(),
+    );
+    let env = |name: &str| match name {
+        "GEMINI_API_KEY" => Some("a-key".to_string()),
+        "FLOWAGENT_GOOGLE_API" => Some(address.clone()),
+        _ => None,
+    };
+    let list = catalog_with(
+        &Settings::default(),
+        &Store::default(),
+        Provider::Gemini,
+        env,
+    )
+    .unwrap();
+    let ids: Vec<_> = list.iter().map(|one| one.id.as_str()).collect();
+    assert_eq!(ids, ["gemini-3.8-flash", "gemini-9-pro"]);
+    assert_eq!(list[0].context, Some(1_000_000));
+}
+
+#[test]
+fn the_kept_list_stands_when_google_cannot_be_asked() {
+    let env = |name: &str| match name {
+        "GOOGLE_API_KEY" => Some("a-key".to_string()),
+        "FLOWAGENT_GOOGLE_API" => Some("http://127.0.0.1:1".to_string()),
+        _ => None,
+    };
+    let list = catalog_with(
+        &Settings::default(),
+        &Store::default(),
+        Provider::Gemini,
+        env,
+    )
+    .unwrap();
+    assert!(list.iter().any(|one| one.id == "gemini-3.8-flash"));
 }

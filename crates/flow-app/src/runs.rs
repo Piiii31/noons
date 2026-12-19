@@ -23,6 +23,7 @@ use crate::library::Library;
 use crate::roles::fill_roles;
 use crate::run::{run_alone, run_recorded, CALL_TIMEOUT};
 use crate::settings::Settings;
+use crate::takeover::{moving_on, Others};
 use crate::tools::with_tools;
 use crate::triggers::{Start, Triggers, Watch};
 
@@ -114,9 +115,17 @@ impl Drop for Over {
 #[derive(Default, Clone)]
 pub struct Runs {
     active: Arc<Mutex<HashMap<String, Active>>>,
+    /// Who a step is moved to when its model is at its limit.
+    others: Option<Others>,
 }
 
 impl Runs {
+    /// Runs that move a step to another model when its own is at its limit.
+    pub fn standing_by(mut self, others: Others) -> Self {
+        self.others = Some(others);
+        self
+    }
+
     /// Checks the flow, then runs it in the background. Must be called from
     /// inside a tokio runtime. Returns the run's id.
     pub fn start<E: Engine>(
@@ -183,7 +192,11 @@ impl Runs {
         if !run.auto_approve {
             options.approve = Some(self.ask_through(id.clone()));
         }
-        options.on_limit = Some(self.limit_through(id.clone()));
+        let asked = self.limit_through(id.clone());
+        options.on_limit = Some(match &self.others {
+            Some(others) => moving_on(others.clone(), asked),
+            None => asked,
+        });
         self.lock().insert(
             id.clone(),
             Active {
@@ -299,7 +312,8 @@ impl Runs {
         let runs = self.clone();
         let task_id = id.clone();
         let task = tokio::spawn(async move {
-            let (_, result) = run_alone(&data, alone, recorder, engine.clone()).await;
+            let others = runs.others.clone();
+            let (_, result) = run_alone(&data, alone, recorder, engine.clone(), others).await;
             drop(over);
             if runs.lock().remove(&task_id).is_none() {
                 return;

@@ -9,6 +9,7 @@ import type { FlowJob } from "./flow/jobs";
 import type { MissionView } from "./flow/mission";
 import type { ArtifactKind } from "./flow/artifacts";
 import type { ClaudeStatus } from "./flow/claude";
+import type { ClaudeModel } from "./flow/models";
 import type { Update } from "./flow/runState";
 import { readable } from "./flow/form";
 import type { ModelInfo } from "./flow/modelSearch";
@@ -326,8 +327,9 @@ export interface ChatMessage {
   flow?: Flow | null;
   /** The step chosen there. */
   step?: string | null;
-  /** The conversation the window shows. `spent` is what it has cost so far. */
-  resume?: { id: string; spent: number } | null;
+  /** The conversation the window shows, with the chat's own name. `spent` is what it has
+      cost so far. */
+  resume?: { id: string; chat: string; spent: number } | null;
 }
 
 export interface Secret {
@@ -505,6 +507,14 @@ export interface Pack {
 }
 
 /** The flow to share: the one open, or else the one in the file at `path`. */
+/** One line of the launch window, once the app has started. */
+export interface StartReport {
+  id: string;
+  title: string;
+  state: "checking" | "ok" | "warn" | "fail";
+  words: string;
+}
+
 export interface PackFrom {
   flow: Flow | null;
   path: string | null;
@@ -528,6 +538,16 @@ export interface Published {
   public: boolean;
 }
 
+/** What reads skills right now. */
+export interface ReaderNow {
+  model: string;
+  name: string;
+  /** `null` when no list says. */
+  pays: "free" | "local" | "plan" | "peruse" | null;
+  /** Picked by Noon, not by the person. */
+  automatic: boolean;
+}
+
 /** What Settings offers for reading skills. */
 export interface ReadingChoices {
   /** The name of the model used when nothing is chosen. */
@@ -540,8 +560,12 @@ export const api = {
   /** Opens Windows voice typing, which writes into the box that has the cursor. */
   voiceTyping: () => invoke<void>("voice_typing"),
   /** The page has what it needs: the main window takes the launch window's place. */
-  appReady: (reduced: boolean) => invoke<void>("app_ready", { reduced }),
+  appReady: (reduced: boolean) => invoke<StartReport[]>("app_ready", { reduced }),
   claudeCheck: () => invoke<ClaudeStatus>("claude_check"),
+  /** What reads skills now, with `chosen` empty for Noon to pick. No model is called. */
+  skillReaderNow: (chosen: string) => invoke<ReaderNow>("skill_reader_now", { chosen }),
+  /** What Claude Code says it offers, empty when it cannot be asked. No model is called. */
+  claudeModels: () => invoke<ClaudeModel[]>("claude_models"),
   /** Asks Claude Code what it offers. No model is called. */
   readingModels: () => invoke<ReadingChoices>("reading_models"),
   /** Whether the token saver is downloaded and can run. */
@@ -776,6 +800,11 @@ export const api = {
   /** Sends a suggested flow back with what the person wants changed. False when it cannot. */
   chatRevise: (id: string, words: string) => invoke<boolean>("chat_revise", { id, words }),
   chatStop: () => invoke<boolean>("chat_stop"),
+  /** Forgets what Noon kept of chats the person removed. */
+  chatForget: (chats: string[]) => invoke<void>("chat_forget", { chats }),
+  /** The flows a chat wrote or ran that there is to share. */
+  chatFlows: (chat: string, folder: string) =>
+    invoke<SavedFlow[]>("chat_flows", { chat, folder }),
   /** Returns when Remote Control is off again. */
   chatRemoteOn: (message: ChatMessage) => invoke<void>("chat_remote_on", { message }),
   chatRemoteOff: () => invoke<boolean>("chat_remote_off"),

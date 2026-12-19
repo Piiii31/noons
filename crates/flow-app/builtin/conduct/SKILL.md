@@ -4,6 +4,17 @@ description: How to work as a manager of the person's flows: look at the saved f
 ---
 In this conversation you have tools for the person's flows (Claude Code shows each as `mcp__noon__` and its name). A flow is a saved, tested job that runs in the background of this app, on the models it names, and costs what its steps cost. You do not have to do every job yourself: you can be the manager, and let flows do the work.
 
+The way of working, for every job. The person may know nothing about AI tools, so speak in plain words.
+1. When the goal is not clear, ask one question, the one that matters most. When it is clear, do not ask.
+2. Look for what exists: `list_flows` for a flow that fits, `find_work` for a job done before.
+3. Show the plan as flows before you build it: one line for each flow and what it does. For a big job, `propose_mission` puts the whole board on screen for their yes. If they asked to see it first, write the flow file in your answer: they see it as a picture they can change and send back.
+4. Get the skills and connectors the steps need, as said below.
+5. Build: save the flows.
+6. Run.
+7. Check the result yourself before you say it is done: open what it made, or try it. If something is wrong, fix it and run again.
+8. Say what was made in a few plain words: what it does, where it is, and how to use it again.
+A question, or a small change of one step, needs none of this: answer it, or do it and check it.
+
 The tools:
 - `list_flows` shows every saved flow: what it does, what it asks for, which models it uses, and which flows it calls.
 - `read_flow` gives the file of one flow.

@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use flow_app::carry;
+use flow_app::chooser::{self, Fallback, Job, Lists, Wishes};
 use flow_app::n8n;
 use flow_app::providers::{
     catalog_of, chat_for, clean_address, engine_for, models_of, ready_for_plans, running_models,
@@ -19,19 +21,19 @@ use flow_app::tools::{
 use flow_app::{
     about_connector, account, available_skills, changed_flow, claude_settings_file, claude_status,
     claude_status_as, filled_connector, global_skills, install_reviewed, keep_connector,
-    list_folder, list_repo, make_folder, newly_unlisted, parse_connector, pin_skills, problems,
+    list_folder, list_repo, make_folder, newly_unlisted, parse_connector, pin_skills,
     project_skills, providers_named, read_claude_servers, read_flow, readiness, ready_connectors,
     review, set_token, stored_token, templates, web_hub, works_offline, write_flow, Account, Added,
     Api, Approved, Chat, ChatMessage, ChatUpdate, ClaudeStatus, ConnectorNote, CreateOptions,
     Draft, Entry, Favorite, Favorites, History, Keychain, Library, Listing, NewSchedule, Pasted,
     Pick, PlanTurn, PlanView, Planner, Readiness, Review, RunRecord, Runs, SavedFlow, Schedule,
-    Schedules, Settings, Shelf, Sink, StartRun, SystemScheduler, Trusted, Unlisted, When,
+    Schedules, Settings, Shelf, Sink, Standby, StartRun, SystemScheduler, Trusted, Unlisted, When,
 };
 use flow_app::{choose_token, is_claude_link, is_github_link, publish_gist, Published, TOKEN_PAGE};
-use flow_app::{find_python, AnyEngine, Saver};
+use flow_app::{every_model, find_python, AnyEngine, Saver};
 use flow_app::{find_skills, skill_steps, Need, Reader, Search};
 use flow_app::{pack, read_brought, read_shared, receive, record_written, written_by_mission};
-use flow_app::{reading_choices, reading_model, reading_without_claude, ModelList, ReadingChoices};
+use flow_app::{reading_choices, reading_model, ModelList, ReadingChoices};
 use flow_app::{sign_in, Profile, Profiles, ProviderAccount, ProviderAccounts, OWN_ACCOUNT};
 use flow_app::{Bridge, Conductor, FlowJob, Launch, MissionView, Stop};
 use flow_app::{BuiltFile, Pack, PackChoices, Received};
@@ -60,7 +62,9 @@ const INSTALL_EVENT: &str = "install";
 const JOB_EVENT: &str = "job";
 
 pub struct App {
-    pub models: ModelList,
+    pub models: Arc<ModelList>,
+    /// The other providers' model lists, kept for a while.
+    pub lists: Arc<Lists>,
     pub runs: Runs,
     pub planner: Planner,
     pub chat: Chat,
@@ -187,38 +191,69 @@ fn claude_for_run(data: &Path) -> ClaudeCli {
     })
 }
 
-/// The model that reads skills: the one chosen in Settings, else the cheapest
-/// Claude Code offers.
-async fn skill_reader(data: &Path, models: &ModelList, claude: &ClaudeCli) -> String {
-    let chosen = Settings::load(data)
-        .reading_model
-        .filter(|model| !model.is_empty());
-    let list = match chosen {
-        Some(_) => Vec::new(),
-        None => models.of(claude).await,
-    };
-    reading_model(chosen.as_deref(), &list)
+/// Every model that can be asked now. Gathering asks servers and starts programs.
+async fn connected(
+    state: &App,
+    settings: &Settings,
+    claude: &ClaudeCli,
+) -> Answer<Vec<chooser::Candidate>> {
+    every_model(settings, claude, &state.models, &state.lists).await
 }
 
-/// What looks for skills and programs, and the model that reads what it finds: any
-/// provider the person chose, so that Claude Code is not needed. Without a choice, the
-/// cheapest Claude Code offers; with no Claude Code, the model the steps start with.
-async fn finder(state: &App) -> Answer<(AnyEngine, String)> {
+/// The person's usual model, when it can be asked here.
+fn usual_model(settings: &Settings) -> Option<&str> {
+    let claude_here = settings.claude_program().is_ok();
+    settings
+        .default_model
+        .as_deref()
+        .filter(|model| claude_here || split_model(Some(model)).provider != Provider::Claude)
+}
+
+/// The models that read skills, the first to be asked first: the one chosen in Settings,
+/// else what costs least of all that is connected. `usual` reads when no list can be had.
+async fn skill_readers(
+    state: &App,
+    claude: &ClaudeCli,
+    usual: Option<&str>,
+) -> Answer<Vec<String>> {
+    let settings = Settings::load(&state.data);
+    let chosen = settings.reading_model.as_deref();
+    // One chosen by hand is asked without gathering anything.
+    if let Some(model) = chooser::by_hand(chosen, settings.claude_program().is_ok()) {
+        return Ok(vec![model]);
+    }
+    let found = connected(state, &settings, claude).await?;
+    let usual = usual.or_else(|| usual_model(&settings));
+    chooser::readers(chosen, &found, &Wishes::of(&settings), usual)
+}
+
+/// What looks for skills and programs, and the model that reads what it finds. A reader
+/// that does not answer gives way to the next.
+async fn finder(state: &App) -> Answer<(Fallback<AnyEngine>, String)> {
+    let claude = claude_for_run(&state.data);
+    let readers = skill_readers(state, &claude, None).await?;
+    let first = readers[0].clone();
+    let settings = Settings::load(&state.data);
+    let engine = engine_for(&state.data, &settings, claude);
+    Ok((Fallback::new(engine, readers), first))
+}
+
+/// What reads skills right now, to show beside the model being chatted with. `chosen` is
+/// the reader as the window has it, which may not be saved yet.
+#[tauri::command]
+pub async fn skill_reader_now(state: State<'_, App>, chosen: String) -> Answer<chooser::ReaderNow> {
     let settings = Settings::load(&state.data);
     let claude = claude_for_run(&state.data);
-    let model = match settings.claude_program().is_ok() {
-        true => skill_reader(&state.data, &state.models, &claude).await,
-        false => reading_without_claude(
-            settings.reading_model.as_deref(),
-            settings.default_model.as_deref().unwrap_or_default(),
-        ),
-    };
-    if model.is_empty() {
-        return Err(
-            "Choose a model for searching skills in Settings, or install Claude Code.".into(),
-        );
-    }
-    Ok((engine_for(&state.data, &settings, claude), model))
+    let found = connected(&state, &settings, &claude).await?;
+    let chosen = Some(chosen.as_str());
+    let readers = chooser::readers(
+        chosen,
+        &found,
+        &Wishes::of(&settings),
+        usual_model(&settings),
+    )?;
+    let by_hand = chooser::by_hand(chosen, settings.claude_program().is_ok()).is_some();
+    Ok(chooser::reader_now(&readers[0], by_hand, &found))
 }
 
 /// The token saver's hooks for a chat or a run, when the person turned it on.
@@ -230,7 +265,16 @@ async fn saver_hooked(state: &App, claude: &ClaudeCli) -> Option<Hooked> {
     if !saver.ready() {
         return None;
     }
-    saver.hooked(&skill_reader(&state.data, &state.models, claude).await)
+    // Its hooks run inside Claude Code, so only a model of Claude's can be theirs.
+    let chosen = Settings::load(&state.data)
+        .reading_model
+        .filter(|model| !model.is_empty())
+        .filter(|model| split_model(Some(model)).provider == Provider::Claude);
+    let list = match chosen {
+        Some(_) => Vec::new(),
+        None => state.models.of(claude).await,
+    };
+    saver.hooked(&reading_model(chosen.as_deref(), &list))
 }
 
 /// Whether the token saver is downloaded and can run.
@@ -289,6 +333,16 @@ pub async fn claude_check(state: State<'_, App>) -> Answer<ClaudeStatus> {
     tauri::async_runtime::spawn_blocking(move || claude_status(program.as_deref()))
         .await
         .map_err(say)
+}
+
+/// What Claude Code says it offers, for the lists a model is chosen from. Empty when it
+/// cannot be asked. No model is called.
+#[tauri::command]
+pub async fn claude_models(state: State<'_, App>) -> Answer<Vec<flow_runner::ModelInfo>> {
+    Ok(match claude(&state.data) {
+        Ok(claude) => state.models.of(&claude).await,
+        Err(_) => Vec::new(),
+    })
 }
 
 #[tauri::command]
@@ -484,7 +538,7 @@ fn packed(
     let path = path.map(PathBuf::from);
     let flow = match (flow, &path) {
         (Some(flow), _) => flow,
-        (None, Some(path)) => read_flow(path)?,
+        (None, Some(path)) => Library::new(data).whole(path)?,
         (None, None) => return Err("there is no flow to share".into()),
     };
     let folder = path
@@ -628,13 +682,14 @@ pub fn save_flow(
 }
 
 #[tauri::command]
-pub fn check_flow(flow: Flow, folder: String) -> Vec<String> {
-    problems(&flow, &PathBuf::from(folder))
+pub fn check_flow(state: State<'_, App>, flow: Flow, folder: String) -> Vec<String> {
+    Library::new(&state.data).checked(&flow, &PathBuf::from(folder))
 }
 
 #[tauri::command]
-pub fn describe_flow(flow: Flow, folder: String) -> Description {
-    describe(&flow, &PathBuf::from(folder))
+pub fn describe_flow(state: State<'_, App>, flow: Flow, folder: String) -> Description {
+    let whole = Library::new(&state.data).filled(&flow);
+    describe(&whole, &PathBuf::from(folder))
 }
 
 #[derive(Deserialize)]
@@ -1230,18 +1285,16 @@ async fn plan_turn(
         return Err(format!("{} is not a folder", folder.display()));
     }
     let settings = Settings::load(&state.data);
-    // A Claude model needs Claude Code. A model of another provider plans without it,
-    // and then reads skills by itself too, since it is the one that can be reached.
+    // A Claude model needs Claude Code. A model of another provider plans without it.
     let by_claude = split_model(Some(&options.model)).provider == Provider::Claude;
-    let found = settings.claude_program().is_ok();
     let claude = match by_claude {
         true => claude(&state.data)?,
         false => claude_for_run(&state.data),
     };
-    let reading_model = match found {
-        true => skill_reader(&state.data, &state.models, &claude).await,
-        false => reading_without_claude(settings.reading_model.as_deref(), &options.model),
-    };
+    // With no other reader to be had, the model that plans reads too.
+    let readers = skill_readers(state, &claude, Some(&options.model))
+        .await
+        .unwrap_or_else(|_| vec![options.model.clone()]);
     // Each ready provider's whole list, to check the models a plan names against. A
     // list that cannot be had, such as with no network, only means no check.
     let ready = ready_for_plans(&settings, &statuses_now(&settings));
@@ -1261,13 +1314,14 @@ async fn plan_turn(
         about_connectors: Default::default(),
         providers,
         connectors,
-        reading_model,
+        reading_model: readers[0].clone(),
     };
     let progress = move |line: String| {
         // A closed window is not a reason to stop planning; Stop is.
         let _ = app.emit(CREATE_EVENT, line);
     };
-    let engine = engine_for(&state.data, &settings, claude);
+    // Only the calls made for the reader move to another model when it does not answer.
+    let engine = Fallback::new(engine_for(&state.data, &settings, claude), readers);
     state
         .planner
         .turn(turn, &engine, &web_hub(), &progress)
@@ -1497,20 +1551,46 @@ pub async fn chat_send(app: AppHandle, state: State<'_, App>, message: ChatMessa
             state
                 .conductor
                 .toolbox_asking(folder, message.hooked.clone(), state.chat.asker());
-        if by_claude {
-            if let Some(bridge) = &state.bridge {
-                bridge.serve(tools.clone());
-                message.mcp_config = Some(bridge.config());
-            }
+        // For Claude Code only, but given whoever is asked first: a Claude model may take over.
+        if let Some(bridge) = &state.bridge {
+            bridge.serve(tools.clone());
+            message.mcp_config = Some(bridge.config());
         }
         message.toolbox = Some(tools);
     }
     let chat = chat_for(&state.data, &settings, claude);
+    let standby = Takeover {
+        state: &state,
+        settings,
+    };
     state
         .chat
-        .send(message, &chat, chat_events(app))
+        .send_with(message, &chat, &standby, chat_events(app))
         .await
         .map_err(say)
+}
+
+/// Who takes over in the chat when its model stops: the other models the person has connected,
+/// as the settings rank them.
+struct Takeover<'a> {
+    state: &'a App,
+    settings: Settings,
+}
+
+impl Standby for Takeover<'_> {
+    async fn others(&self) -> Vec<chooser::Candidate> {
+        let claude = claude_for_run(&self.state.data);
+        let found = connected(self.state, &self.settings, &claude)
+            .await
+            .unwrap_or_default();
+        chooser::ranked(&found, Job::TakeOver, &Wishes::of(&self.settings))
+    }
+
+    async fn shorter(&self, model: &str, text: &str) -> Option<String> {
+        let claude = claude_for_run(&self.state.data);
+        let engine = engine_for(&self.state.data, &self.settings, claude);
+        carry::shorter(&engine, model, &self.state.data, text).await
+    }
 }
 
 /// What installing a program would do here, to read before it is done.
@@ -1685,6 +1765,21 @@ pub fn chat_answer(state: State<'_, App>, id: String, allow: bool, always: bool)
 #[tauri::command]
 pub fn chat_revise(state: State<'_, App>, id: String, words: String) -> bool {
     state.chat.revise(&id, &words)
+}
+
+/// The flows a chat wrote or ran that there is to share.
+#[tauri::command(async)]
+pub fn chat_flows(state: State<'_, App>, chat: String, folder: String) -> Vec<SavedFlow> {
+    let library = Library::new(&state.data);
+    state.chat.flows(&chat, &library, Path::new(&folder))
+}
+
+/// Forgets what Noon kept of these chats. The models' own conversations are theirs.
+#[tauri::command(async)]
+pub fn chat_forget(state: State<'_, App>, chats: Vec<String>) {
+    for chat in &chats {
+        state.chat.forget(chat);
+    }
 }
 
 #[tauri::command]

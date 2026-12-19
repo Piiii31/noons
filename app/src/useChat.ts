@@ -3,7 +3,14 @@ import { api } from "./api";
 import { sameFlow } from "./flow/agent";
 import { chatReducer, EMPTY_CHAT, type About, type ChatMode } from "./flow/chat";
 import { chatAuto, chatSettings } from "./flow/chatModel";
-import { conversationOf, remember, storedConversations, type Conversation } from "./flow/talks";
+import {
+  conversationOf,
+  forget,
+  keepConversations,
+  remember,
+  storedConversations,
+  type Conversation,
+} from "./flow/talks";
 import type { Draft } from "./flow/draft";
 import type { Flow } from "./flow/types";
 
@@ -44,17 +51,7 @@ function firstOptions(): ChatOptions {
   };
 }
 
-/** Writes as many of the latest conversations as there is room for. */
-function keep(list: Conversation[]) {
-  for (let count = list.length; count >= 0; count--) {
-    try {
-      localStorage.setItem(PAST, JSON.stringify(list.slice(0, count)));
-      return;
-    } catch {
-      // No room: try with one fewer.
-    }
-  }
-}
+const keep = (list: Conversation[]) => keepConversations(localStorage, PAST, list);
 
 /** The conversation, kept while the person looks at other screens. */
 export function useChat() {
@@ -62,8 +59,10 @@ export function useChat() {
   const [options, setOptions] = useState(firstOptions);
   const [draft, setDraft] = useState("");
   const [past, setPast] = useState(() => storedConversations(localStorage.getItem(PAST)));
-  /** Counts finished turns, so that each is put into the list of past ones. */
+  /** Counts finished turns. */
   const [ended, setEnded] = useState(0);
+  /** Counts turns that began, so that a chat is in the list from its start. */
+  const [begun, setBegun] = useState(0);
   /** Whether the latest of them finished: not stopped, and nothing went wrong. */
   const went = useRef(false);
   const latest = useRef(chat);
@@ -92,6 +91,7 @@ export function useChat() {
         if (!went.current) giveBack();
         setEnded((count) => count + 1);
       }
+      if (update.kind === "session") setBegun((count) => count + 1);
       dispatch({ type: "update", update });
     });
     return () => void listening.then((stop) => stop());
@@ -103,7 +103,7 @@ export function useChat() {
   }, []);
 
   useEffect(() => {
-    if (!ended) return;
+    if (!ended && !begun) return;
     const one = conversationOf(latest.current, Date.now());
     if (!one) return;
     setPast((list) => {
@@ -111,9 +111,11 @@ export function useChat() {
       keep(next);
       return next;
     });
-  }, [ended]);
+  }, [ended, begun]);
 
   const change = (patch: Partial<ChatOptions>) => {
+    // A model picked by hand is the one to use, whatever had taken over.
+    if (patch.model !== undefined) dispatch({ type: "picked" });
     setOptions((before) => {
       const next = { ...before, ...patch };
       const { model, effort, userSettings } = next;
@@ -124,7 +126,9 @@ export function useChat() {
 
   /** How Claude is to be started, whatever is said to it. */
   const asked = (folder: string, defaultModel: string) => {
-    const model = options.model || defaultModel;
+    // What took over in this chat goes on in it; another folder is another chat.
+    const standIn = latest.current.folder === folder ? latest.current.standIn : null;
+    const model = standIn || options.model || defaultModel;
     return { folder, model, ...chatSettings(model, options) };
   };
 
@@ -134,7 +138,8 @@ export function useChat() {
     // While connected, an empty conversation is still the one that is connected.
     const empty = !now.items.length && now.remote.state === "off";
     const restart = empty || now.folder !== folder;
-    const resume = !restart && now.session ? { id: now.session, spent: now.cost } : null;
+    const resume =
+      !restart && now.session ? { id: now.session, chat: now.chat ?? "", spent: now.cost } : null;
     return { restart, resume };
   };
 
@@ -211,7 +216,8 @@ export function useChat() {
 
   return {
     chat,
-    options,
+    /** The model shown is the one that will answer. */
+    options: chat.standIn ? { ...options, model: chat.standIn } : options,
     draft,
     setDraft,
     canvas,
@@ -235,8 +241,23 @@ export function useChat() {
       dispatch({ type: "resumed", conversation });
     },
     forgetPast: () => {
+      api.chatForget(past.map((one) => one.id)).catch(() => undefined);
       setPast([]);
       localStorage.removeItem(PAST);
+    },
+    /** Takes one chat off the list. The one on the screen is closed with it. */
+    forgetChat: (id: string) => {
+      api.chatForget([id]).catch(() => undefined);
+      setPast((list) => {
+        const next = forget(list, id);
+        keep(next);
+        return next;
+      });
+      const now = latest.current;
+      if (id === (now.chat ?? now.session)) {
+        leaveRemote();
+        dispatch({ type: "cleared" });
+      }
     },
     remoteOn,
     remoteOff,

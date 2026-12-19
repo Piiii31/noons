@@ -41,6 +41,7 @@ export const ConnectDialog = named(() => import("./ui/ConnectDialog"), "ConnectD
 export const InstallDialog = named(() => import("./ui/InstallDialog"), "InstallDialog");
 export const PublishDialog = named(() => import("./ui/PublishDialog"), "PublishDialog");
 export const PackDialog = named(() => import("./ui/PackDialog"), "PackDialog");
+export const ShareChat = named(() => import("./ui/ShareChat"), "ShareChat");
 
 /** Fetches the parts of the app that come next, while nobody is waiting for them. */
 export function warmUp() {

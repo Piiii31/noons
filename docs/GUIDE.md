@@ -225,7 +225,7 @@ A name with no prefix is Claude, so every older flow works as before.
 
 | Prefix | What runs it | What you need |
 |---|---|---|
-| `gemini:` | Google's Gemini CLI | the CLI, installed and signed in |
+| `gemini:` | Google's Gemini CLI | the CLI, installed, with a Google AI Studio key |
 | `codex:` | OpenAI's Codex CLI | the CLI, installed and signed in |
 | `opencode:` | [OpenCode](https://opencode.ai), which names a company and a model, as in `opencode:anthropic/claude-sonnet-4-5` | the CLI, installed and signed in |
 | `ollama:`, `lmstudio:`, `local:` | A server on your computer (or your network) | the server running; no key |

@@ -2,7 +2,7 @@ import { useState } from "react";
 import type { AccountView, LimitAnswer, ProviderAccountsView } from "../api";
 import { money } from "../flow/form";
 import { RAISE_CHOICES, resetWords, spendWords, waitingWords, type LimitPause } from "../flow/limits";
-import { MODELS } from "../flow/models";
+import { claudeModels, modelName } from "../flow/models";
 import { accountsOf, limitProvider } from "../flow/providerAccounts";
 import { providerInfo, type ProviderId } from "../flow/providers";
 import { cheaperThan } from "../flow/spending";
@@ -124,7 +124,7 @@ function ClaudeSwitch({ pause, accounts, onChoose }: Props) {
   const [account, setAccount] = useState("");
   const [model, setModel] = useState("");
   const others = accounts.length > 1;
-  const names = MODELS.filter((choice) => choice.group === "newest");
+  const names = claudeModels().filter((choice) => choice.group === "newest");
   return (
     <>
       <fieldset className="limit-switch">
@@ -230,4 +230,4 @@ function KeyedSwitch({ provider, providerAccounts, onChoose, onUseAccount }: Pro
   );
 }
 
-const nameOf = (id: string) => MODELS.find((choice) => choice.id === id)?.name ?? id;
+const nameOf = (id: string) => modelName(id);

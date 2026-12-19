@@ -11,7 +11,7 @@ use std::sync::Arc;
 use flow_agent::cli::find_program;
 use flow_agent::probe;
 pub use flow_agent::probe::{ModelInfo, Tested, ToolSkill};
-use flow_agent::{AgentEngine, AnyChat, AnyEngine, Keys, Memory, Prices};
+use flow_agent::{AgentEngine, AnyChat, AnyEngine, Keys, Memory, Prices, Rooms};
 use flow_runner::{split_model, ClaudeCli, Provider, Reach};
 use serde::Serialize;
 
@@ -158,6 +158,20 @@ pub fn address_of(settings: &Settings, provider: Provider) -> Option<String> {
         .or_else(|| provider.address().map(str::to_string))
 }
 
+/// Whether a `.env` file holds a value under one of these names.
+fn in_env_file(path: &Path, names: &[&str]) -> bool {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    text.lines().any(|line| {
+        let line = line.trim();
+        let line = line.strip_prefix("export ").unwrap_or(line);
+        line.split_once('=').is_some_and(|(name, value)| {
+            names.contains(&name.trim()) && !value.trim().trim_matches(['"', '\'']).is_empty()
+        })
+    })
+}
+
 /// Whether a program has what it needs to answer: a sign-in file or a key in
 /// the environment. This only looks, so it can be wrong after a sign-out.
 pub fn program_signed_in(
@@ -169,8 +183,16 @@ pub fn program_signed_in(
     let there =
         |folder: &str, file: &str| home.is_some_and(|home| home.join(folder).join(file).is_file());
     match provider {
+        // Google signs no personal account in to it any more, so a key is the usual way. It
+        // reads one from its own `.env` file too.
         Provider::Gemini => Some(
-            has("GEMINI_API_KEY") || has("GOOGLE_API_KEY") || there(".gemini", "oauth_creds.json"),
+            has("GEMINI_API_KEY")
+                || has("GOOGLE_API_KEY")
+                || there(".gemini", "oauth_creds.json")
+                || home.is_some_and(|home| {
+                    let names = ["GEMINI_API_KEY", "GOOGLE_API_KEY"];
+                    in_env_file(&home.join(".gemini").join(".env"), &names)
+                }),
         ),
         Provider::Codex => {
             let own = env("CODEX_HOME")
@@ -475,7 +497,15 @@ where
     };
     engine.memory = Some(Memory::new(data.join("agent")));
     engine.context_tokens = settings.agent_context_tokens.max(4_000) as usize;
+    engine.rooms = rooms();
     engine
+}
+
+/// What the lists asked for so far say each model can read at once. The engines that are
+/// built afterwards go by it.
+fn rooms() -> Rooms {
+    static ROOMS: std::sync::LazyLock<Rooms> = std::sync::LazyLock::new(Rooms::default);
+    ROOMS.clone()
 }
 
 /// The engine for runs: Claude Code for Claude, and the rest for the rest.
@@ -673,6 +703,11 @@ pub fn catalog_with(
     env: impl Fn(&str) -> Option<String>,
 ) -> Result<Vec<ModelInfo>, String> {
     let Some(address) = address_of(settings, provider) else {
+        if provider == Provider::Gemini {
+            if let Some(list) = googles_list(vault, &env) {
+                return Ok(list);
+            }
+        }
         return match program_models::kept(provider) {
             Some(list) => Ok(list),
             None => program_models(provider),
@@ -682,15 +717,46 @@ pub fn catalog_with(
     if provider.needs_key() && key.is_none() && provider != Provider::OpenRouter {
         return Err("Save a key first.".into());
     }
-    probe::catalog(provider, &address, key.as_deref())
+    let list = probe::catalog(provider, &address, key.as_deref())?;
+    rooms().note(provider, &list);
+    Ok(list)
 }
 
-/// [`catalog_with`] with the real environment.
+/// Where Google's own list of models is, unless a test says otherwise.
+const GOOGLE: &str = "https://generativelanguage.googleapis.com/v1beta";
+
+/// What Google offers the person's Gemini key, when they have one and Google answers.
+fn googles_list(vault: &dyn Vault, env: impl Fn(&str) -> Option<String>) -> Option<Vec<ModelInfo>> {
+    let key = vault
+        .get(&key_name(Provider::Gemini))
+        .or_else(|| env("GEMINI_API_KEY"))
+        .or_else(|| env("GOOGLE_API_KEY"))
+        .filter(|key| !key.trim().is_empty())?;
+    let address = env("FLOWAGENT_GOOGLE_API").unwrap_or_else(|| GOOGLE.into());
+    let live = probe::google_models(&address, key.trim()).ok()?;
+    let list = program_models::merged(Provider::Gemini, live);
+    (!list.is_empty()).then_some(list)
+}
+
+/// What Codex says the person's account has, when it is there and can say.
+fn codexs_list() -> Option<Vec<ModelInfo>> {
+    let program = find_program(Provider::Codex).ok()?;
+    let live = probe::codex_list(&program, std::time::Duration::from_secs(15)).ok()?;
+    let list = program_models::merged(Provider::Codex, live);
+    (!list.is_empty()).then_some(list)
+}
+
+/// [`catalog_with`] with the real environment. Codex is started to be asked for its own.
 pub fn catalog_of(
     settings: &Settings,
     vault: &dyn Vault,
     provider: Provider,
 ) -> Result<Vec<ModelInfo>, String> {
+    if provider == Provider::Codex {
+        if let Some(list) = codexs_list() {
+            return Ok(list);
+        }
+    }
     catalog_with(settings, vault, provider, from_environment)
 }
 

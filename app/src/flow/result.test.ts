@@ -48,7 +48,7 @@ describe("explain", () => {
     ["There is no API key for openai. Add one in Settings, under Other models.", "provider"],
     ["could not reach the server: connection refused", "provider"],
     ["openai refused the key. Check it in Settings, under Other models.", "provider"],
-    ["Gemini CLI is not installed. Install it with npm install -g @google/gemini-cli, then run gemini once to sign in.", "provider"],
+    ["Gemini CLI is not installed. Install it with npm install -g @google/gemini-cli, then give it a key from aistudio.google.com as GEMINI_API_KEY.", "provider"],
     ["Codex CLI is not installed. Install it with npm install -g @openai/codex, then run codex once to sign in.", "provider"],
     ["OpenCode is not installed. Install it with npm install -g opencode-ai, then run opencode auth login to sign in.", "provider"],
     ["node `find` uses the tool `scraper`, which is not installed here yet. Add it in the Noon app, or with `flowagent tools install <file>`", "program"],

@@ -110,7 +110,7 @@ describe("what the canvas needs to know about each provider", () => {
 describe("one line on a provider", () => {
   test("says what it costs only when its own description does not", () => {
     expect(describeProvider(providerInfo("ollama"))).toBe("Models running on this computer. Free");
-    expect(describeProvider(providerInfo("gemini"))).toBe("Google's Gemini CLI, with your own sign-in");
+    expect(describeProvider(providerInfo("gemini"))).toBe("Google's Gemini CLI, with your own Google AI Studio key");
     expect(describeProvider(providerInfo("openai"))).toBe("OpenAI models with your API key. Paid by the token");
   });
 });

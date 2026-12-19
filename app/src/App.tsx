@@ -3,7 +3,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { Group, Panel, Separator } from "react-resizable-panels";
 import { Tabs } from "@base-ui/react/tabs";
-import { api, type AccountView, type Favorite, type InstallKind, type ProviderAccountsView, type ProviderStatus, type BuiltFile, type PackFrom } from "./api";
+import { api, type AccountView, type Favorite, type InstallKind, type ProviderAccountsView, type ProviderStatus, type BuiltFile, type Found, type PackFrom } from "./api";
 import type { Shown } from "./canvas/Toolbar";
 import { FIT } from "./canvas/view";
 import { addConnector } from "./flow/connectors";
@@ -75,7 +75,7 @@ import { StepList } from "./ui/StepList";
 import { ClaudeBanner } from "./ui/ClaudeBanner";
 import { usesOfProviders, withPrograms, type ProviderUse } from "./flow/providerState";
 import { Developer } from "./ui/developer";
-import { DefaultModel, ModelCatalog, ModelFavorites, OtherModelsLink, ProviderModels } from "./ui/providerModels";
+import { DefaultModel, ModelCatalog, ModelFavorites, OtherModelsLink, ProviderModels, SkillReader } from "./ui/providerModels";
 import { useCatalogs } from "./ui/useCatalogs";
 import { Workdir } from "./ui/workdir";
 import { ConnectorDialog } from "./ui/ConnectorDialog";
@@ -95,6 +95,7 @@ import type { BarMenu } from "./ui/kit/MenuBar";
 import { showToast } from "./ui/kit/toasts";
 import { Palette } from "./ui/Palette";
 import { Rail, type View } from "./ui/Rail";
+import type { Conversation } from "./flow/talks";
 import type { RanFlow } from "./screens/History";
 import type { OnItsOwn, Resume, RunChoices } from "./ui/RunDialog";
 import type { SkillChoice } from "./ui/Extras";
@@ -122,7 +123,6 @@ import { useChat } from "./useChat";
 import { missionNews, type MissionView } from "./flow/mission";
 import { addNote, addZone, changeNote, changeZone, noteIndex, notePlaces, removeNotes, removeZone } from "./flow/board";
 import { MissionBoard } from "./ui/MissionBoard";
-import { useRecentRuns } from "./useRecentRuns";
 import { useSettings } from "./useSettings";
 import { useStoredFlag } from "./stored";
 import { useFavorites } from "./useFavorites";
@@ -152,6 +152,7 @@ import {
   Schedules,
   ScheduleDialog,
   Settings,
+  ShareChat,
   Skills,
   Toolbar,
   warmUp,
@@ -199,13 +200,15 @@ type Ask =
   | { kind: "paste" | "schedule" | "new" | "quit" | "connect" | "publish" | "check" }
   /** A flow about to be shared as one file. */
   | { kind: "pack"; from: PackFrom }
+  | { kind: "shareChat"; chat: string; folder: string }
+  | { kind: "removeChat"; chat: Conversation }
   /** `start` is what was already typed and picked on the empty canvas. */
   | { kind: "describe"; start?: { description: string; connectors: McpServer[]; n8n?: N8nJob } }
   /** Starting a connector nobody has approved yet; adding one to a step; its keys. */
   | { kind: "connector-check" | "connector-keys"; name: string }
   | { kind: "connector-new"; step: string }
   /** A connector for a service that an imported flow used. */
-  | { kind: "connector-need"; need: N8nNeed }
+  | { kind: "connector-need"; need: N8nNeed; found?: Found }
   /** A program from GitHub: adding it, and the values it reads. */
   | { kind: "tool"; name: string }
   /** Putting a program on this computer for the person. */
@@ -239,8 +242,6 @@ export function App() {
     );
   }, [view]);
   const [shown, setShown] = useState<Shown>("canvas");
-  /** A run the sidebar asked for: the Runs screen opens on it. `n` tells a second press on one run from the first. */
-  const [focusRun, setFocusRun] = useState<{ id: string; n: number } | null>(null);
   /** Beside a flow the sidebar gives up its words sooner. */
   const narrow = useNarrow(view === "canvas" ? 1500 : 1180);
   /** The menu at the side: it follows the window until the person folds or opens it. */
@@ -298,7 +299,6 @@ export function App() {
   const [reviewing, setReviewing] = useState<Suggestion | null>(null);
   const [installs, setInstalls] = useState(0);
   const { run, running, start: startRun, answer, chooseLimit, stop, close: closeRun } = useRun(say);
-  const recentRuns = useRecentRuns(`${view}/${running}`);
   /** The steps as they were when the run started, whatever is edited since. */
   const [ran, setRan] = useState<Graph | null>(null);
 
@@ -321,7 +321,7 @@ export function App() {
       favoriteModels: starred.includes(id) ? starred.filter((one) => one !== id) : [...starred, id],
     });
   };
-  useLaunchScreen(loaded);
+  useLaunchScreen(loaded, openOtherModels);
   // While the first screen is up, the rest is fetched.
   useEffect(() => {
     if (loaded) warmUp();
@@ -735,6 +735,22 @@ export function App() {
       if (picked) workIn(picked);
     }, say);
   };
+
+  /** Goes to a chat of the list, in the folder it was about. */
+  const openChat = (chat: Conversation) => {
+    if (chat.id !== (talk.chat.chat ?? talk.chat.session)) {
+      // Leaving a turn would lose it; one asked from another device can be left.
+      if (talk.chat.busy && talk.chat.remote.state === "off") {
+        showToast({ kind: "info", text: "Wait for the answer, or stop it, to open another chat." });
+        return;
+      }
+      if (chat.folder !== folder) workIn(chat.folder);
+      talk.resume(chat);
+    }
+    setView("home");
+  };
+
+  const shareChat = (chat: string, folder: string) => setAsk({ kind: "shareChat", chat, folder });
 
   /** How the run on screen was asked for, to pick it up again. */
   const lastRun = useRef<{ folder: string; inputs: Record<string, string>; userSettings: boolean }>(
@@ -1231,7 +1247,8 @@ export function App() {
     },
     connectors: {
       has: (step) => pathTo(flow, step) !== null,
-      onFind: (need) => setAsk({ kind: "connector-need", need: { service: need.service, search: need.service, steps: [need.step] } }),
+      onFind: (need, found) =>
+        setAsk({ kind: "connector-need", need: { service: need.service, search: need.service, steps: [need.step] }, found }),
     },
   };
   // What is sent with a message that had to wait is the flow as it then is.
@@ -1548,6 +1565,12 @@ export function App() {
       <ProviderModels.Provider value={withPrograms(settings.providerModels, providerStatuses)}>
       <ModelCatalog.Provider value={modelCatalogs}>
       <ModelFavorites.Provider value={{ list: settings.favoriteModels, toggle: toggleFavoriteModel }}>
+      <SkillReader.Provider
+        value={{
+          value: settings.readingModel ?? "",
+          choose: (readingModel) => updateSettings({ readingModel: readingModel || null }),
+        }}
+      >
       <DefaultModel.Provider value={settings.defaultModel ?? undefined}>
       <Workdir.Provider value={folder}>
       <OtherModelsLink.Provider value={openOtherModels}>
@@ -1563,11 +1586,12 @@ export function App() {
         compact={compact}
         onToggle={toggleRail}
         onView={setView}
-        recent={recentRuns}
-        onRun={(id) => {
-          setFocusRun({ id, n: Date.now() });
-          setView("history");
-        }}
+        chats={talk.past}
+        openChat={talk.chat.chat ?? talk.chat.session}
+        busy={talk.chat.busy && talk.chat.remote.state === "off"}
+        onChat={openChat}
+        onRemoveChat={(chat) => setAsk({ kind: "removeChat", chat })}
+        onShareChat={(chat) => shareChat(chat.id, chat.folder)}
       />
       <div className="main">
         <Suspense fallback={<div className="screen-loading" aria-busy="true" />}>
@@ -1623,6 +1647,7 @@ export function App() {
               free={freeAsks}
               onOpenFlow={(path) => void openPath(path)}
               onKeep={keepAsFlow}
+              onShare={shareChat}
             />
           </New>
         ) : view === "canvas" ? (
@@ -1908,6 +1933,7 @@ export function App() {
                   canvas={hand}
                   onOpenFlow={(path) => void openPath(path)}
                   onKeep={keepAsFlow}
+                  onShare={shareChat}
                 />
               </Suspense>
             </Tabs.Panel>
@@ -1987,7 +2013,6 @@ export function App() {
           />
         ) : view === "history" ? (
           <History
-            focus={focusRun}
             onOpen={(from) => void openRan(from)}
             onRunAgain={(from, inputs, resume) => void openRan(from, inputs, resume)}
           />
@@ -2102,9 +2127,7 @@ export function App() {
           adding={ask.adding || ask.asStep !== undefined}
           asStep={ask.asStep !== undefined}
           brought={ask.brought}
-          gains={(ask.flow.meta.permissions ?? []).filter(
-            (tool) => !(flow.meta.permissions ?? []).includes(tool),
-          )}
+          here={flow.meta.permissions ?? []}
           onAdd={
             // Steps taken into another flow would arrive without the files they were built with.
             ask.brought?.length
@@ -2371,6 +2394,7 @@ export function App() {
           folder={folder}
           servers={flow.meta.requires.mcp}
           search={ask.need.search}
+          found={ask.found}
           onClose={() => setAsk(null)}
           onAdd={(name, config) => {
             const need = ask.need;
@@ -2462,6 +2486,36 @@ export function App() {
         <ConnectDialog onClose={() => setAsk(null)} onChange={() => void refreshGithub()} />
       )}
       {ask?.kind === "pack" && <PackDialog from={ask.from} onClose={() => setAsk(null)} />}
+      {ask?.kind === "shareChat" && (
+        <ShareChat chat={ask.chat} folder={ask.folder} onClose={() => setAsk(null)} />
+      )}
+      {ask?.kind === "removeChat" && (
+        <Dialog
+          title="Remove this chat?"
+          onClose={() => setAsk(null)}
+          actions={
+            <>
+              <button type="button" className="btn" onClick={() => setAsk(null)}>
+                Keep it
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger"
+                onClick={() => {
+                  talk.forgetChat(ask.chat.id);
+                  setAsk(null);
+                }}
+              >
+                Remove
+              </button>
+            </>
+          }
+        >
+          <p>
+            {ask.chat.title} is taken off your list. Files and flows it made stay where they are.
+          </p>
+        </Dialog>
+      )}
       {ask?.kind === "publish" && (
         <PublishDialog
           flow={flow}
@@ -2476,6 +2530,7 @@ export function App() {
       </OtherModelsLink.Provider>
       </Workdir.Provider>
       </DefaultModel.Provider>
+      </SkillReader.Provider>
       </ModelFavorites.Provider>
       </ModelCatalog.Provider>
       </ProviderModels.Provider>

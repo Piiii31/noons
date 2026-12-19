@@ -179,7 +179,7 @@ export function programModels(list: ModelInfo[], keep: string[], most: number): 
 }
 
 /** A model's name for a picker: OpenRouter puts the maker in front ("Qwen: Qwen3 Coder"), and the maker has its own mark. */
-export function shortName(model: ModelInfo): string {
+export function shortName(model: Pick<ModelInfo, "name">): string {
   const at = model.name.indexOf(": ");
   if (at <= 0 || at > 24) return model.name;
   const rest = model.name.slice(at + 2).trim();

@@ -104,13 +104,22 @@ describe("the install dialog while it runs and after", () => {
     expect(html).toContain("Done");
   });
 
-  it("asks for the one sign-in in a terminal after Gemini", () => {
+  it("asks for the one sign-in in a terminal after Codex", () => {
+    const html = view({
+      phase: "done",
+      plan: { ...CLAUDE, kind: "codex", title: "Install Codex CLI" },
+    });
+    expect(html).toContain("Codex CLI is installed");
+    expect(html).toContain("Open a terminal to sign in");
+  });
+
+  it("says where Gemini's key goes, with no terminal to open", () => {
     const html = view({
       phase: "done",
       plan: { ...CLAUDE, kind: "gemini", title: "Install Gemini CLI" },
     });
-    expect(html).toContain("Gemini CLI is installed");
-    expect(html).toContain("Open a terminal to sign in");
+    expect(html).toContain("GEMINI_API_KEY");
+    expect(html).not.toContain("Open a terminal");
   });
 
   it("says what went wrong and offers another try and the command", () => {

@@ -4,10 +4,13 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use flow_app::{Chat, ChatError, ChatMessage, ChatUpdate, Earlier};
+use flow_app::carry::Trouble;
+use flow_app::chooser::{Candidate, Pays};
+use flow_app::{write_flow, Chat, ChatError, ChatMessage, ChatUpdate, Earlier, Library, Standby};
+use flow_core::parse;
 use flow_runner::{
-    ChatEvent, ChatMode, ChatRequest, Converse, EngineError, Hooked, NodeResult, Reply, Right,
-    Session, Told, ToolAnswer, ToolSpec, Toolbox,
+    split_model, ChatEvent, ChatMode, ChatRequest, Converse, EngineError, Hooked, NodeResult,
+    Reply, Right, Session, Told, ToolAnswer, ToolSpec, Toolbox,
 };
 use serde_json::json;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
@@ -30,6 +33,10 @@ struct Fake {
     refuses: bool,
     /// Told to stop, it stays until this is said.
     lingers: Option<Arc<Notify>>,
+    /// The models that answer with an error, and the error.
+    fails: Vec<(&'static str, &'static str)>,
+    /// No conversation that goes on has room for more.
+    full: bool,
 }
 
 impl Fake {
@@ -45,7 +52,14 @@ impl Fake {
             Session::Resume(_) => *total + 0.25,
             _ => 0.25,
         };
-        let failed = req.message == "fail";
+        let broke = self
+            .fails
+            .iter()
+            .find_map(|(model, why)| (req.model.as_deref() == Some(*model)).then_some(*why));
+        let full = (self.full && matches!(req.session, Session::Resume(_)))
+            .then_some("Prompt is too long");
+        let failed = req.message == "fail" || broke.is_some() || full.is_some();
+        let words = full.or(broke).unwrap_or("something broke");
         NodeResult {
             subtype: if failed {
                 "error_during_execution"
@@ -54,7 +68,7 @@ impl Fake {
             }
             .into(),
             is_error: failed,
-            text: if failed { "something broke" } else { "done" }.into(),
+            text: if failed { words } else { "done" }.into(),
             structured: None,
             cost_usd: *total,
             input_tokens: 0,
@@ -519,7 +533,11 @@ async fn the_window_learns_the_session_to_come_back_to() {
     let Session::New(id) = &claude.sessions()[0] else {
         panic!();
     };
-    assert!(updates.contains(&ChatUpdate::Session { id: id.clone() }));
+    // A chat is named after its first conversation, and keeps the name.
+    assert!(updates.contains(&ChatUpdate::Session {
+        id: id.clone(),
+        chat: id.clone()
+    }));
 }
 
 #[tokio::test]
@@ -531,6 +549,7 @@ async fn an_earlier_conversation_is_gone_on_with_and_costs_only_what_is_new() {
         resume: Some(Earlier {
             id: "old".into(),
             spent: 1.0,
+            ..Earlier::default()
         }),
         ..message(dir.path(), "and?")
     };
@@ -1472,4 +1491,484 @@ async fn a_new_chat_with_flow_tools_knows_the_models_on_this_computer() {
     let said = claude.requests.lock().unwrap()[0].message.clone();
     assert!(said.contains("llama3.1:8b"), "{said}");
     assert!(said.contains("models on this computer only"), "{said}");
+}
+
+/// Stands for what else is connected.
+#[derive(Default)]
+struct Others {
+    models: Vec<Candidate>,
+    /// What it was asked to write shorter, and by which model.
+    asked: Mutex<Vec<(String, String)>>,
+    short: Option<&'static str>,
+}
+
+impl Standby for Others {
+    async fn others(&self) -> Vec<Candidate> {
+        self.models.clone()
+    }
+
+    async fn shorter(&self, model: &str, text: &str) -> Option<String> {
+        self.asked.lock().unwrap().push((model.into(), text.into()));
+        self.short.map(String::from)
+    }
+}
+
+fn other(model: &str, name: &str, pays: Pays) -> Candidate {
+    Candidate {
+        model: model.into(),
+        provider: split_model(Some(model)).provider,
+        name: name.into(),
+        pays,
+        tools: Some(true),
+        context: None,
+        price: None,
+    }
+}
+
+fn others(models: &[(&str, &str, Pays)]) -> Others {
+    Others {
+        models: models
+            .iter()
+            .map(|(model, name, pays)| other(model, name, *pays))
+            .collect(),
+        ..Others::default()
+    }
+}
+
+fn with_model(folder: &Path, text: &str, model: &str) -> ChatMessage {
+    ChatMessage {
+        model: Some(model.into()),
+        ..message(folder, text)
+    }
+}
+
+/// Sends a message with others to take over, answering whatever is asked with `allow`.
+async fn turn_with(
+    chat: &Chat,
+    claude: &Fake,
+    standby: &Others,
+    message: ChatMessage,
+    allow: bool,
+) -> Vec<ChatUpdate> {
+    let mut seen = Vec::new();
+    chat.send_with(message, claude, standby, |update| {
+        if let ChatUpdate::Ask { id, .. } = &update {
+            assert!(chat.answer(id, allow, false));
+        }
+        seen.push(update);
+    })
+    .await
+    .unwrap();
+    seen
+}
+
+fn asked_models(claude: &Fake) -> Vec<String> {
+    let requests = claude.requests.lock().unwrap();
+    requests
+        .iter()
+        .map(|r| r.model.clone().unwrap_or_default())
+        .collect()
+}
+
+fn told(claude: &Fake, at: usize) -> String {
+    claude.requests.lock().unwrap()[at].message.clone()
+}
+
+fn switches(updates: &[ChatUpdate]) -> Vec<(String, String, Trouble)> {
+    updates
+        .iter()
+        .filter_map(|u| match u {
+            ChatUpdate::Switched { from, to, why, .. } => Some((from.clone(), to.clone(), *why)),
+            _ => None,
+        })
+        .collect()
+}
+
+const MEMORY: &str = "cannot hand its memory over";
+
+#[tokio::test]
+async fn a_model_of_another_maker_is_told_what_happened_in_the_chat() {
+    let dir = tempfile::tempdir().unwrap();
+    let (chat, claude) = (Chat::default(), Fake::default());
+
+    turn(
+        &chat,
+        &claude,
+        with_model(dir.path(), "make a flow", "sonnet"),
+        YES,
+    )
+    .await;
+    let local = with_model(dir.path(), "and now?", "ollama:qwen3");
+    turn(&chat, &claude, local.clone(), YES).await;
+    turn(&chat, &claude, local, YES).await;
+
+    let sessions = claude.sessions();
+    assert!(matches!(sessions[1], Session::New(_)), "{sessions:?}");
+    let carried = told(&claude, 1);
+    for part in [MEMORY, "make a flow", "hello", "and now?"] {
+        assert!(carried.contains(part), "{part}: {carried}");
+    }
+    // Then it goes on in its own conversation, which has it all.
+    assert!(matches!(sessions[2], Session::Resume(_)), "{sessions:?}");
+    assert!(!told(&claude, 2).contains(MEMORY));
+}
+
+#[tokio::test]
+async fn another_model_of_the_same_maker_goes_on_in_the_same_conversation() {
+    let dir = tempfile::tempdir().unwrap();
+    let (chat, claude) = (Chat::default(), Fake::default());
+
+    turn(&chat, &claude, with_model(dir.path(), "hi", "opus"), YES).await;
+    turn(
+        &chat,
+        &claude,
+        with_model(dir.path(), "go on", "sonnet"),
+        YES,
+    )
+    .await;
+
+    let sessions = claude.sessions();
+    assert!(matches!(sessions[1], Session::Resume(_)), "{sessions:?}");
+    assert!(!told(&claude, 1).contains(MEMORY));
+}
+
+#[tokio::test]
+async fn a_model_at_its_limit_gives_way_and_the_work_goes_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let chat = Chat::default();
+    let claude = Fake {
+        fails: vec![("sonnet", "429 too many requests")],
+        ..Fake::default()
+    };
+    let standby = others(&[
+        ("sonnet", "Sonnet", Pays::Plan),
+        ("haiku", "Haiku", Pays::Plan),
+    ]);
+
+    let message = with_model(dir.path(), "write:a.txt", "sonnet");
+    let updates = turn_with(&chat, &claude, &standby, message, true).await;
+
+    assert_eq!(asked_models(&claude), ["sonnet", "haiku"]);
+    assert_eq!(
+        switches(&updates),
+        [("Sonnet".to_string(), "haiku".to_string(), Trouble::Limit)]
+    );
+    assert_eq!(done(&updates).1, None);
+    // The same maker goes on where it was, and is told not to start over.
+    let sessions = claude.sessions();
+    let Session::New(first) = &sessions[0] else {
+        panic!("{sessions:?}");
+    };
+    assert_eq!(sessions[1], Session::Resume(first.clone()));
+    let again = told(&claude, 1);
+    assert!(again.contains("stopped part way"), "{again}");
+    assert!(again.ends_with("write:a.txt"), "{again}");
+}
+
+#[tokio::test]
+async fn a_model_of_another_maker_takes_over_with_what_was_done() {
+    let dir = tempfile::tempdir().unwrap();
+    let chat = Chat::default();
+    let claude = Fake {
+        fails: vec![("sonnet", "429 too many requests")],
+        ..Fake::default()
+    };
+    let standby = others(&[("ollama:qwen3", "qwen3", Pays::Local)]);
+
+    let message = with_model(dir.path(), "write:a.txt", "sonnet");
+    let updates = turn_with(&chat, &claude, &standby, message, true).await;
+
+    assert_eq!(asked_models(&claude), ["sonnet", "ollama:qwen3"]);
+    assert!(matches!(claude.sessions()[1], Session::New(_)));
+    let carried = told(&claude, 1);
+    for part in [MEMORY, "Write a.txt", "stopped part way"] {
+        assert!(carried.contains(part), "{part}: {carried}");
+    }
+    assert!(carried.ends_with("write:a.txt"), "{carried}");
+    assert_eq!(done(&updates).1, None);
+}
+
+#[tokio::test]
+async fn no_more_than_three_models_take_over_for_one_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let chat = Chat::default();
+    let busy = "503 service unavailable";
+    let claude = Fake {
+        fails: vec![
+            ("sonnet", busy),
+            ("ollama:a", busy),
+            ("openrouter:b", busy),
+            ("gemini:c", busy),
+            ("codex:d", busy),
+        ],
+        ..Fake::default()
+    };
+    let standby = others(&[
+        ("ollama:a", "a", Pays::Local),
+        ("openrouter:b", "b", Pays::Free),
+        ("gemini:c", "c", Pays::Free),
+        ("codex:d", "d", Pays::Plan),
+    ]);
+
+    let message = with_model(dir.path(), "hi", "sonnet");
+    let updates = turn_with(&chat, &claude, &standby, message, true).await;
+
+    assert_eq!(asked_models(&claude).len(), 4);
+    assert_eq!(switches(&updates).len(), 3);
+    assert_eq!(done(&updates).1, Some(busy));
+}
+
+#[tokio::test]
+async fn a_model_that_is_paid_by_use_takes_over_only_with_a_yes() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = Fake {
+        fails: vec![("sonnet", "429 too many requests")],
+        ..Fake::default()
+    };
+    let standby = others(&[("openai:gpt", "GPT", Pays::PerUse)]);
+    let message = || with_model(dir.path(), "hi", "sonnet");
+
+    let refused = turn_with(&Chat::default(), &claude, &standby, message(), false).await;
+    assert!(refused.iter().any(
+        |u| matches!(u, ChatUpdate::Ask { tool, summary, .. } if tool == "switch_model" && summary == "GPT")
+    ));
+    assert_eq!(asked_models(&claude), ["sonnet"]);
+    assert_eq!(done(&refused).1, Some("429 too many requests"));
+
+    let chat = Chat::default();
+    let allowed = turn_with(&chat, &claude, &standby, message(), true).await;
+    assert_eq!(asked_models(&claude)[1..], ["sonnet", "openai:gpt"]);
+    assert_eq!(done(&allowed).1, None);
+    // Once said, the yes holds for this chat.
+    let again = turn_with(&chat, &claude, &standby, message(), false).await;
+    assert!(!asked(&again), "{again:?}");
+    assert_eq!(switches(&again).len(), 1);
+}
+
+#[tokio::test]
+async fn a_model_known_to_be_at_its_limit_is_not_picked() {
+    let dir = tempfile::tempdir().unwrap();
+    let chat = Chat::default();
+    let claude = Fake {
+        fails: vec![
+            ("sonnet", "429 too many requests"),
+            ("haiku", "429 too many requests"),
+        ],
+        ..Fake::default()
+    };
+    let standby = others(&[
+        ("sonnet", "Sonnet", Pays::Plan),
+        ("haiku", "Haiku", Pays::Plan),
+        ("ollama:a", "a", Pays::Local),
+    ]);
+    turn_with(
+        &chat,
+        &claude,
+        &standby,
+        with_model(dir.path(), "hi", "sonnet"),
+        true,
+    )
+    .await;
+    claude.requests.lock().unwrap().clear();
+
+    turn_with(
+        &chat,
+        &claude,
+        &standby,
+        with_model(dir.path(), "hi", "haiku"),
+        true,
+    )
+    .await;
+
+    assert_eq!(asked_models(&claude), ["haiku", "ollama:a"]);
+}
+
+#[tokio::test]
+async fn a_chat_too_long_for_its_model_is_summed_up_and_goes_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let chat = Chat::default();
+    let claude = Fake {
+        full: true,
+        ..Fake::default()
+    };
+    let standby = others(&[]);
+    turn_with(
+        &chat,
+        &claude,
+        &standby,
+        with_model(dir.path(), "the goal", "sonnet"),
+        true,
+    )
+    .await;
+
+    let updates = turn_with(
+        &chat,
+        &claude,
+        &standby,
+        with_model(dir.path(), "more", "sonnet"),
+        true,
+    )
+    .await;
+
+    assert_eq!(asked_models(&claude), ["sonnet", "sonnet", "sonnet"]);
+    assert!(matches!(claude.sessions()[2], Session::New(_)));
+    let summed = told(&claude, 2);
+    assert!(
+        summed.contains("the goal") && summed.ends_with("more"),
+        "{summed}"
+    );
+    assert_eq!(
+        switches(&updates),
+        [("sonnet".to_string(), "sonnet".to_string(), Trouble::Long)]
+    );
+    assert_eq!(done(&updates).1, None);
+}
+
+#[tokio::test]
+async fn a_long_memory_is_written_shorter_by_the_model_that_takes_over() {
+    let dir = tempfile::tempdir().unwrap();
+    let (chat, claude) = (Chat::default(), Fake::default());
+    let standby = Others {
+        short: Some("SHORT"),
+        ..Others::default()
+    };
+    let long = "plan ".repeat(1500);
+    turn_with(
+        &chat,
+        &claude,
+        &standby,
+        with_model(dir.path(), &long, "sonnet"),
+        true,
+    )
+    .await;
+
+    turn_with(
+        &chat,
+        &claude,
+        &standby,
+        with_model(dir.path(), "go on", "ollama:a"),
+        true,
+    )
+    .await;
+
+    let asked = standby.asked.lock().unwrap().clone();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].0, "ollama:a");
+    let carried = told(&claude, 1);
+    assert!(
+        carried.contains(MEMORY) && carried.contains("SHORT"),
+        "{}",
+        &carried[..200]
+    );
+    assert!(!carried.contains("plan plan"));
+}
+
+#[tokio::test]
+async fn a_chat_is_still_known_after_the_app_is_started_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let logs = tempfile::tempdir().unwrap();
+    let claude = Fake::default();
+    let first = turn(
+        &Chat::keeping(logs.path()),
+        &claude,
+        with_model(dir.path(), "remember the sea", "ollama:a"),
+        YES,
+    )
+    .await;
+    let (id, name) = first
+        .iter()
+        .find_map(|u| match u {
+            ChatUpdate::Session { id, chat } => Some((id.clone(), chat.clone())),
+            _ => None,
+        })
+        .unwrap();
+    let resumed = |model: &str| ChatMessage {
+        resume: Some(Earlier {
+            id: id.clone(),
+            chat: name.clone(),
+            spent: 0.0,
+        }),
+        ..with_model(dir.path(), "and?", model)
+    };
+
+    turn(
+        &Chat::keeping(logs.path()),
+        &claude,
+        resumed("ollama:b"),
+        YES,
+    )
+    .await;
+    turn(&Chat::keeping(logs.path()), &claude, resumed("sonnet"), YES).await;
+
+    let sessions = claude.sessions();
+    assert_eq!(sessions[1], Session::Resume(id.clone()));
+    assert!(matches!(sessions[2], Session::New(_)), "{sessions:?}");
+    assert!(told(&claude, 2).contains("remember the sea"));
+}
+
+#[tokio::test]
+async fn a_chat_that_is_removed_leaves_nothing_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    let logs = tempfile::tempdir().unwrap();
+    let claude = Fake::default();
+    let chat = Chat::keeping(logs.path());
+    let said = turn(
+        &chat,
+        &claude,
+        with_model(dir.path(), "remember the sea", "ollama:a"),
+        YES,
+    )
+    .await;
+    let name = said
+        .iter()
+        .find_map(|u| match u {
+            ChatUpdate::Session { chat, .. } => Some(chat.clone()),
+            _ => None,
+        })
+        .unwrap();
+    let kept = || std::fs::read_dir(logs.path()).unwrap().count();
+    assert_eq!(kept(), 1);
+
+    chat.forget(&name);
+
+    assert_eq!(kept(), 0);
+}
+
+#[tokio::test]
+async fn the_flows_a_chat_wrote_or_ran_are_the_ones_it_can_share() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let library = Library::new(data.path());
+    for name in ["Made", "Ran", "Plan", "Denied", "Other"] {
+        let path = dir.path().join(format!("{name}.md"));
+        let flow = parse(&format!(
+            "---\nflowagent: 1\nname: {name}\n---\n```flow\nnodes:\n  - {{ id: a, type: agent, prompt: write }}\n```\n"
+        ))
+        .unwrap();
+        write_flow(&path, &flow).unwrap();
+        library.record(&path).unwrap();
+    }
+    let chat = Chat::default();
+    let claude = Fake::default();
+    let mut name = None;
+    for (said, answer) in [
+        ("save:name: Made", YES),
+        ("flow:Ran", YES),
+        ("mission:Plan", YES),
+        ("flow:Denied", NO),
+    ] {
+        let updates = turn(&chat, &claude, message(dir.path(), said), answer).await;
+        name = name.or_else(|| {
+            updates.iter().find_map(|u| match u {
+                ChatUpdate::Session { chat, .. } => Some(chat.clone()),
+                _ => None,
+            })
+        });
+    }
+
+    let found = chat.flows(&name.unwrap(), &library, dir.path());
+
+    let names: Vec<&str> = found.iter().map(|one| one.name.as_str()).collect();
+    assert_eq!(names, ["Made", "Ran", "Plan"]);
+    assert!(chat.flows("no such chat", &library, dir.path()).is_empty());
 }

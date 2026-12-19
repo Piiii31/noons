@@ -3,6 +3,7 @@ import "@fontsource/overpass-mono/400.css";
 import "@xyflow/react/dist/style.css";
 import "./styles.css";
 
+import { CSPProvider } from "@base-ui/react/csp-provider";
 import { Tooltip } from "@base-ui/react/tooltip";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
@@ -17,10 +18,14 @@ paint(remembered());
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <Tooltip.Provider delay={400}>
-      <App />
-      <Toaster />
-      <NoticeWidget />
-    </Tooltip.Provider>
+    {/* The window's security rule refuses a <style> added while it runs, so the library adds
+        none: what it would add is in styles.css. */}
+    <CSPProvider disableStyleElements>
+      <Tooltip.Provider delay={400}>
+        <App />
+        <Toaster />
+        <NoticeWidget />
+      </Tooltip.Provider>
+    </CSPProvider>
   </StrictMode>,
 );

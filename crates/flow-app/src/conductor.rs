@@ -37,7 +37,7 @@ use crate::history::RunStatus;
 use crate::learned::{
     keep_progress, progress_of, record_written, section, sum, with_section, Attempt,
 };
-use crate::library::{Library, SavedFlow};
+use crate::library::{calls_of, Library, SavedFlow};
 use crate::mission::{
     check_id, check_words, made_from, Call, Done, Mission, Piece, Planned, Progress, Proposal,
 };
@@ -1187,23 +1187,6 @@ pub(crate) fn models_of(graph: &Graph, found: &mut Vec<String>) {
 }
 
 /// The names of the flows a flow calls.
-fn calls_of(graph: &Graph, found: &mut Vec<String>) {
-    for node in &graph.nodes {
-        match &node.kind {
-            NodeKind::Flow(step) => {
-                if let Some(name) = &step.calls {
-                    if !found.contains(name) {
-                        found.push(name.clone());
-                    }
-                }
-                calls_of(&step.body, found);
-            }
-            NodeKind::Loop(l) => calls_of(&l.body, found),
-            _ => {}
-        }
-    }
-}
-
 /// What a flow made: what its last Output step showed, and without one, what the steps nothing
 /// else reads answered.
 pub(crate) fn result_of(graph: &Graph, outputs: &BTreeMap<String, String>) -> String {

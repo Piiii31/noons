@@ -60,8 +60,6 @@ export interface RanFlow {
 }
 
 interface Props {
-  /** A run to open at once, such as one chosen in the sidebar. `n` is new each time it is chosen. */
-  focus?: { id: string; n: number } | null;
   /** Opens a run's flow, after the usual look at what it does: its file, or else the copy. */
   onOpen: (from: RanFlow) => void;
   /** The same, and then asks the run's questions again with the same answers. With
@@ -98,12 +96,6 @@ export function History(props: Props) {
   const show = (id: string) => {
     api.historyLoad(id).then(setOpen, (e) => setError(String(e)));
   };
-  const asked = props.focus;
-  useEffect(() => {
-    if (asked) show(asked.id);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [asked?.id, asked?.n]);
-
   const shown = useMemo(() => filterRuns(runs ?? [], { text, status: which }), [runs, text, which]);
   const counts = useMemo(() => runCounts(runs ?? []), [runs]);
   const deletable = shown.filter((run) => !isLocked(run, now));

@@ -1,6 +1,9 @@
 //! Questions put to a server before a flow depends on it: which models it has,
 //! and whether the one chosen can really call a tool.
 
+use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use flow_runner::Provider;
@@ -327,6 +330,177 @@ fn models_in(provider: Provider, value: &Value) -> Vec<ModelInfo> {
         .collect()
 }
 
+/// A model whose list gives only its name and what it can do, with nothing about price.
+fn named(id: &str, name: &str) -> ModelInfo {
+    ModelInfo {
+        id: id.to_string(),
+        name: name.to_string(),
+        free: false,
+        tools: None,
+        context: None,
+        input_price: None,
+        output_price: None,
+        note: None,
+        takes: Vec::new(),
+        gives: vec!["text".into()],
+    }
+}
+
+/// How many pages of a list are read, so that one that repeats itself is not followed for ever.
+const MOST_PAGES: u64 = 10;
+
+/// What Google offers a Gemini key, in its own list: the models that can write an answer,
+/// with how much each reads at once. `address` ends at the version, as `…/v1beta`.
+pub fn google_models(address: &str, key: &str) -> Result<Vec<ModelInfo>, String> {
+    let address = address.trim_end_matches('/');
+    let agent = agent(15);
+    let mut found = Vec::new();
+    let mut page = String::new();
+    for _ in 0..MOST_PAGES {
+        let url = format!("{address}/models?pageSize=1000{page}");
+        let mut response = agent
+            .get(&url)
+            .header("x-goog-api-key", key)
+            .call()
+            .map_err(|e| format!("Google could not be asked for its models: {e}"))?;
+        let code = response.status().as_u16();
+        let text = response
+            .body_mut()
+            .read_to_string()
+            .map_err(|e| e.to_string())?;
+        if !(200..300).contains(&code) {
+            return Err(format!("Google refused: {}", message_of(&text)));
+        }
+        let value: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+        for one in value["models"].as_array().into_iter().flatten() {
+            let answers = one["supportedGenerationMethods"]
+                .as_array()
+                .is_some_and(|ways| ways.iter().any(|way| way == "generateContent"));
+            let Some(id) = one["name"].as_str().filter(|_| answers) else {
+                continue;
+            };
+            let id = id.strip_prefix("models/").unwrap_or(id);
+            let mut model = named(id, one["displayName"].as_str().unwrap_or(id));
+            model.context = one["inputTokenLimit"].as_u64();
+            found.push(model);
+        }
+        match value["nextPageToken"]
+            .as_str()
+            .filter(|next| !next.is_empty())
+        {
+            Some(next) => page = format!("&pageToken={next}"),
+            None => break,
+        }
+    }
+    Ok(found)
+}
+
+/// Asks Codex's app server for the models of the person's account. `out` is what it says
+/// and `into` what it is told: one JSON message to a line.
+pub fn codex_models(out: impl BufRead, mut into: impl Write) -> Result<Vec<ModelInfo>, String> {
+    let mut lines = out.lines();
+    let mut say = |message: Value| {
+        writeln!(into, "{message}")
+            .and_then(|()| into.flush())
+            .map_err(|e| format!("Codex could not be asked: {e}"))
+    };
+    // What it says in between, such as a notice of its own, is passed over.
+    let mut answer = |id: u64| -> Result<Value, String> {
+        for line in lines.by_ref() {
+            let line = line.map_err(|e| format!("Codex could not be read: {e}"))?;
+            let Ok(mut said) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            if said.get("method").is_some() || said["id"].as_u64() != Some(id) {
+                continue;
+            }
+            if let Some(error) = said.get("error") {
+                let why = error["message"].as_str().unwrap_or("an error");
+                return Err(format!("Codex would not list its models: {why}"));
+            }
+            return Ok(said["result"].take());
+        }
+        Err("Codex stopped before it answered.".into())
+    };
+    say(json!({"id": 1, "method": "initialize", "params": {
+        "clientInfo": {"name": "noon", "title": "Noon", "version": env!("CARGO_PKG_VERSION")},
+    }}))?;
+    answer(1)?;
+    say(json!({"method": "initialized"}))?;
+
+    let mut found = Vec::new();
+    let mut cursor: Option<String> = None;
+    for id in 2..2 + MOST_PAGES {
+        let mut params = json!({"includeHidden": false});
+        if let Some(cursor) = &cursor {
+            params["cursor"] = json!(cursor);
+        }
+        say(json!({"id": id, "method": "model/list", "params": params}))?;
+        let page = answer(id)?;
+        for one in page["data"].as_array().into_iter().flatten() {
+            if one["hidden"].as_bool() == Some(true) {
+                continue;
+            }
+            let Some(model) = one["model"].as_str().or_else(|| one["id"].as_str()) else {
+                continue;
+            };
+            let mut listed = named(model, one["displayName"].as_str().unwrap_or(model));
+            listed.tools = Some(true);
+            listed.takes = match one["inputModalities"].as_array() {
+                Some(kinds) => kinds
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect(),
+                // What it means by saying nothing.
+                None => words_and_maybe_pictures(true),
+            };
+            found.push(listed);
+        }
+        cursor = page["nextCursor"]
+            .as_str()
+            .filter(|next| !next.is_empty())
+            .map(str::to_string);
+        if cursor.is_none() {
+            break;
+        }
+    }
+    Ok(found)
+}
+
+/// Starts Codex's app server, asks it for its models and lets it go. One that does not
+/// answer within `wait` is stopped.
+pub fn codex_list(program: &Path, wait: Duration) -> Result<Vec<ModelInfo>, String> {
+    let mut command = Command::new(program);
+    command
+        .arg("app-server")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // No console window, which would flash up over Noon.
+        command.creation_flags(0x0800_0000);
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|e| format!("Codex could not be started: {e}"))?;
+    let (Some(into), Some(out)) = (child.stdin.take(), child.stdout.take()) else {
+        return Err("Codex started without pipes.".into());
+    };
+    let (done, found) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(codex_models(BufReader::new(out), into));
+    });
+    let found = found
+        .recv_timeout(wait)
+        .unwrap_or_else(|_| Err("Codex took too long to list its models.".into()));
+    let _ = child.kill();
+    let _ = child.wait();
+    found
+}
+
 /// The models a server offers, with what is known of each. Ollama is asked its
 /// own way too when the common one comes back empty.
 pub fn catalog(
@@ -375,6 +549,14 @@ fn ask_what_they_see(root: &str, key: Option<&str>, models: &mut [ModelInfo]) {
             model.takes = words_and_maybe_pictures(can.iter().any(|name| name == "vision"));
             model.gives = vec!["text".into()];
         }
+        // Ollama names the figure after the model's own family, as `llama.context_length`.
+        let room = about["model_info"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .find(|(name, _)| name.ends_with(".context_length"))
+            .and_then(|(_, value)| value.as_u64());
+        model.context = model.context.or(room);
     }
 }
 

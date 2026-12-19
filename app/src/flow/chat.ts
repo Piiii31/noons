@@ -1,6 +1,7 @@
 // The conversation with Claude, as the window shows it. Rust runs it and sends
 // what happens; this keeps the transcript.
 
+import type { ReaderNow } from "../api";
 import type { FlowJob } from "./jobs";
 
 export type ChatMode = "ask" | "edits" | "plan" | "auto";
@@ -22,8 +23,19 @@ export type ChatUpdate =
       wants: string[];
     }
   | { kind: "done"; costUsd: number; error: string | null; stopped: boolean }
-  /** The id that continues this conversation later. */
-  | { kind: "session"; id: string }
+  /** The id that continues this conversation later, and the chat's own name. */
+  | { kind: "session"; id: string; chat: string }
+  /** Another model goes on with the message, or the same one with the chat summed up. */
+  | {
+      kind: "switched";
+      /** The name of the model that could not go on. */
+      from: string;
+      /** The model that goes on, as a message names it. */
+      to: string;
+      name: string;
+      why: Trouble;
+      pays: ReaderNow["pays"];
+    }
   /** How many tokens the conversation takes now. */
   | { kind: "context"; used: number }
   /** How many the model can hold. */
@@ -34,7 +46,29 @@ export type ChatUpdate =
   /** A question that was answered on another device. */
   | { kind: "withdrawn"; id: string };
 
+/** Why a model did not get on with a message. */
+export type Trouble = "limit" | "gone" | "long";
+
 type Asked = Extract<ChatUpdate, { kind: "ask" }>;
+type Switched = Extract<ChatUpdate, { kind: "switched" }>;
+
+const PAID_HOW: Record<NonNullable<ReaderNow["pays"]>, string> = {
+  free: "free",
+  local: "on this computer",
+  plan: "on your plan",
+  peruse: "paid by use",
+};
+
+/** The line that says another model goes on. */
+export function switchedWords({ from, name, why, pays }: Switched): string {
+  if (why === "long" && from === name) return "This chat was getting too long, so it was summed up.";
+  const stopped = {
+    limit: `${from} reached its limit.`,
+    gone: `${from} could not answer.`,
+    long: `This chat was too long for ${from}.`,
+  }[why];
+  return `${stopped} Going on with ${name}${pays ? ` (${PAID_HOW[pays]})` : ""}.`;
+}
 
 /** The flow a message was written about. */
 export interface About {
@@ -68,6 +102,10 @@ export interface Chat {
   /** What the whole conversation has cost. */
   cost: number;
   session: string | null;
+  /** The chat's own name, which stays when another model's conversation takes over. */
+  chat: string | null;
+  /** The model that took over from the person's own, for as long as this chat is open. */
+  standIn: string | null;
   /** Tokens the conversation takes, and how many the model holds. */
   used: number;
   window: number | null;
@@ -81,6 +119,8 @@ export const EMPTY_CHAT: Chat = {
   busy: false,
   cost: 0,
   session: null,
+  chat: null,
+  standIn: null,
   used: 0,
   window: null,
   queue: [],
@@ -89,7 +129,10 @@ export const EMPTY_CHAT: Chat = {
 
 /** What is brought back of an earlier conversation. */
 export interface Resumed {
+  /** The chat's own name. */
   id: string;
+  /** The conversation to go on in. A chat from before chats had names has only `id`. */
+  session?: string;
   folder: string;
   items: ChatItem[];
   cost: number;
@@ -109,6 +152,8 @@ export type ChatAction =
   | { type: "remoteAsked"; folder: string }
   /** How a flow the model started is going. */
   | { type: "job"; job: FlowJob }
+  /** The person chose a model: it is the one to use, whatever had taken over. */
+  | { type: "picked" }
   | { type: "cleared" };
 
 export function chatReducer(chat: Chat, action: ChatAction): Chat {
@@ -140,9 +185,11 @@ export function chatReducer(chat: Chat, action: ChatAction): Chat {
     case "unqueued":
       return { ...chat, queue: chat.queue.filter((_, at) => at !== action.at) };
     case "resumed": {
-      const { id, folder, items, cost, used, window } = action.conversation;
-      return { ...EMPTY_CHAT, session: id, folder, items, cost, used, window };
+      const { id, session = id, folder, items, cost, used, window } = action.conversation;
+      return { ...EMPTY_CHAT, session, chat: id, folder, items, cost, used, window };
     }
+    case "picked":
+      return { ...chat, standIn: null };
     case "remoteAsked":
       return { ...chat, folder: action.folder, remote: { state: "connecting", url: null } };
     case "job": {
@@ -185,7 +232,12 @@ function hear(chat: Chat, update: ChatUpdate): Chat {
   const add = (item: ChatItem) => ({ ...chat, items: [...chat.items, item] });
   switch (update.kind) {
     case "session":
-      return { ...chat, session: update.id };
+      return { ...chat, session: update.id, chat: update.chat };
+    case "switched": {
+      const said = add({ type: "note", tone: "quiet", text: switchedWords(update) });
+      // Summed up and going on with the same one, the person's model stays theirs.
+      return update.why === "long" && update.from === update.name ? said : { ...said, standIn: update.to };
+    }
     case "context":
       return { ...chat, used: update.used };
     case "window":
@@ -246,6 +298,8 @@ const ACTS: Record<string, string> = {
   Grep: "search in files",
   WebFetch: "open a web page",
   WebSearch: "search the web",
+  // Noon's own question, when the next model to take over is paid by use.
+  switch_model: "go on with",
 };
 
 /** The tools for working with flows, whichever way the model calls them: Claude Code says
