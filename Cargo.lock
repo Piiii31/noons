@@ -1183,7 +1183,7 @@ dependencies = [
 
 [[package]]
 name = "flow-agent"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "base64 0.23.1",
  "flow-core",
@@ -1202,7 +1202,7 @@ dependencies = [
 
 [[package]]
 name = "flow-app"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "flate2",
  "flow-agent",
@@ -1225,7 +1225,7 @@ dependencies = [
 
 [[package]]
 name = "flow-core"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1235,7 +1235,7 @@ dependencies = [
 
 [[package]]
 name = "flow-runner"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "flow-core",
  "futures-util",
@@ -1251,7 +1251,7 @@ dependencies = [
 
 [[package]]
 name = "flowagent-cli"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "clap",
  "flow-app",
@@ -1264,7 +1264,7 @@ dependencies = [
 
 [[package]]
 name = "flowagent-desktop"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "flow-app",
  "flow-core",
@@ -3751,7 +3751,7 @@ checksum = "54b968a05db2b6e4775083dace666558c5ebb5fce602385006c48dfe8d68454e"
 
 [[package]]
 name = "skill-hub"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "flate2",
  "flow-core",
