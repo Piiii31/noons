@@ -1,5 +1,6 @@
-import { useEffect, useId, useState, type FormEvent } from "react";
+import { useEffect, useId, useState, useRef, type ReactNode, type FormEvent } from "react";
 import { api, type InstallKind, type ModelTested, type ProviderStatus } from "../api";
+import { claudeModels } from "../flow/models";
 import type { ClaudeStatus } from "../flow/claude";
 import { installFor } from "../flow/install";
 import {
@@ -22,6 +23,7 @@ import { CircleAlert, CircleCheck, CircleDashed, Download, KeyRound, LoaderCircl
 import { showToast } from "./kit/toasts";
 
 export interface CardActions {
+  location?: ReactNode;
   onSaveKey: (key: string) => Promise<void>;
   onClearKey: () => Promise<void>;
   /** `null` goes back to the usual address. Answers with the address now in use. */
@@ -123,11 +125,12 @@ export function ProviderCard(props: {
 
       {program ? (
         <div className="provider-body">
+          {actions.location}
           {status?.installed === false && (
             <>
               {installKind && actions.onInstall && (
                 <div className="provider-field">
-                  <p>It is not installed yet. Noon can install it for you, with no terminal.</p>
+                  <p>Noon could not locate this program. Choose an existing installation or install it here with no terminal.</p>
                   <div className="row">
                     <button
                       type="button"
@@ -392,7 +395,7 @@ export function ProviderCard(props: {
 }
 
 /** Claude Code among the tiles: pressing it fixes what is missing, and when it is ready there is nothing to press. */
-function ClaudeTile(props: { status: ClaudeStatus | null; onPress: () => void }) {
+function ClaudeTile(props: { status: ClaudeStatus | null; onPress: () => void; details?: ReactNode; expanded?: boolean }) {
   const state = claudeReadiness(props.status);
   const StateIcon = STATE_ICON[state.tone];
   const body = (
@@ -418,7 +421,7 @@ function ClaudeTile(props: { status: ClaudeStatus | null; onPress: () => void })
           : undefined;
   return (
     <li>
-      {state.tone === "good" ? (
+      {state.tone === "good" && !props.details ? (
         <div className="provider-tile" data-provider="claude" data-state={state.tone} data-static="">
           {body}
         </div>
@@ -428,8 +431,9 @@ function ClaudeTile(props: { status: ClaudeStatus | null; onPress: () => void })
           className="provider-tile"
           data-provider="claude"
           data-state={state.tone}
-          title={title}
-          disabled={!props.status}
+          title={props.details ? "Claude Code settings" : title}
+          aria-expanded={props.expanded}
+          disabled={!props.status && !props.details}
           onClick={props.onPress}
         >
           {body}
@@ -554,7 +558,7 @@ export function ProviderList(props: {
   /** The provider shown open at first. */
   open?: ProviderId | null;
   /** Claude Code as a tile of its own, first among the programs: for a person who has not set anything up. */
-  claude?: { status: ClaudeStatus | null; onPress: () => void };
+  claude?: { status: ClaudeStatus | null; onPress: () => void; details?: ReactNode };
   /** Adds a service, and answers with its provider so that it can be shown. */
   onAdd?: (typed: NewService) => Promise<ProviderId> | void;
 }) {
@@ -570,7 +574,8 @@ export function ProviderList(props: {
             {group.title} <span className="hint">{group.about}</span>
           </h3>
           <ul className="provider-tiles">
-            {group.id === "program" && props.claude && <ClaudeTile {...props.claude} />}
+            {group.id === "program" && props.claude && <ClaudeTile {...props.claude} expanded={picked === "claude"}
+              onPress={props.claude.details ? () => { setAdding(false); setPicked(picked === "claude" ? null : "claude"); } : props.claude.onPress} />}
             {group.members.map((info) => {
               const state = readiness(info, props.statuses?.find((s) => s.id === info.id));
               const StateIcon = STATE_ICON[state.tone];
@@ -633,6 +638,14 @@ export function ProviderList(props: {
             />
           )}
           {/* It opens under its own group, so it is where the eyes already are. */}
+          {group.id === "program" && picked === "claude" && props.claude?.details && (
+            <section className="provider" aria-label="Claude Code">
+              <div className="provider-body">
+                {props.actions(providerInfo("claude")).location}
+                {props.claude.details}
+              </div>
+            </section>
+          )}
           {opened && group.members.includes(opened) && (
             <ProviderCard
               key={opened.id}
@@ -658,7 +671,7 @@ export function Providers(props: {
   /** Answers, when it can, once the change is on disk. */
   onChange: (patch: Partial<Settings>) => Promise<unknown> | void;
   /** Claude Code as a tile too, when this is where a new person connects their first model. */
-  claude?: { status: ClaudeStatus | null; onPress: () => void };
+  claude?: { status: ClaudeStatus | null; onPress: () => void; details?: ReactNode };
   /** Told what each provider is like, every time it is looked at again. */
   onStatuses?: (found: ProviderStatus[]) => void;
 }) {
@@ -666,16 +679,65 @@ export function Providers(props: {
   const [statuses, setStatuses] = useState<ProviderStatus[] | null>(null);
   const [installing, setInstalling] = useState<InstallKind | null>(null);
 
-  const load = () =>
-    api.providerStatus().then((found) => {
+  const request = useRef(0);
+  const [lists, setLists] = useState<Record<string, string[]>>({});
+  const load = async () => {
+    const id = ++request.current;
+    await api.providerStatus(true).then((found) => {
+      if (id !== request.current) return;
+      setLists({});
+      for (const cli of found.filter(one => one.installed && one.id !== "claude" && !one.diagnostic || ["ollama", "lmstudio"].includes(one.id))) {
+        api.providerCatalog(cli.id).then(models => {
+          if (id === request.current) setLists(prev => ({...prev, [cli.id]: models.map(m => m.id)}));
+        }, () => {});
+      }
       setStatuses(found);
       props.onStatuses?.(found);
     }, say);
+  };
   useEffect(() => {
     void load();
+    return () => { ++request.current; };
   }, []);
 
+  const choose = async (id: string, what: "file" | "folder" | "auto" | "refresh") => {
+    if (what !== "refresh") {
+      const path = what === "auto" ? null : what === "folder" ? await api.pickFolder("") : await api.pickProgram();
+      if (!path && what !== "auto") return;
+      if (id === "claude") await onChange({ claudePath: path });
+      else {
+        const paths = {...settings.programPaths};
+        if (path) paths[id] = path;
+        else delete paths[id];
+        await onChange({ programPaths: paths });
+      }
+    }
+    if (id === "claude") props.claude?.onPress();
+    await load();
+  };
+
+  const location = (id: string) => {
+    const status = statuses?.find(one => one.id === id);
+    const chosen = id === "claude" ? settings.claudePath : settings.programPaths?.[id];
+    const models = id === "claude" ? claudeModels().map(one => one.name) : lists[id];
+    return <div className="provider-field">
+      <span className="hint">{status?.source ?? (chosen ? "Settings" : "Automatic detection")} {status?.version}</span>
+      <code className="selectable block" style={{overflowWrap:"anywhere"}}>{status?.location ?? chosen}</code>
+      {status?.diagnostic && <p className="hint" role="status">{status.diagnostic}</p>}
+      <div className="row" style={{flexWrap:"wrap"}}>
+        {(["folder", "file", "auto", "refresh"] as const).map(what =>
+          <button key={what} type="button" className="btn btn-small" onClick={() => void choose(id, what).catch(say)}>
+            {{folder:"Choose folder", file:"Choose file", auto:"Detect automatically", refresh:"Refresh"}[what]}
+          </button>)}
+      </div>
+      {status?.installed && !!models?.length && <details><summary>Model catalog ({models.length})</summary>
+        <p className="hint selectable">{models.join(", ")}</p>
+      </details>}
+    </div>;
+  };
+
   const actions = (info: ProviderInfo): CardActions => ({
+    location: info.reach === "program" ? location(info.id) : null,
     onSaveKey: async (key) => {
       await api.providerKeySave(info.id, key);
       await load();
@@ -688,7 +750,8 @@ export function Providers(props: {
     onSaveAddress: async (address) => {
       const { [info.id]: _gone, ...rest } = settings.providerAddresses;
       const kept = address === null ? null : await api.providerAddressCheck(info.id, address);
-      onChange({ providerAddresses: kept === null ? rest : { ...rest, [info.id]: kept } });
+      await onChange({ providerAddresses: kept === null ? rest : { ...rest, [info.id]: kept } });
+      await load();
       return kept ?? statuses?.find((one) => one.id === info.id)?.defaultAddress ?? "";
     },
     onFindModels: async () => {
@@ -748,7 +811,7 @@ export function Providers(props: {
     <>
       <ProviderList
         statuses={shown ?? null}
-        models={settings.providerModels}
+        models={{ ...settings.providerModels, ...lists }}
         defaultModel={settings.defaultModel}
         actions={actions}
         claude={props.claude}

@@ -4,7 +4,6 @@ export const SECTIONS = [
   { id: "appearance", name: "Appearance" },
   { id: "defaults", name: "Folders and defaults" },
   { id: "notifications", name: "Notifications" },
-  { id: "claude", name: "Claude Code" },
   { id: "providers", name: "Other models" },
   { id: "accounts", name: "Accounts" },
   { id: "spending", name: "Spending" },

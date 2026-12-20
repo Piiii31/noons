@@ -274,13 +274,13 @@ describe("which model lists the pickers fetch", () => {
     expect(catalogsToFetch([status("openrouter", { hasKey: true })], ["openrouter"])).toEqual([]);
   });
 
-  it("asks a server on this computer when a model of it is in use", () => {
+  it("discovers local servers before their models are selected", () => {
     const statuses = [status("ollama", { needsKey: false }), status("lmstudio", { needsKey: false })];
-    expect(catalogsToFetch(statuses, [], ["ollama"])).toEqual(["ollama"]);
-    expect(catalogsToFetch(statuses, ["ollama"], ["ollama"])).toEqual([]);
+    expect(catalogsToFetch(statuses, [])).toEqual(["ollama", "lmstudio"]);
+    expect(catalogsToFetch(statuses, ["ollama"], ["ollama"])).toEqual(["lmstudio"]);
   });
 
-  it("leaves out servers that need no key and programs that are not installed", () => {
+  it("includes local servers but skips missing programs", () => {
     expect(
       catalogsToFetch(
         [
@@ -289,7 +289,7 @@ describe("which model lists the pickers fetch", () => {
         ],
         [],
       ),
-    ).toEqual([]);
+    ).toEqual(["ollama"]);
   });
 });
 

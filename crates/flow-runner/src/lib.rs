@@ -31,7 +31,7 @@ pub use limit::{
     of_error, of_result, unix_now, wait_for, AccountChange, Limit, LimitChoice, LimitGate, Paused,
     RateLimit, Spend, Switch, DEFAULT_WAIT,
 };
-pub use locate::{locate, locate_in, Places};
+pub use locate::{locate, locate_in, resolve_cli, Places, ResolvedCli};
 pub use models::{cheapest, ModelInfo};
 pub use preflight::{
     check, is_removed_app, preflight, Approver, Checkpoint, Kept, PreflightError, Ready,

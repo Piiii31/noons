@@ -8,7 +8,6 @@ use std::net::ToSocketAddrs;
 use std::path::Path;
 use std::sync::Arc;
 
-use flow_agent::cli::find_program;
 use flow_agent::probe;
 pub use flow_agent::probe::{ModelInfo, Tested, ToolSkill};
 use flow_agent::{AgentEngine, AnyChat, AnyEngine, Keys, Listed, Memory, Prices, Rooms, Search};
@@ -296,6 +295,8 @@ pub fn program_signed_in(
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderStatus {
+    #[serde(flatten)]
+    pub detection: Detection,
     pub id: String,
     /// `program` for one that Noon starts, `server` for one it asks.
     pub reach: &'static str,
@@ -330,14 +331,22 @@ pub fn statuses(
         .map(|provider| {
             let found = find_key_with(vault, provider, env);
             let server = provider.reach() == Reach::Server;
-            let installed = match provider {
-                Provider::Claude => Some(settings.claude_program().is_ok()),
-                Provider::Gemini | Provider::Codex => Some(find_program(provider).is_ok()),
-                _ => None,
-            };
+            let mut detection = Detection::default();
+            let installed = (!server).then(|| match settings.resolve_program(provider) {
+                Ok(cli) => {
+                    detection.location = Some(cli.path);
+                    detection.source = Some(cli.source);
+                    true
+                }
+                Err(error) => {
+                    detection.diagnostic = Some(error);
+                    false
+                }
+            });
             let address = address_of(settings, provider);
             let default_address = server.then(|| usual_address(settings, provider)).flatten();
             ProviderStatus {
+                detection,
                 id: provider.id().into(),
                 reach: if server { "server" } else { "program" },
                 installed,
@@ -537,6 +546,11 @@ where
     let search = search_of(&vault);
     let mut engine = AgentEngine::new(keys_with(vault, from_environment));
     engine.search = search;
+    for provider in [Provider::Gemini, Provider::Codex] {
+        if let Some(path) = settings.program_paths.get(provider.id()) {
+            engine.program_paths.insert(provider, path.clone());
+        }
+    }
     for provider in all(settings) {
         if let Some(address) = address_of(settings, provider) {
             engine.addresses.insert(provider, address);
@@ -664,8 +678,8 @@ fn googles_list(vault: &dyn Vault, env: impl Fn(&str) -> Option<String>) -> Opti
 }
 
 /// What Codex says the person's account has, when it is there and can say.
-fn codexs_list() -> Option<Vec<ModelInfo>> {
-    let program = find_program(Provider::Codex).ok()?;
+fn codexs_list(settings: &Settings) -> Option<Vec<ModelInfo>> {
+    let program = settings.resolve_program(Provider::Codex).ok()?.path;
     let live = probe::codex_list(&program, std::time::Duration::from_secs(15)).ok()?;
     let list = program_models::merged(Provider::Codex, live);
     (!list.is_empty()).then_some(list)
@@ -678,7 +692,7 @@ pub fn catalog_of(
     provider: Provider,
 ) -> Result<Vec<ModelInfo>, String> {
     if provider == Provider::Codex {
-        if let Some(list) = codexs_list() {
+        if let Some(list) = codexs_list(settings) {
             return Ok(list);
         }
     }
@@ -703,4 +717,31 @@ pub fn test_of(
         return Err("Save a key first.".into());
     }
     probe::test_model(provider, &address, key.as_deref(), model)
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Detection {
+    pub location: Option<std::path::PathBuf>,
+    pub source: Option<&'static str>,
+    pub version: Option<String>,
+    pub diagnostic: Option<String>,
+}
+
+/// Only the interactive inventory pays the cost of starting CLIs.
+pub fn inspect_programs(statuses: &mut [ProviderStatus]) {
+    std::thread::scope(|scope| {
+        for status in statuses {
+            if let Some(path) = status.detection.location.clone() {
+                scope.spawn(move || match crate::claude_status::version(&path) {
+                    Some(version) => status.detection.version = Some(version),
+                    None => {
+                        status.detection.diagnostic = Some(
+                            "Version check failed or timed out. Check the executable and refresh."
+                                .into(),
+                        )
+                    }
+                });
+            }
+        }
+    });
 }

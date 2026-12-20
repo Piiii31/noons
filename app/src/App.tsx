@@ -680,7 +680,7 @@ export function App() {
   const fixClaude = () => {
     if (claude.status?.state === "notFound" && !settings.claudePath) setAsk({ kind: "install", install: "claude" });
     else if (claude.status?.state === "signedOut") signInToClaude();
-    else setView("settings");
+    else openOtherModels();
   };
   const claudeBanner = (
     <ClaudeBanner
@@ -2040,7 +2040,8 @@ export function App() {
             onChange={updateSettings}
             onPickFolder={pickFolder}
             claude={claudeBanner}
-            onChooseClaude={chooseClaude}
+            claudeState={claude.status}
+            onCheckClaude={claude.check}
             onProviders={(found) => {
               setProviders(usesOfProviders(found));
               setProviderStatuses(found);

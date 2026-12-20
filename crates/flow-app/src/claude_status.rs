@@ -104,13 +104,22 @@ fn ask(program: &Path, args: &[&str], config_dir: Option<&Path>) -> Option<Strin
         command.creation_flags(CREATE_NO_WINDOW);
     }
     let mut child = command.spawn().ok()?;
-    let mut stdout = child.stdout.take()?;
+    let stdout = child.stdout.take()?;
     // Read aside, so that a long answer cannot fill the pipe and stall.
     let reader = thread::spawn(move || {
         let mut text = String::new();
-        stdout.read_to_string(&mut text).ok().map(|_| text)
+        stdout
+            .take(64 * 1024)
+            .read_to_string(&mut text)
+            .ok()
+            .map(|_| text)
     });
-    let deadline = Instant::now() + PATIENCE;
+    let deadline = Instant::now()
+        + if args == ["--version"] {
+            Duration::from_secs(6)
+        } else {
+            PATIENCE
+        };
     while child.try_wait().ok()?.is_none() {
         if Instant::now() > deadline {
             let _ = child.kill();
@@ -119,5 +128,19 @@ fn ask(program: &Path, args: &[&str], config_dir: Option<&Path>) -> Option<Strin
         }
         thread::sleep(Duration::from_millis(25));
     }
+    while !reader.is_finished() {
+        if Instant::now() >= deadline {
+            return None;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
     reader.join().ok().flatten()
+}
+
+pub(crate) fn version(program: &Path) -> Option<String> {
+    let said = ask(program, &["--version"], None)?;
+    let first = said
+        .lines()
+        .find(|s| s.contains(|c: char| c.is_ascii_digit()))?;
+    Some(first.trim().chars().take(100).collect())
 }
