@@ -160,6 +160,8 @@ export function featuredModels(list: ModelInfo[], keep: string[], most: number):
   for (const model of list) {
     if (!model.free && model.tools === true && KNOWN_MAKERS.has(makerOf(model.id) ?? "")) add(model);
   }
+  // A list that says neither leaves nothing to go by, and a menu is not left empty.
+  if (out.length === 0) for (const model of list) if (model.tools !== false) add(model);
   return out;
 }
 
@@ -199,7 +201,7 @@ export function aboutWords(model: ModelInfo): string {
   return parts.filter(Boolean).join(" · ");
 }
 
-/** Gemini, Codex and OpenCode, where they are installed. Claude's models are listed apart. */
+/** Gemini and Codex, where they are installed. Claude's models are listed apart. */
 function installedPrograms(statuses: ProviderStatus[]): Searchable[] {
   return PROVIDERS.filter((info) => info.reach === "program" && info.id !== "claude").flatMap((info) =>
     statuses.some((status) => status.id === info.id && status.installed === true)
@@ -259,7 +261,6 @@ const PASSES: Partial<Record<ProviderId, string[]>> = {
   claude: ["text", "image", "pdf"],
   gemini: ["text", "image", "pdf", "audio", "video"],
   codex: ["text", "image"],
-  opencode: ["text", "image", "pdf"],
 };
 const NOON_PASSES = ["text", "image"];
 

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { api, type ProviderAccountsView } from "../api";
 import {
-  KEYED,
+  keyedProviders,
   accountsOf,
   suggestedNames,
   withAccounts,
@@ -26,8 +26,9 @@ interface ListProps {
  */
 export function ProviderAccountList({ views, onAdd, onUse, onRemove }: ListProps) {
   const groups = withAccounts(views);
-  const firstEmpty = KEYED.find((id) => (accountsOf(views, id)?.accounts.length ?? 0) === 0);
-  const [provider, setProvider] = useState<ProviderId>(firstEmpty ?? KEYED[0]!);
+  const keyed = keyedProviders();
+  const firstEmpty = keyed.find((id) => (accountsOf(views, id)?.accounts.length ?? 0) === 0);
+  const [provider, setProvider] = useState<ProviderId>(firstEmpty ?? keyed[0]!);
   const [name, setName] = useState("");
   const [key, setKey] = useState("");
   const [busy, setBusy] = useState(false);
@@ -119,7 +120,7 @@ export function ProviderAccountList({ views, onAdd, onUse, onRemove }: ListProps
             value={provider}
             onChange={(e) => setProvider(e.target.value as ProviderId)}
           >
-            {KEYED.map((id) => (
+            {keyed.map((id) => (
               <option key={id} value={id}>
                 {providerInfo(id).label}
               </option>
@@ -166,7 +167,7 @@ export function ProviderAccountList({ views, onAdd, onUse, onRemove }: ListProps
         </div>
       </form>
       <p className="hint">
-        Gemini, Codex and OpenCode sign in inside their own programs, so each keeps one account.
+        Gemini and Codex sign in inside their own programs, so each keeps one account.
         Claude Code accounts are above.
       </p>
     </div>

@@ -39,7 +39,7 @@ describe("the steps to set Noon up", () => {
 
   it("says in the first step where a model can come from", () => {
     const first = setupSteps({ ...all, claude: { state: "notFound" } })[0];
-    for (const word of [/Claude Code/, /Gemini/, /Codex/, /OpenCode/, /on this computer/, /key/, /free/]) expect(first.about).toMatch(word);
+    for (const word of [/Claude Code/, /Gemini/, /Codex/, /on this computer/, /key/, /free/]) expect(first.about).toMatch(word);
   });
 
   it("offers a button for each thing still to do", () => {

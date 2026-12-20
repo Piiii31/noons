@@ -26,10 +26,10 @@ use crate::memory::Memory;
 use crate::permit::{Rules, Verdict};
 use crate::pictures;
 use crate::price::Prices;
-use crate::probe::{explain_model, tools_refused, ModelInfo};
+use crate::probe::{self, explain_model, tools_refused, ModelInfo};
 use crate::repair::{known_name, repair_json, written_calls};
 use crate::skills;
-use crate::tools::{self, BUILT_IN};
+use crate::tools::{self, Search, BUILT_IN};
 use crate::wire::{self, Ask, Call, Turn, Usage, WireError};
 use crate::words;
 
@@ -88,6 +88,8 @@ pub struct AgentEngine {
     pub context_tokens: usize,
     /// What the providers' lists say of each model's room, which may be less.
     pub rooms: Rooms,
+    /// The web search, when the person saved a key for it.
+    pub search: Option<Search>,
 }
 
 /// The least room a model is taken to have, whatever its list says.
@@ -123,6 +125,7 @@ impl AgentEngine {
             memory: None,
             context_tokens: 32_000,
             rooms: Rooms::default(),
+            search: None,
         }
     }
 
@@ -203,26 +206,31 @@ impl AgentEngine {
         if provider.reach() != Reach::Server {
             return Err(format!(
                 "{} is not a server Noon can talk to by itself",
-                provider.id()
+                provider.word()
             ));
         }
         let model = target.model.ok_or_else(|| {
             format!(
                 "Choose a model for {}, such as {}:model-name.",
-                provider.id(),
+                provider.word(),
                 provider.id()
             )
+        })?;
+        // A flow can come from another computer, with a service that is not here.
+        let address = self.address(provider).ok_or_else(|| match provider {
+            Provider::Custom(_) => format!(
+                "This step uses a service called {}, which is not added here. Add it in Settings, under Other models.",
+                provider.word()
+            ),
+            _ => "there is no address for this provider".to_string(),
         })?;
         let key = (self.keys)(provider).filter(|key| !key.trim().is_empty());
         if provider.needs_key() && key.is_none() {
             return Err(format!(
                 "There is no API key for {}. Add one in Settings, under Other models.",
-                provider.id()
+                provider.word()
             ));
         }
-        let address = self
-            .address(provider)
-            .ok_or_else(|| "there is no address for this provider".to_string())?;
         let context = self.room(provider, &model);
         Ok(Setup {
             provider,
@@ -233,12 +241,38 @@ impl AgentEngine {
         })
     }
 
+    /// Reads an added service's list, when what it asks for this model is not known
+    /// yet: its price and how much it reads are nowhere else. A list that cannot be
+    /// had leaves the model counted high.
+    async fn learn(&self, model: Option<&str>) {
+        let target = split_model(model);
+        let provider = target.provider;
+        let Some(model) = target.model else { return };
+        if !self.prices.unread(provider, &model) {
+            return;
+        }
+        let Some(address) = self.address(provider) else {
+            return;
+        };
+        let key = (self.keys)(provider).filter(|key| !key.trim().is_empty());
+        if key.is_none() {
+            return;
+        }
+        let asked =
+            tokio::task::spawn_blocking(move || probe::catalog(provider, &address, key.as_deref()));
+        if let Ok(Ok(list)) = asked.await {
+            self.rooms.note(provider, &list);
+            self.prices.listed.note(provider, &list);
+        }
+    }
+
     pub(crate) async fn work(
         &self,
         req: ClaudeRequest,
         events: UnboundedSender<ClaudeEvent>,
         talk: Option<&Talk>,
     ) -> Result<NodeResult, EngineError> {
+        self.learn(req.model.as_deref()).await;
         let setup = match self.setup(&req) {
             Ok(setup) => setup,
             Err(text) => return Ok(failed("error_during_execution", text)),
@@ -256,7 +290,8 @@ impl AgentEngine {
             req.restricted,
             &req.cwd,
             &allowed,
-        );
+        )
+        .searching(self.search.clone());
         let (pool, problems) = if req.json_schema.is_some() {
             (Pool::default(), Vec::new())
         } else {
@@ -541,6 +576,9 @@ impl AgentEngine {
                         args::note_unknown(answer, &call.name, &found.unknown, &found.valid)
                     }
                 };
+                if result.starts_with("Error:") {
+                    let _ = events.send(ClaudeEvent::ToolFailed);
+                }
                 messages
                     .push(json!({ "role": "tool", "tool_call_id": call.id, "content": result }));
                 // A plan the person approved gives the model its tools, for the rest of
@@ -552,7 +590,8 @@ impl AgentEngine {
                         req.restricted,
                         &req.cwd,
                         &allowed,
-                    );
+                    )
+                    .searching(self.search.clone());
                     definitions = tools_offered(&rules, &pool, &req, talk);
                     schemas = schemas_of(&definitions);
                     known = names_of(&definitions);

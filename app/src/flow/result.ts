@@ -11,7 +11,7 @@ export function finalSteps(graph: Graph): string[] {
   return graph.nodes.map((node) => node.id).filter((id) => !feeding.has(id));
 }
 
-export type Fix = "settings" | "login" | "limit" | "retry" | "token" | "provider" | "program";
+export type Fix = "settings" | "login" | "limit" | "retry" | "provider" | "program";
 
 type Words = string | ((found: RegExpMatchArray) => string);
 
@@ -39,9 +39,13 @@ const KNOWN: [RegExp, Fix, Words][] = [
   [/claude took longer than/i, "retry", "Claude took too long and was stopped."],
   [/ended without a result/i, "retry", "Claude stopped without an answer."],
   [/overloaded|rate.?limit|API Error: (429|5\d\d)/i, "retry", "Claude is busy, or a usage limit was reached."],
-  [/GitHub's limit for requests/i, "token", "GitHub's limit for requests is used up."],
   [
-    /no API key for|refused the key|could not reach the server|(Gemini CLI|Codex CLI|OpenCode) is not installed/i,
+    /^GitHub asks for a wait.*?about (\d+) minute/i,
+    "retry",
+    (found) => `GitHub asks for a wait. Try again in about ${found[1]} minute(s).`,
+  ],
+  [
+    /no API key for|refused the key|could not reach the server|(Gemini CLI|Codex CLI) is not installed|was removed from Noon/i,
     "provider",
     "The model for this step is not ready.",
   ],

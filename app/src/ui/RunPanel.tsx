@@ -62,7 +62,6 @@ const FIX: Record<Fix, string> = {
   login: "Open Settings",
   limit: "Change the limit",
   retry: "Run again",
-  token: "Open Settings",
   provider: "Set up the model",
   program: "Set up the program",
 };

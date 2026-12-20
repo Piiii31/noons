@@ -1,5 +1,6 @@
 import { getVersion } from "@tauri-apps/api/app";
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { isService } from "../flow/providers";
 import { api, type ProviderStatus } from "../api";
 import { WAIT_CHOICES } from "../flow/limits";
 import { COSTS, DEFAULTS, type Settings as Chosen } from "../flow/settings";
@@ -7,6 +8,7 @@ import { Accounts } from "../ui/Accounts";
 import { ProviderAccountsPanel } from "../ui/ProviderAccounts";
 import { Dialog } from "../ui/Dialog";
 import { Providers } from "../ui/Providers";
+import { SearchKey } from "../ui/SearchKey";
 import { NumberField } from "../ui/fields";
 import { AUTOMATIC_READER, ModelPicker } from "../ui/pickers";
 import { GithubConnect } from "../ui/GithubConnect";
@@ -45,7 +47,8 @@ interface Props {
   settings: Chosen;
   /** Where steps work, chosen or not. */
   folder: string;
-  onChange: (patch: Partial<Chosen>) => void;
+  /** Answers, when it can, once the change is on disk. */
+  onChange: (patch: Partial<Chosen>) => Promise<unknown> | void;
   onPickFolder: () => void;
   /** What the app says about Claude Code. */
   claude: ReactNode;
@@ -80,6 +83,8 @@ const icon = (Icon: IconType) => <Icon size={19} aria-hidden="true" />;
 export function Settings({ settings, folder, onChange, onPickFolder, claude, onChooseClaude, onProviders, at, onArrived }: Props) {
   const [version, setVersion] = useState("");
   const [asking, setAsking] = useState<"history" | "reset" | null>(null);
+  // The added services as the app has them: the key list is read again when they change.
+  const [added, setAdded] = useState("");
   const [active, setActive] = useState<string>(SECTIONS[0].id);
   const page = useRef<HTMLElement>(null);
   /** A section chosen from the list stays pointed at until the person scrolls on their own. */
@@ -309,11 +314,19 @@ export function Settings({ settings, folder, onChange, onPickFolder, claude, onC
           <SectionCard
             id="providers"
             title="Other models"
-            about="Gemini, Codex, OpenCode, models on this computer, or your own key. Pick one to set it up."
+            about="Gemini, Codex, models on this computer, or your own key. Pick one to set it up."
             icon={icon(Cpu)}
             tone="rose"
           >
-            <Providers settings={settings} onChange={onChange} onStatuses={onProviders} />
+            <Providers
+              settings={settings}
+              onChange={onChange}
+              onStatuses={(found) => {
+                setAdded(found.flatMap((one) => (isService(one.id) ? [one.id] : [])).join());
+                onProviders?.(found);
+              }}
+            />
+            <SearchKey />
           </SectionCard>
 
           <SectionCard
@@ -326,7 +339,8 @@ export function Settings({ settings, folder, onChange, onPickFolder, claude, onC
             <h3 className="accounts-title">Claude Code</h3>
             <Accounts />
             <h3 className="accounts-title">Other companies</h3>
-            <ProviderAccountsPanel />
+            {/* Read again when a service is added or removed. */}
+            <ProviderAccountsPanel key={added} />
             <SettingRow
               label="Waiting for a limit"
               hint="A run nobody watches, like a schedule, waits this long, then stops and keeps its work."
@@ -398,7 +412,7 @@ export function Settings({ settings, folder, onChange, onPickFolder, claude, onC
           <SectionCard
             id="github"
             title="GitHub"
-            about="Publish flows as a link, and find skills without waiting."
+            about="Only for publishing a flow as a link. Skills and programs are found without it."
             icon={<GithubMark size={18} />}
             tone="lime"
           >

@@ -131,3 +131,66 @@ fn a_chosen_claude_program_is_used_and_a_missing_one_is_explained() {
         "{error}"
     );
 }
+
+#[test]
+fn models_of_a_removed_provider_are_let_go_and_the_rest_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("settings.json"),
+        r#"{
+            "theme": "dark",
+            "defaultModel": "opencode:opencode/big-pickle",
+            "readingModel": "opencode:",
+            "favoriteModels": ["opencode:openai/gpt-5", "ollama:qwen3:8b"],
+            "providerModels": {"opencode": ["openai/gpt-5"], "ollama": ["qwen3:8b"]}
+        }"#,
+    )
+    .unwrap();
+
+    let settings = Settings::load(dir.path());
+
+    assert_eq!(settings.theme, Theme::Dark);
+    assert_eq!(settings.default_model, Settings::default().default_model);
+    assert_eq!(settings.reading_model, None);
+    assert_eq!(settings.favorite_models, ["ollama:qwen3:8b"]);
+    assert_eq!(
+        settings.provider_models.keys().collect::<Vec<_>>(),
+        ["ollama"]
+    );
+}
+
+#[test]
+fn an_added_service_is_kept_and_what_names_one_that_is_gone_is_let_go() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("settings.json"),
+        r#"{
+            "services": [{"name": "inferway", "label": "Inferway", "address": "https://api.inferway.ai/v1"}],
+            "defaultModel": "custom.inferway:qwen/q",
+            "readingModel": "custom.gone:a/b",
+            "favoriteModels": ["custom.gone:a/b", "custom.inferway:qwen/q", "sonnet"],
+            "providerModels": {"custom.gone": ["a/b"], "custom.inferway": ["qwen/q"]}
+        }"#,
+    )
+    .unwrap();
+
+    let settings = Settings::load(dir.path());
+
+    assert_eq!(settings.services[0].label, "Inferway");
+    assert_eq!(
+        settings.default_model.as_deref(),
+        Some("custom.inferway:qwen/q")
+    );
+    assert_eq!(settings.reading_model, None);
+    assert_eq!(
+        settings.favorite_models,
+        ["custom.inferway:qwen/q", "sonnet"]
+    );
+    assert_eq!(
+        settings.provider_models.keys().collect::<Vec<_>>(),
+        ["custom.inferway"]
+    );
+
+    settings.save(dir.path()).unwrap();
+    assert_eq!(Settings::load(dir.path()), settings);
+}

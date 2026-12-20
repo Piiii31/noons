@@ -1,5 +1,5 @@
 //! The command-line agents of other companies, run like Claude Code is: Gemini
-//! CLI, Codex CLI and OpenCode. Each has its own sign-in and its own tools. They are
+//! CLI and Codex CLI. Each has its own sign-in and its own tools. They are
 //! started with the prompt on their input and their events are read from their
 //! output, one JSON line at a time.
 //!
@@ -240,119 +240,6 @@ impl Dialect for Codex {
     }
 }
 
-/// OpenCode, run with `run --format json`. It prints one event per line: whole
-/// pieces of text, finished tool calls and the end of each step with its cost.
-#[derive(Default)]
-pub struct OpenCode {
-    text: String,
-    announced: bool,
-    usage: (u64, u64),
-    cost: f64,
-    steps: u32,
-    failure: Option<String>,
-}
-
-/// OpenCode writes its tools in lower case. They are shown by the names Claude's have.
-fn opencode_tool(name: &str) -> String {
-    match name {
-        "read" => "Read".into(),
-        "write" => "Write".into(),
-        "edit" | "patch" | "multiedit" => "Edit".into(),
-        "bash" => "Bash".into(),
-        "glob" => "Glob".into(),
-        "grep" => "Grep".into(),
-        "list" => "LS".into(),
-        "webfetch" => "WebFetch".into(),
-        "websearch" => "WebSearch".into(),
-        "task" => "Task".into(),
-        "todowrite" => "TodoWrite".into(),
-        other => other.into(),
-    }
-}
-
-impl Dialect for OpenCode {
-    fn line(&mut self, line: &str) -> Reading {
-        let mut reading = Reading::default();
-        let Ok(said) = serde_json::from_str::<Value>(line) else {
-            return reading;
-        };
-        if let Some(id) = said["sessionID"].as_str() {
-            reading.session = Some(id.into());
-            if !self.announced {
-                self.announced = true;
-                reading.events.push(ClaudeEvent::Init {
-                    session_id: id.into(),
-                });
-            }
-        }
-        let part = &said["part"];
-        match said["type"].as_str() {
-            Some("text") => {
-                if let Some(words) = part["text"].as_str().filter(|words| !words.is_empty()) {
-                    if !self.text.is_empty() {
-                        self.text.push_str("\n\n");
-                    }
-                    self.text.push_str(words);
-                    reading.events.push(ClaudeEvent::TextDelta(words.into()));
-                }
-            }
-            Some("tool_use") => {
-                // Words before a tool call were the agent thinking aloud.
-                self.text.clear();
-                reading.events.push(ClaudeEvent::ToolUse {
-                    name: opencode_tool(part["tool"].as_str().unwrap_or("tool")),
-                    input: part["state"]["input"].clone(),
-                });
-            }
-            Some("step_finish") => {
-                self.steps += 1;
-                let tokens = &part["tokens"];
-                self.usage.0 += number(&tokens["input"]);
-                self.usage.1 += number(&tokens["output"]);
-                self.cost += part["cost"].as_f64().unwrap_or(0.0);
-            }
-            Some("error") => {
-                let error = &said["error"];
-                self.failure = error["data"]["message"]
-                    .as_str()
-                    .or_else(|| error["message"].as_str())
-                    .or_else(|| error["name"].as_str())
-                    .map(str::to_string)
-                    .or_else(|| Some("OpenCode reported an error".into()));
-            }
-            _ => {}
-        }
-        reading
-    }
-
-    fn result(&mut self) -> Option<NodeResult> {
-        // Nothing said and nothing wrong: the output was not what this reads.
-        if self.failure.is_none() && self.text.is_empty() && self.steps == 0 {
-            return None;
-        }
-        let failed = self.failure.is_some() && self.text.is_empty();
-        let text = if failed {
-            self.failure.take().unwrap_or_default()
-        } else {
-            self.text.trim().to_string()
-        };
-        Some(NodeResult {
-            subtype: if failed {
-                "error_during_execution"
-            } else {
-                "success"
-            }
-            .into(),
-            is_error: failed,
-            text,
-            input_tokens: self.usage.0,
-            output_tokens: self.usage.1,
-            cost_usd: self.cost,
-            ..Default::default()
-        })
-    }
-}
-
 /// The arguments for Gemini CLI. The prompt goes on its input, not here.
 pub fn gemini_args(req: &ClaudeRequest, model: Option<&str>, resume: Option<&str>) -> Vec<String> {
     let mut args = vec!["--output-format".to_string(), "stream-json".into()];
@@ -423,57 +310,11 @@ fn may_change(req: &ClaudeRequest) -> bool {
     })
 }
 
-/// An agent Noon describes to OpenCode: it reads and searches, and cannot write, run a
-/// command or hand work to another agent. It is not `plan`, which tells the model that the
-/// person has plan mode on, so that the model then refuses to do anything at all.
-const OPENCODE_AGENT: &str = "noon";
-const OPENCODE_CONFIG: &str = r#"{"agent":{"noon":{"mode":"primary","permission":{"edit":"deny","bash":"deny","task":"deny"}}}}"#;
-
-/// What OpenCode needs in its environment to know the agent `args` name.
-pub fn opencode_env(args: &[String]) -> Vec<(&'static str, String)> {
-    let ours = args
-        .windows(2)
-        .any(|w| w[0] == "--agent" && w[1] == OPENCODE_AGENT);
-    match ours {
-        true => vec![("OPENCODE_CONFIG_CONTENT", OPENCODE_CONFIG.to_string())],
-        false => Vec::new(),
-    }
-}
-
-/// The arguments for OpenCode. It cannot ask the person from a step, so what it
-/// may do is decided here: a step that only looks gets Noon's own agent, which
-/// cannot change things, one that is planning gets OpenCode's `plan` agent, and
-/// only an auto step is told to go ahead without asking. The prompt goes on its
-/// input.
-pub fn opencode_args(
-    req: &ClaudeRequest,
-    model: Option<&str>,
-    resume: Option<&str>,
-) -> Vec<String> {
-    let mut args: Vec<String> = vec!["run".into(), "--format".into(), "json".into()];
-    if let Some(model) = model {
-        args.extend(["--model".into(), model.into()]);
-    }
-    if let Some(id) = resume {
-        args.extend(["--session".into(), id.into()]);
-    }
-    match req.mode {
-        StepMode::Auto => args.push("--auto".into()),
-        StepMode::Plan => args.extend(["--agent".into(), "plan".into()]),
-        StepMode::Safe if !may_change(req) => {
-            args.extend(["--agent".into(), OPENCODE_AGENT.into()])
-        }
-        StepMode::Safe => {}
-    }
-    args
-}
-
 /// Where the program asked for is, or why it is not there.
 pub fn find_program(provider: Provider) -> Result<PathBuf, String> {
     let (variable, name, how) = match provider {
         Provider::Gemini => ("FLOWAGENT_GEMINI", "gemini", "Gemini CLI is not installed. Install it with npm install -g @google/gemini-cli, then give it a key from aistudio.google.com as GEMINI_API_KEY."),
         Provider::Codex => ("FLOWAGENT_CODEX", "codex", "Codex CLI is not installed. Install it with npm install -g @openai/codex, then run codex once to sign in."),
-        Provider::OpenCode => ("FLOWAGENT_OPENCODE", "opencode", "OpenCode is not installed. Install it with npm install -g opencode-ai, then run opencode auth login to sign in."),
         _ => return Err("this provider is not a program".into()),
     };
     match std::env::var_os(variable) {
@@ -492,12 +333,10 @@ pub async fn run_program<D: Dialect>(
     hide_window: bool,
     events: &UnboundedSender<ClaudeEvent>,
     session: Option<(&Memory, &str)>,
-    env: Vec<(&'static str, String)>,
 ) -> Result<NodeResult, EngineError> {
     let mut command = Command::new(program);
     command
         .args(args)
-        .envs(env)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -510,8 +349,8 @@ pub async fn run_program<D: Dialect>(
     #[cfg(not(windows))]
     let _ = hide_window;
     if !cwd.as_os_str().is_empty() {
-        // OpenCode believes PWD over the folder it is started in, so say the same in both,
-        // as a shell would. Without it, Noon started from a terminal leaves that
+        // A program may believe PWD over the folder it is started in, so say the same in
+        // both, as a shell would. Without it, Noon started from a terminal leaves that
         // terminal's folder there.
         command.current_dir(cwd).env("PWD", cwd);
     }

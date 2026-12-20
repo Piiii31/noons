@@ -7,7 +7,6 @@ export type ProviderId =
   | "claude"
   | "gemini"
   | "codex"
-  | "opencode"
   | "ollama"
   | "lmstudio"
   | "local"
@@ -16,7 +15,18 @@ export type ProviderId =
   | "openrouter"
   | "deepseek"
   | "groq"
-  | "mistral";
+  | "mistral"
+  /** A service the person added. */
+  | `custom.${string}`;
+
+/** A service the person added, as Settings keeps it. Its key is in the keychain. */
+export interface Service {
+  /** The word after `custom.` in a model name. */
+  name: string;
+  /** What the person calls it. */
+  label: string;
+  address: string;
+}
 
 export interface ProviderInfo {
   id: ProviderId;
@@ -60,15 +70,6 @@ export const PROVIDERS: ProviderInfo[] = [
     needsKey: false,
     about: "OpenAI's Codex CLI, with your own sign-in",
     example: "gpt-5-codex",
-  },
-  {
-    id: "opencode",
-    label: "OpenCode",
-    reach: "program",
-    local: false,
-    needsKey: false,
-    about: "OpenCode, which works with a key of almost any company",
-    example: "anthropic/claude-sonnet-4-5",
   },
   {
     id: "ollama",
@@ -154,8 +155,39 @@ export const PROVIDERS: ProviderInfo[] = [
 ];
 
 const byId = new Map(PROVIDERS.map((provider) => [provider.id, provider]));
+const BUILT_IN = PROVIDERS.length;
 
-export const providerInfo = (id: ProviderId): ProviderInfo => byId.get(id)!;
+/** The same words the Rust side takes for a service's name. */
+const SERVICE_WORD = /^custom\.[a-z0-9][a-z0-9-]{0,39}$/;
+
+/** Whether this is the word for a service the person added. */
+export const isService = (id: string): boolean => SERVICE_WORD.test(id);
+
+const serviceInfo = (id: ProviderId, label: string): ProviderInfo => ({
+  id,
+  label,
+  reach: "server",
+  local: false,
+  needsKey: true,
+  about: "A service you added",
+  example: "model-name",
+});
+
+/** Puts the person's services beside the providers Noon knows, in the order they were added. */
+export function setServices(services: Service[]): void {
+  for (const gone of PROVIDERS.splice(BUILT_IN)) byId.delete(gone.id);
+  for (const service of services) {
+    const id: ProviderId = `custom.${service.name}`;
+    if (!isService(id) || byId.has(id)) continue;
+    const info = serviceInfo(id, service.label.trim() || service.name);
+    PROVIDERS.push(info);
+    byId.set(id, info);
+  }
+}
+
+/** A flow can name a service that is not added here: it is still shown by its word. */
+export const providerInfo = (id: ProviderId): ProviderInfo =>
+  byId.get(id) ?? serviceInfo(id, id.replace(/^custom\./, ""));
 
 export interface Target {
   provider: ProviderId;
@@ -169,7 +201,7 @@ export function splitModel(name: string | undefined): Target {
   const at = text.indexOf(":");
   if (at > 0) {
     const word = text.slice(0, at).toLowerCase();
-    if (byId.has(word as ProviderId)) {
+    if (byId.has(word as ProviderId) || isService(word)) {
       return { provider: word as ProviderId, model: text.slice(at + 1).trim() };
     }
   }
@@ -186,3 +218,9 @@ export const providerOf = (name: string | undefined): ProviderId => splitModel(n
 
 /** Whether a step on this model costs nothing to run. */
 export const isFree = (name: string | undefined): boolean => providerInfo(providerOf(name)).local;
+
+/** A model as it was remembered between starts: empty, so that the usual one is used, when
+ *  it is not a name or its provider is one Noon no longer has. */
+export function keptModel(saved: unknown): string {
+  return typeof saved === "string" && !/^\s*opencode\s*:/i.test(saved) ? saved : "";
+}

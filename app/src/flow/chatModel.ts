@@ -1,7 +1,7 @@
 // What a conversation in the Flow tab can do with the model it talks to. Claude has
 // Claude Code behind it. Every other model works with the files and the flows too, and
-// Noon asks before a change: a model Noon runs itself uses Noon's tools, and Gemini,
-// Codex and OpenCode, which only read by themselves, ask Noon for each change.
+// Noon asks before a change: a model Noon runs itself uses Noon's tools, and Gemini and
+// Codex, which only read by themselves, ask Noon for each change.
 
 import type { ChatMode } from "./chat";
 import { aboutWords, featuredModels, programModels, shortName, type ModelInfo } from "./modelSearch";
@@ -14,7 +14,7 @@ export interface ChatModel {
   name: string;
   /** Claude Code's own features: Auto mode, Remote Control, Chrome, the person's setup. */
   byClaude: boolean;
-  /** Gemini, Codex or OpenCode: a program of its own, with no plan to put to the person. */
+  /** Gemini or Codex: a program of its own, with no plan to put to the person. */
   byProgram: boolean;
 }
 
@@ -24,7 +24,7 @@ export function chatModel(model: string | undefined): ChatModel {
     provider,
     name: providerInfo(provider).label,
     byClaude: provider === "claude",
-    byProgram: provider === "gemini" || provider === "codex" || provider === "opencode",
+    byProgram: provider === "gemini" || provider === "codex",
   };
 }
 

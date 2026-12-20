@@ -26,9 +26,8 @@ describe("what a card says about a provider", () => {
     expect(state).toEqual({ tone: "warn", word: "Not installed" });
     expect(INSTALL.gemini).toContain("npm install -g @google/gemini-cli");
     expect(INSTALL.codex).toContain("npm install -g @openai/codex");
-    expect(INSTALL.opencode).toBe("npm install -g opencode-ai");
-    // Its sign-in is a command of its own, not the program started plainly.
-    expect(SIGN_IN_WITH.opencode).toBe("opencode auth login");
+    // Signing in is running the program once.
+    expect(SIGN_IN_WITH.codex).toBe("codex");
   });
 
   test("an installed program that looks signed out says so", () => {
@@ -121,7 +120,7 @@ describe("how the Other models page sorts the providers", () => {
 
   test("programs, then models on this computer, then a company with a key", () => {
     expect(PROVIDER_GROUPS.map((one) => one.id)).toEqual(["program", "local", "cloud"]);
-    expect(ids("program")).toEqual(["gemini", "codex", "opencode"]);
+    expect(ids("program")).toEqual(["gemini", "codex"]);
     expect(ids("local")).toEqual(["ollama", "lmstudio", "local"]);
     expect(ids("cloud")).toEqual(["openai", "anthropic", "openrouter", "deepseek", "groq", "mistral"]);
   });
@@ -143,11 +142,11 @@ describe("a program the person installed is always one to choose", () => {
     status({ id, reach: "program", needsKey: false, installed: true, signedIn: null, ...patch });
 
   test("is offered with its own choice of model, even when nothing was looked up", () => {
-    expect(withPrograms({}, [program("opencode")])).toEqual({ opencode: [""] });
+    expect(withPrograms({}, [program("gemini")])).toEqual({ gemini: [""] });
   });
 
   test("keeps the models that were found, after its own choice", () => {
-    expect(withPrograms({ opencode: ["a/b", ""] }, [program("opencode")])).toEqual({ opencode: ["", "a/b"] });
+    expect(withPrograms({ gemini: ["a-b", ""] }, [program("gemini")])).toEqual({ gemini: ["", "a-b"] });
   });
 
   test("is offered even when its sign-in could not be told, because the program knows best", () => {

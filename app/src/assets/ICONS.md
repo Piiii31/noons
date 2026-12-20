@@ -15,9 +15,9 @@ Claude, GitHub, Notion, Slack, Figma, Gmail, Google Drive, Google Calendar,
 Linear, Sentry, Stripe and Playwright are from
 [gilbarbara/logos](https://github.com/gilbarbara/logos) (CC0). Context7 is from
 theSVG (MIT). The providers' marks (Gemini, Codex, OpenAI, Anthropic, Ollama,
-OpenRouter, DeepSeek, Groq and Mistral) are from gilbarbara/logos too. LM Studio,
-OpenCode and a server of your own have no logo here: they get a plain drawing. Each file
-was checked for scripts and links to outside.
+OpenRouter, DeepSeek, Groq and Mistral) are from gilbarbara/logos too. LM Studio and
+a server of your own have no logo here: they get a plain drawing. Each file was checked
+for scripts and links to outside.
 
 The names and logos belong to their owners. Noon shows them only to say
 which service is meant. Noon is not made or endorsed by Anthropic or by any

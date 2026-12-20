@@ -114,9 +114,9 @@ export function GithubConnect(props: { onChange?: () => void }) {
             </li>
           </ol>
           <p className="hint">
-            The token lets Noon publish a flow as a Gist when you press Publish, and search for
-            skills without waiting. It is kept in your computer’s password store, never shown again,
-            and never put in a flow.
+            The token lets Noon publish a flow as a Gist when you press Publish. Finding and adding
+            skills and programs needs none. It is kept in your computer’s password store, never
+            shown again, and never put in a flow.
           </p>
         </>
       )}

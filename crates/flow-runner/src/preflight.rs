@@ -12,6 +12,7 @@ use flow_core::{validate, workers_of, Flow, Graph, NodeKind, StepMode, Validatio
 
 use crate::hooked::Hooked;
 use crate::limit::LimitGate;
+use crate::provider::removed;
 
 use crate::skills::{build_plugin, find_skill, skill_search_dirs, SkillError};
 use crate::toolbox::Toolbox;
@@ -199,6 +200,12 @@ pub enum PreflightError {
     NeedsApproval(String),
     #[error("node `{node}`: {error}")]
     Skill { node: String, error: SkillError },
+    #[error("{place} uses `{model}`. {why}")]
+    ModelGone {
+        place: String,
+        model: String,
+        why: &'static str,
+    },
     #[error("{place} has a {field} that is not allowed: {value:?}")]
     BadValue {
         place: String,
@@ -340,8 +347,17 @@ fn inspect_graph(graph: &Graph, needs: &mut Needs) -> Result<(), PreflightError>
     for node in &graph.nodes {
         let place = format!("node `{}`", node.id);
         let model = |model: &Option<String>| match model {
-            Some(m) if !is_name(m, "._-[]:/") => Err(bad_value(&place, "model", m)),
-            _ => Ok(()),
+            Some(m) => match removed(Some(m)) {
+                Some(why) => Err(PreflightError::ModelGone {
+                    place: place.clone(),
+                    model: m.clone(),
+                    why,
+                }),
+                // The tilde is in names OpenRouter gives: `~maker/model-latest`.
+                None if !is_name(m, "._-[]:/~") => Err(bad_value(&place, "model", m)),
+                None => Ok(()),
+            },
+            None => Ok(()),
         };
         let effort = |effort: &Option<String>| match effort {
             Some(e) if !EFFORTS.contains(&e.as_str()) => Err(bad_value(&place, "effort", e)),

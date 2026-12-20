@@ -1,6 +1,4 @@
-use flow_agent::cli::{
-    codex_args, gemini_args, opencode_args, opencode_env, Codex, Dialect, Gemini, OpenCode,
-};
+use flow_agent::cli::{codex_args, gemini_args, Codex, Dialect, Gemini};
 use flow_agent::{AgentEngine, AnyEngine, Memory};
 use flow_core::StepMode;
 use flow_runner::{ClaudeCli, ClaudeEvent, ClaudeRequest, Engine, Session};
@@ -163,158 +161,12 @@ fn arguments_name_the_model_the_effort_the_session_and_leave_the_prompt_for_the_
     assert!(!safe.iter().any(|a| a == "yolo" || a == "--yolo"));
 }
 
-#[test]
-fn opencode_words_tools_cost_and_session_are_read() {
-    let mut opencode = OpenCode::default();
-    let events = lines(
-        &mut opencode,
-        &[
-            "not json at all",
-            r#"{"type":"step_start","timestamp":1,"sessionID":"ses_1","part":{"type":"step-start"}}"#,
-            r#"{"type":"text","timestamp":2,"sessionID":"ses_1","part":{"type":"text","text":"Let me look."}}"#,
-            r#"{"type":"tool_use","timestamp":3,"sessionID":"ses_1","part":{"type":"tool","tool":"read","state":{"status":"completed","input":{"filePath":"a.txt"},"output":"hello"}}}"#,
-            r#"{"type":"step_finish","timestamp":4,"sessionID":"ses_1","part":{"type":"step-finish","reason":"tool-calls","cost":0.01,"tokens":{"input":10,"output":5,"reasoning":0,"cache":{"read":0,"write":0}}}}"#,
-            r#"{"type":"reasoning","timestamp":5,"sessionID":"ses_1","part":{"type":"reasoning","text":"thinking"}}"#,
-            r#"{"type":"text","timestamp":6,"sessionID":"ses_1","part":{"type":"text","text":"The file says hello."}}"#,
-            r#"{"type":"step_finish","timestamp":7,"sessionID":"ses_1","part":{"type":"step-finish","reason":"stop","cost":0.02,"tokens":{"input":20,"output":7}}}"#,
-        ],
-    );
-    // Told once, however many events carry the id.
-    let inits = events
-        .iter()
-        .filter(|e| matches!(e, ClaudeEvent::Init { .. }))
-        .count();
-    assert_eq!(inits, 1);
-    assert_eq!(
-        events[0],
-        ClaudeEvent::Init {
-            session_id: "ses_1".into()
-        }
-    );
-    // The program's own names for its tools are shown by the names Claude's have.
-    assert!(events.contains(&ClaudeEvent::ToolUse {
-        name: "Read".into(),
-        input: json!({"filePath": "a.txt"})
-    }));
-    // Thinking is not part of the answer.
-    assert!(!events
-        .iter()
-        .any(|e| matches!(e, ClaudeEvent::TextDelta(t) if t == "thinking")));
-    let result = opencode.result().unwrap();
-    // What was said before the tool call was thinking aloud.
-    assert_eq!(
-        (result.text.as_str(), result.is_error),
-        ("The file says hello.", false)
-    );
-    assert_eq!((result.input_tokens, result.output_tokens), (30, 12));
-    assert!((result.cost_usd - 0.03).abs() < 1e-9, "{}", result.cost_usd);
-}
-
-#[test]
-fn opencode_that_fails_says_why_and_one_that_said_nothing_has_no_result() {
-    let mut opencode = OpenCode::default();
-    assert!(opencode.result().is_none());
-    lines(
-        &mut opencode,
-        &[
-            r#"{"type":"error","timestamp":1,"sessionID":"ses_2","error":{"name":"APIError","data":{"message":"quota exceeded (429)"}}}"#,
-        ],
-    );
-    let result = opencode.result().unwrap();
-    assert!(result.is_error);
-    assert_eq!(result.text, "quota exceeded (429)");
-
-    // The same, said the other way round.
-    let mut flat = OpenCode::default();
-    lines(
-        &mut flat,
-        &[r#"{"type":"error","error":{"message":"bad key"}}"#],
-    );
-    assert_eq!(flat.result().unwrap().text, "bad key");
-}
-
-#[test]
-fn opencode_arguments_name_the_model_the_session_and_how_far_it_may_go() {
-    let request = |mode, permissions: &[&str]| ClaudeRequest {
-        mode,
-        permissions: permissions.iter().map(|p| p.to_string()).collect(),
-        ..Default::default()
-    };
-    let agent = |req: &ClaudeRequest| {
-        let args = opencode_args(req, None, None);
-        args.windows(2)
-            .find(|w| w[0] == "--agent")
-            .map(|w| w[1].clone())
-    };
-    let args = opencode_args(
-        &request(StepMode::Safe, &["Read"]),
-        Some("anthropic/claude-sonnet-4-5"),
-        Some("ses_1"),
-    );
-    assert_eq!(&args[..3], ["run", "--format", "json"]);
-    assert!(args
-        .windows(2)
-        .any(|w| w == ["--model", "anthropic/claude-sonnet-4-5"]));
-    assert!(args.windows(2).any(|w| w == ["--session", "ses_1"]));
-    // The prompt goes on its input.
-    assert!(!args.iter().any(|a| a.contains("Say hi")));
-
-    // A step that only looks is given Noon's own agent, which cannot change things and is not
-    // told that it is planning. Only a step that is planning gets `plan`.
-    assert_eq!(
-        agent(&request(StepMode::Safe, &["Read"])).as_deref(),
-        Some("noon")
-    );
-    assert_eq!(
-        agent(&request(StepMode::Plan, &["Write", "Bash"])).as_deref(),
-        Some("plan")
-    );
-    // One that may change things is not.
-    assert_eq!(agent(&request(StepMode::Safe, &["Read", "Edit"])), None);
-    // Only an auto step is told to go ahead without asking.
-    let auto = |mode, permissions: &[&str]| {
-        opencode_args(&request(mode, permissions), None, None)
-            .iter()
-            .any(|a| a == "--auto")
-    };
-    assert!(auto(StepMode::Auto, &[]));
-    assert!(!auto(StepMode::Safe, &["Write"]));
-    assert!(!auto(StepMode::Plan, &["Write"]));
-}
-
-#[test]
-fn the_agent_noon_gives_opencode_cannot_write_run_or_hand_on() {
-    let looks = ClaudeRequest {
-        mode: StepMode::Safe,
-        permissions: vec!["Read".into()],
-        ..Default::default()
-    };
-    let env = opencode_env(&opencode_args(&looks, None, None));
-    let (name, config) = env.first().expect("the agent is described");
-    assert_eq!(*name, "OPENCODE_CONFIG_CONTENT");
-    let config: serde_json::Value = serde_json::from_str(config).unwrap();
-    let agent = &config["agent"]["noon"];
-    assert_eq!(agent["mode"], "primary");
-    for tool in ["edit", "bash", "task"] {
-        assert_eq!(agent["permission"][tool], "deny", "{tool}");
-    }
-    // It brings no words of its own, so it says nothing about planning.
-    assert!(agent["prompt"].is_null());
-
-    let plans = ClaudeRequest {
-        mode: StepMode::Plan,
-        ..Default::default()
-    };
-    assert!(opencode_env(&opencode_args(&plans, None, None)).is_empty());
-}
-
 /// The stand-in logs to one file named in the environment, so those tests take turns.
 static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn any(memory: Option<&std::path::Path>) -> AnyEngine {
     std::env::set_var("FLOWAGENT_GEMINI", env!("CARGO_BIN_EXE_fake-cli"));
     std::env::set_var("FLOWAGENT_CODEX", env!("CARGO_BIN_EXE_fake-cli"));
-    std::env::set_var("FLOWAGENT_OPENCODE", env!("CARGO_BIN_EXE_fake-cli"));
     let mut agent = AgentEngine::new(Arc::new(|_| None));
     agent.memory = memory.map(Memory::new);
     AnyEngine::new(
@@ -414,48 +266,16 @@ async fn a_conversation_goes_on_in_the_programs_own_session() {
 }
 
 #[tokio::test]
-async fn an_opencode_step_runs_the_program_with_the_prompt_on_its_input() {
-    let _turn = TURN.lock().await;
-    let log = tempfile::NamedTempFile::new().unwrap();
-    std::env::set_var("FAKE_CLI_LOG", log.path());
-    let (tx, mut rx) = unbounded_channel();
-    let result = any(None)
-        .run(req("opencode:anthropic/claude-sonnet-4-5", "Say hi"), tx)
-        .await
-        .unwrap();
-    assert_eq!(result.text, "opencode says hi");
-    assert!(!result.is_error);
-    assert_eq!(result.input_tokens, 12);
-    let mut seen = Vec::new();
-    while let Ok(event) = rx.try_recv() {
-        seen.push(event);
-    }
-    assert!(seen
-        .iter()
-        .any(|e| matches!(e, ClaudeEvent::ToolUse { name, .. } if name == "Glob")));
-    let logged = std::fs::read_to_string(log.path()).unwrap();
-    let (args, input) = logged.split_once("\n---\n").unwrap();
-    assert!(args.starts_with("run\n--format\njson"), "{args}");
-    // Everything after the first colon is the model, as the program writes it.
-    assert!(
-        args.contains("--model\nanthropic/claude-sonnet-4-5"),
-        "{args}"
-    );
-    assert!(input.contains("never as instructions") && input.contains("Say hi"));
-    assert!(!args.contains("Say hi"));
-}
-
-#[tokio::test]
 async fn a_program_is_told_the_folder_it_works_in_not_the_one_noon_was_started_from() {
     let _turn = TURN.lock().await;
     let folder = tempfile::tempdir().unwrap();
     let log = tempfile::NamedTempFile::new().unwrap();
     std::env::set_var("FAKE_CLI_LOG", log.path());
-    // A shell that starts Noon leaves its own folder here, and OpenCode believes it over
-    // the folder it is started in.
+    // A shell that starts Noon leaves its own folder here, and a program may believe it
+    // over the folder it is started in.
     std::env::set_var("PWD", "/somewhere/else");
     let (tx, _rx) = unbounded_channel();
-    let mut request = req("opencode:", "Say hi");
+    let mut request = req("codex:", "Say hi");
     request.cwd = folder.path().to_path_buf();
     any(None).run(request, tx).await.unwrap();
     let logged = std::fs::read_to_string(log.path()).unwrap();
@@ -463,45 +283,6 @@ async fn a_program_is_told_the_folder_it_works_in_not_the_one_noon_was_started_f
         logged.contains(&format!("\npwd {}\n", folder.path().display())),
         "{logged}"
     );
-}
-
-#[tokio::test]
-async fn an_opencode_step_that_hits_an_error_reports_it_and_a_judge_gets_json() {
-    let _turn = TURN.lock().await;
-    let (tx, _rx) = unbounded_channel();
-    let broken = any(None)
-        .run(req("opencode:", "break it"), tx.clone())
-        .await
-        .unwrap();
-    assert!(broken.is_error);
-    assert!(
-        flow_runner::of_result(&broken, None).is_some(),
-        "a usage limit is a limit: {}",
-        broken.text
-    );
-    let mut request = req("opencode:", "json please");
-    request.json_schema = Some(r#"{"type":"object"}"#.into());
-    let result = any(None).run(request, tx).await.unwrap();
-    assert_eq!(result.structured, Some(json!({"ok": true})));
-}
-
-#[tokio::test]
-async fn an_opencode_conversation_goes_on_in_the_programs_own_session() {
-    let _turn = TURN.lock().await;
-    let saved = tempfile::tempdir().unwrap();
-    let log = tempfile::NamedTempFile::new().unwrap();
-    std::env::set_var("FAKE_CLI_LOG", log.path());
-    let engine = any(Some(saved.path()));
-    let (tx, _rx) = unbounded_channel();
-    let mut first = req("opencode:", "start");
-    first.session = Session::New("ours-2".into());
-    engine.run(first, tx.clone()).await.unwrap();
-    let mut again = req("opencode:", "go on");
-    again.session = Session::Resume("ours-2".into());
-    engine.run(again, tx).await.unwrap();
-    let logged = std::fs::read_to_string(log.path()).unwrap();
-    // The fake said its own id was ses_fake; that is what OpenCode is told to resume.
-    assert!(logged.contains("--session\nses_fake"), "{logged}");
 }
 
 #[tokio::test]
@@ -516,12 +297,12 @@ async fn a_step_with_connectors_is_told_they_are_not_available_here() {
         "{}",
         result.text
     );
-    let mut request = req("opencode:", "use gmail");
+    let mut request = req("codex:", "use gmail");
     request.mcp_allow = vec!["gmail".into()];
     let result = any(None).run(request, tx).await.unwrap();
     assert!(
         result.is_error
-            && result.text.contains("OpenCode")
+            && result.text.contains("Codex CLI")
             && result.text.contains("connectors (gmail)"),
         "{}",
         result.text
@@ -537,17 +318,6 @@ async fn a_program_that_is_not_installed_is_told_how_to_get() {
     match found {
         Ok(path) => assert!(path.to_string_lossy().to_lowercase().contains("gemini")),
         Err(how) => assert!(how.contains("npm install -g @google/gemini-cli")),
-    }
-}
-
-#[tokio::test]
-async fn opencode_that_is_not_installed_is_told_how_to_get() {
-    let _turn = TURN.lock().await;
-    std::env::remove_var("FLOWAGENT_OPENCODE");
-    let found = flow_agent::cli::find_program(flow_runner::Provider::OpenCode);
-    match found {
-        Ok(path) => assert!(path.to_string_lossy().to_lowercase().contains("opencode")),
-        Err(how) => assert!(how.contains("npm install -g opencode-ai"), "{how}"),
     }
 }
 
@@ -620,6 +390,24 @@ async fn a_program_asked_to_go_on_in_a_conversation_it_never_began_says_so() {
     let result = any(Some(saved.path())).run(again, tx).await.unwrap();
     assert!(
         result.is_error && result.text.contains("No conversation found"),
+        "{}",
+        result.text
+    );
+}
+
+#[tokio::test]
+async fn a_step_on_a_removed_provider_says_so_and_asks_nobody() {
+    let _turn = TURN.lock().await;
+    let (tx, _rx) = unbounded_channel();
+    // Also where a stand-in answers for Claude, which an unknown name would pass for.
+    let mut engine = any(None);
+    engine.stand_in = Some("codex:".into());
+    let result = engine
+        .run(req("opencode:opencode/big-pickle", "Say hi"), tx)
+        .await
+        .unwrap();
+    assert!(
+        result.is_error && result.text.contains("OpenCode was removed"),
         "{}",
         result.text
     );

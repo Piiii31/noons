@@ -83,6 +83,7 @@ import { NeedsStrip } from "./ui/NeedsStrip";
 import { ToolDialog } from "./ui/ToolDialog";
 import { SetupCheck } from "./ui/SetupCheck";
 import { otherModelReady, type CheckFix } from "./flow/health";
+import { planWords } from "./flow/approve";
 import { trySmall } from "./flow/small";
 import { choiceFrom, railCompact, railToggled } from "./flow/rail";
 import { Dialog } from "./ui/Dialog";
@@ -667,7 +668,7 @@ export function App() {
   }, []);
 
   const chooseClaude = () => {
-    api.pickProgram().then((claudePath) => claudePath && updateSettings({ claudePath }), say);
+    api.pickProgram().then((claudePath) => (claudePath ? updateSettings({ claudePath }) : undefined), say);
   };
   const signInToClaude = () => {
     api.accountSignIn("own").then(
@@ -752,6 +753,21 @@ export function App() {
 
   const shareChat = (chat: string, folder: string) => setAsk({ kind: "shareChat", chat, folder });
 
+  /** "Create with AI": a new chat that plans first. Only what was brought from n8n still
+      has a window of its own. */
+  const planInChat = (description = "", connectors: McpServer[] = []) => {
+    // Leaving a turn would lose it; one asked from another device can be left.
+    if (talk.chat.busy && talk.chat.remote.state === "off") {
+      showToast({ kind: "info", text: "Wait for the answer, or stop it, to start another chat." });
+      return;
+    }
+    setAsk(null);
+    setView("home");
+    const words = planWords(description, connectors.map((server) => server.name));
+    talk.planNew(words, folder, settings.defaultModel ?? "sonnet");
+    if (!words) requestAnimationFrame(() => document.querySelector<HTMLElement>(".agent-box textarea")?.focus());
+  };
+
   /** How the run on screen was asked for, to pick it up again. */
   const lastRun = useRef<{ folder: string; inputs: Record<string, string>; userSettings: boolean }>(
     null,
@@ -776,13 +792,7 @@ export function App() {
       document.querySelector<HTMLElement>(`[aria-label="${label}"]`)?.focus(),
     );
 
-  const addToken = () => {
-    setView("settings");
-    focusField("GitHub token");
-  };
-
   const fixRun = (fix: Fix) => {
-    if (fix === "token") return addToken();
     if (fix === "program") {
       // The first program of the flow that is not installed yet.
       const found = tools.states ?? [];
@@ -1405,9 +1415,9 @@ export function App() {
       run: () => free() && setAsk({ kind: "paste" }),
     },
     {
-      label: "Create with AI…",
+      label: "Create with AI",
       icon: <Sparkles size={16} />,
-      run: () => free() && setAsk({ kind: "describe" }),
+      run: () => planInChat(),
     },
     null,
     { label: "Save", keys: "Ctrl+S", icon: <Save size={16} />, disabled: empty, run: () => void save() },
@@ -1621,10 +1631,8 @@ export function App() {
             folder={folder}
             folderChosen={settings.defaultFolder != null}
             onPickFolder={pickFolder}
-            githubReady={githubReady}
-            onConnectGithub={() => setAsk({ kind: "connect" })}
             onOpenFile={openFile}
-            onCreate={() => free() && setAsk({ kind: "describe" })}
+            onCreate={() => planInChat()}
             onCheck={() => setAsk({ kind: "check" })}
             onStartEmpty={() => {
               // An untouched blank flow is already there.
@@ -1822,9 +1830,7 @@ export function App() {
               <StartBox
                 folder={folder}
                 servers={flow.meta.requires.mcp}
-                onBuild={(description, connectors) =>
-                  free() && setAsk({ kind: "describe", start: { description, connectors } })
-                }
+                onBuild={planInChat}
                 onOpen={openFile}
               />
             )}
@@ -1996,7 +2002,6 @@ export function App() {
           <Skills
             folder={folder}
             onChanged={() => setInstalls((n) => n + 1)}
-            onAddToken={addToken}
             readingModel={settings.readingModel ?? ""}
             onReadingModel={(readingModel) => updateSettings({ readingModel: readingModel || null })}
           />

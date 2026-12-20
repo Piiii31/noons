@@ -128,6 +128,8 @@ impl Converse for Fake {
                 "save" => ("mcp__noon__write_flow", json!({ "markdown": what })),
                 "plan" => ("ExitPlanMode", json!({ "plan": what })),
                 "mission" => ("mcp__noon__propose_mission", json!({ "name": what })),
+                "skill" => ("mcp__noon__add_skill", json!({ "id": what })),
+                "search" => ("WebSearch", json!({ "query": what })),
                 "write" => (
                     "Write",
                     json!({ "file_path": req.cwd.join(what), "content": "x" }),
@@ -593,7 +595,6 @@ async fn the_mode_is_named_as_the_menu_names_it() {
 async fn a_program_whose_own_tools_only_read_is_told_that_is_not_plan_mode() {
     let dir = tempfile::tempdir().unwrap();
     for (model, mode, told) in [
-        ("opencode:opencode/big-pickle", ChatMode::Ask, true),
         ("codex:gpt-5-codex", ChatMode::Edits, true),
         ("gemini:gemini-2.5-pro", ChatMode::Auto, true),
         ("gemini:gemini-2.5-pro", ChatMode::Plan, false),
@@ -725,7 +726,7 @@ async fn every_model_is_told_what_flowagent_is_at_the_start_and_not_again() {
         "sonnet",
         "ollama:llama3.1",
         "openrouter:qwen/qwen3-coder:free",
-        "opencode:anthropic/claude-sonnet-4-5",
+        "codex:gpt-5-codex",
     ] {
         let dir = tempfile::tempdir().unwrap();
         let (chat, claude) = (Chat::default(), Fake::default());
@@ -759,7 +760,7 @@ async fn the_chat_is_told_which_models_are_connected_whoever_it_talks_to() {
             model: Some(model.into()),
             providers: vec![
                 flow_app::ProviderNote {
-                    id: "opencode".into(),
+                    id: "codex".into(),
                     ..Default::default()
                 },
                 flow_app::ProviderNote {
@@ -775,7 +776,7 @@ async fn the_chat_is_told_which_models_are_connected_whoever_it_talks_to() {
 
         let said = claude.requests.lock().unwrap()[0].message.clone();
         assert!(
-            said.contains("opencode: a coding program"),
+            said.contains("codex: OpenAI's coding program"),
             "{model}: {said}"
         );
         assert!(said.contains("llama3.1:8b"), "{model}: {said}");
@@ -1234,6 +1235,12 @@ impl Toolbox for Wanting {
     }
 
     fn wants(&self, name: &str, input: &serde_json::Value) -> Vec<Right> {
+        if name == "add_skill" {
+            return vec![Right {
+                key: "add-skill pdf".into(),
+                says: "add the skill pdf (files: SKILL.md)".into(),
+            }];
+        }
         let wanted = name == "run_flow" && input["name"] == "Build";
         match wanted && self.allowed.lock().unwrap().is_empty() {
             true => vec![Right {
@@ -1292,6 +1299,82 @@ async fn the_question_about_a_flow_says_what_it_would_do_and_only_a_yes_is_kept(
 
     let seen = turn(&chat, &claude, ask(), YES).await;
     assert!(wants_of(&seen).is_empty());
+}
+
+#[tokio::test]
+async fn the_question_about_an_install_shows_what_it_brings() {
+    let dir = tempfile::tempdir().unwrap();
+    let (chat, claude) = (Chat::default(), Fake::default());
+    let tools = Arc::new(Wanting::default());
+    let ask = ChatMessage {
+        toolbox: Some(tools.clone()),
+        ..message(dir.path(), "skill:o/r/pdf")
+    };
+
+    let seen = turn(&chat, &claude, ask, YES).await;
+
+    assert_eq!(wants_of(&seen), ["add the skill pdf (files: SKILL.md)"]);
+    let said = seen.iter().find_map(|u| match u {
+        ChatUpdate::Ask { summary, .. } => Some(summary.clone()),
+        _ => None,
+    });
+    assert_eq!(said.as_deref(), Some("o/r/pdf"));
+    assert_eq!(*tools.allowed.lock().unwrap(), ["add-skill pdf"]);
+}
+
+#[tokio::test]
+async fn what_a_tool_is_doing_is_shown_while_the_turn_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let (chat, claude) = (Chat::default(), Fake::default());
+    let teller = chat.teller();
+    let mut told = None;
+    chat.send(
+        message(dir.path(), "hang"),
+        &claude,
+        |update| match update {
+            ChatUpdate::Text { .. } => teller("Reading 12 skills".into()),
+            ChatUpdate::Doing { text } => {
+                told = Some(text);
+                chat.stop();
+            }
+            _ => {}
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(told.as_deref(), Some("Reading 12 skills"));
+    // With no turn running there is nowhere to say it.
+    teller("late".into());
+}
+
+#[tokio::test]
+async fn a_search_of_noons_own_agent_is_asked_about_once_in_a_chat() {
+    let dir = tempfile::tempdir().unwrap();
+    let (chat, claude) = (Chat::default(), Fake::default());
+    let search = |restart: bool, model: &str| ChatMessage {
+        restart,
+        model: Some(model.into()),
+        ..message(dir.path(), "search:bakeries")
+    };
+    let asked = |seen: &[ChatUpdate]| seen.iter().any(|u| matches!(u, ChatUpdate::Ask { .. }));
+    let ollama = "ollama:llama3.1:8b";
+
+    assert!(asked(&turn(&chat, &claude, search(true, ollama), NO).await));
+    // A no is not kept.
+    assert!(asked(
+        &turn(&chat, &claude, search(false, ollama), YES).await
+    ));
+    assert!(!asked(
+        &turn(&chat, &claude, search(false, ollama), YES).await
+    ));
+    // Claude Code asks as it always has.
+    assert!(asked(
+        &turn(&chat, &claude, search(false, "sonnet"), YES).await
+    ));
+    // A new chat asks again.
+    assert!(asked(
+        &turn(&chat, &claude, search(true, ollama), YES).await
+    ));
 }
 
 #[tokio::test]
@@ -1834,6 +1917,60 @@ async fn a_model_that_is_paid_by_use_takes_over_only_with_a_yes() {
     assert_eq!(switches(&again).len(), 1);
 }
 
+const GONE: &str = "503 service unavailable";
+
+#[tokio::test]
+async fn a_chat_on_this_computer_leaves_it_only_with_a_yes() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = Fake {
+        fails: vec![("ollama:qwen3", GONE)],
+        ..Fake::default()
+    };
+    let standby = others(&[("sonnet", "Sonnet", Pays::Plan)]);
+    let message = || with_model(dir.path(), "hi", "ollama:qwen3");
+
+    let refused = turn_with(&Chat::default(), &claude, &standby, message(), false).await;
+    let told = refused.iter().find_map(|u| match u {
+        ChatUpdate::Ask { tool, input, .. } if tool == "switch_model" => Some(input.clone()),
+        _ => None,
+    });
+    let told = told.expect("a question");
+    assert_eq!(told["leaves"], true);
+    assert_eq!(told["paid"], false);
+    assert_eq!(asked_models(&claude), ["ollama:qwen3"]);
+    assert_eq!(done(&refused).1, Some(GONE));
+
+    let allowed = turn_with(&Chat::default(), &claude, &standby, message(), true).await;
+    assert_eq!(asked_models(&claude)[1..], ["ollama:qwen3", "sonnet"]);
+    assert_eq!(done(&allowed).1, None);
+}
+
+#[tokio::test]
+async fn no_question_is_asked_when_nothing_newly_leaves_this_computer() {
+    let dir = tempfile::tempdir().unwrap();
+    // From one model on this computer to another.
+    let claude = Fake {
+        fails: vec![("ollama:qwen3", GONE)],
+        ..Fake::default()
+    };
+    let standby = others(&[("ollama:llama3", "llama3", Pays::Local)]);
+    let message = with_model(dir.path(), "hi", "ollama:qwen3");
+    let stayed = turn_with(&Chat::default(), &claude, &standby, message, false).await;
+    assert!(!asked(&stayed), "{stayed:?}");
+    assert_eq!(asked_models(&claude), ["ollama:qwen3", "ollama:llama3"]);
+
+    // Ollama's cloud models run elsewhere already.
+    let claude = Fake {
+        fails: vec![("ollama:gpt-oss:cloud", GONE)],
+        ..Fake::default()
+    };
+    let standby = others(&[("sonnet", "Sonnet", Pays::Plan)]);
+    let message = with_model(dir.path(), "hi", "ollama:gpt-oss:cloud");
+    let went = turn_with(&Chat::default(), &claude, &standby, message, false).await;
+    assert!(!asked(&went), "{went:?}");
+    assert_eq!(asked_models(&claude), ["ollama:gpt-oss:cloud", "sonnet"]);
+}
+
 #[tokio::test]
 async fn a_model_known_to_be_at_its_limit_is_not_picked() {
     let dir = tempfile::tempdir().unwrap();
@@ -2252,4 +2389,33 @@ async fn in_plan_mode_a_model_with_flow_tools_is_told_to_plan_as_a_flow() {
         "{}",
         said(&claude)
     );
+}
+
+#[tokio::test]
+async fn a_chat_a_removed_provider_held_begins_anew_and_is_told_what_was_said() {
+    let dir = tempfile::tempdir().unwrap();
+    let logs = tempfile::tempdir().unwrap();
+    std::fs::write(
+        logs.path().join("chat-1.jsonl"),
+        concat!(
+            "{\"kind\":\"said\",\"text\":\"remember the sea\"}\n",
+            "{\"kind\":\"kept\",\"session\":\"ses_old\",\"by\":\"opencode\",\"spent\":0.0}\n",
+        ),
+    )
+    .unwrap();
+    let claude = Fake::default();
+    let resumed = ChatMessage {
+        resume: Some(Earlier {
+            id: "ses_old".into(),
+            chat: "chat-1".into(),
+            spent: 0.0,
+        }),
+        ..message(dir.path(), "and?")
+    };
+
+    turn(&Chat::keeping(logs.path()), &claude, resumed, YES).await;
+
+    let sessions = claude.sessions();
+    assert!(matches!(sessions[0], Session::New(_)), "{sessions:?}");
+    assert!(told(&claude, 0).contains("remember the sea"));
 }

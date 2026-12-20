@@ -1,6 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { api, type InstalledSkill, type Listing, type RepoHit } from "../api";
-import { explain } from "../flow/result";
 import { isOfficial, OFFICIAL, repoIn, SUGGESTIONS } from "../flow/skills";
 import { BadgeCheck } from "../ui/icons";
 import { AUTOMATIC_READER, ModelPicker } from "../ui/pickers";
@@ -9,7 +8,6 @@ import { SkillReview } from "../ui/SkillReview";
 interface Props {
   folder: string;
   onChanged: () => void;
-  onAddToken: () => void;
   /** Which model searches skills for a step; empty for the automatic choice. */
   readingModel: string;
   onReadingModel: (model: string) => void;
@@ -112,7 +110,7 @@ function Find(props: Props) {
           </button>
         ))}
       </div>
-      {error && <Problem error={error} onAddToken={props.onAddToken} />}
+      {error && <Problem error={error} />}
 
       {repo ? (
         <Repo key={repo} repo={repo} {...props} onBack={() => setRepo(null)} />
@@ -189,16 +187,11 @@ function Loading({ text }: { text: string }) {
   );
 }
 
-function Problem({ error, onAddToken }: { error: string; onAddToken: () => void }) {
+function Problem({ error }: { error: string }) {
   return (
-    <div className="mt-3" role="alert">
-      <p className="bad selectable">{error}</p>
-      {explain(error).fix === "token" && (
-        <button type="button" className="btn btn-small mt-2" onClick={onAddToken}>
-          Add a GitHub token
-        </button>
-      )}
-    </div>
+    <p className="bad selectable mt-3" role="alert">
+      {error}
+    </p>
   );
 }
 
@@ -242,7 +235,7 @@ function Repo(props: Props & { repo: string; onBack: () => void }) {
           Review {chosen.length || ""} before installing
         </button>
       </div>
-      {error && <Problem error={error} onAddToken={props.onAddToken} />}
+      {error && <Problem error={error} />}
       {done && (
         <p className="card mt-3" role="status">
           Installed {done.join(", ")}.

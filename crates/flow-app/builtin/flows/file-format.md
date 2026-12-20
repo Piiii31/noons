@@ -67,7 +67,7 @@ zones:
 
 A call may also say `writes: ["apps/files"]`: the folders of the project it writes, or `[]` for none. Two calls that share a folder are never run at once.
 
-An agent step with `manage: true` may start the flows of the file's `flows:` while it works, with inputs it chooses, and wait for them: a manager for jobs that are not known until it is under way. Up to four run at once, their cost comes out of the step's money, and they start others only four deep. It needs `flows:` in the file, and cannot be `mode: plan`. It works with every model; Gemini, Codex and OpenCode ask for it in words.
+An agent step with `manage: true` may start the flows of the file's `flows:` while it works, with inputs it chooses, and wait for them: a manager for jobs that are not known until it is under way. Up to four run at once, their cost comes out of the step's money, and they start others only four deep. It needs `flows:` in the file, and cannot be `mode: plan`. It works with every model; Gemini and Codex ask for it in words.
 
 An agent step may say what must be so when it is done: `check: "the tests in apps/files pass"`. It is told to try that and to say whether it passed, and the step fails when it did not. `on_fail` says what is done when a step fails, in this order: `retry` (1 to 3 more tries, each told what went wrong), `model` (then once on another model) and `flow` (then a worker of the file's `flows:`, which is given `task`, `error` and `check` if its inputs ask for them). For example `on_fail: { retry: 2, flow: fix_it }`. A step with `mode: plan` can have neither.
 
@@ -89,7 +89,7 @@ A step uses it with `{ id: poster, type: agent, style: poster, prompt: "..." }`.
 
 Choose for every step:
 - model: choose by what the step does, from the models you are told are ready, and do not prefer one company by habit. Claude: haiku for simple steps (sorting, short writing, checks), sonnet for most work, opus for hard reasoning, fable only for the hardest.
-- A model may name another provider as `provider:model`, such as `openrouter:google/gemini-2.5-flash`, `opencode:anthropic/claude-sonnet-4-5` or `ollama:llama3.1:8b`. Use one where the person asked for it, where you are told that provider is ready, or where it plainly fits the step: a cheap, free or local model for a step that only reads and writes words, one that takes tools for a step that uses files, connectors or programs. Say in the plan why you chose it.
+- A model may name another provider as `provider:model`, such as `openrouter:google/gemini-2.5-flash` or `ollama:llama3.1:8b`. A service the person added themselves is written `custom.<name>:model`; use the names exactly as `list_models` gives them. Use one where the person asked for it, where you are told that provider is ready, or where it plainly fits the step: a cheap, free or local model for a step that only reads and writes words, one that takes tools for a step that uses files, connectors or programs. Say in the plan why you chose it.
 - In a mission, or a flow meant for someone else, `strong` and `cheap` may stand where a model name goes, and name no company: `strong` is the person's usual model and `cheap` their small one.
 - effort, how much the model thinks: low (almost none), medium, high, xhigh, max. Use no more than the step needs.
 - mode: leave it out for a safe step, which uses only the listed permissions. `plan` for a step that changes files or takes actions a person should check first. `auto` only when a step has to run commands or use tools that cannot be listed ahead.

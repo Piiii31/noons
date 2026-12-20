@@ -22,8 +22,8 @@ import slack from "../assets/logos/slack.svg";
 import stripe from "../assets/logos/stripe.svg";
 import type { Brand } from "../flow/connectors";
 import { hueOf, makerLogo, monogram } from "../flow/makers";
-import type { ProviderId } from "../flow/providers";
-import { Box, Code, Cpu } from "./icons";
+import { isService, providerInfo, type ProviderId } from "../flow/providers";
+import { Box, Cpu } from "./icons";
 
 /* The logos belong to their owners; see assets/ICONS.md. */
 export const LOGOS: Record<Brand, string> = {
@@ -52,8 +52,8 @@ export function BrandArt({ brand }: { brand: Brand }) {
   );
 }
 
-/** The logo of each provider that has one. LM Studio, OpenCode and a server of
- *  the person's own have none that is free to use, so they get a plain drawing. */
+/** The logo of each provider that has one. LM Studio and a server of the person's
+ *  own have none that is free to use, so they get a plain drawing. */
 export const PROVIDER_LOGOS: Partial<Record<ProviderId, string>> = {
   claude,
   gemini,
@@ -67,17 +67,17 @@ export const PROVIDER_LOGOS: Partial<Record<ProviderId, string>> = {
   mistral,
 };
 
-/** A provider's mark, on the same light tile as a connector's. */
+/** A provider's mark, on the same light tile as a connector's. A service the person added
+ *  is known by its first letters, like a maker whose logo Noon does not ship. */
 export function ProviderArt({ provider }: { provider: ProviderId }) {
   const logo = PROVIDER_LOGOS[provider];
+  if (isService(provider)) return <Monogram name={providerInfo(provider).label} data-provider={provider} />;
   return (
     <span className="art art-brand" data-provider={provider} aria-hidden="true">
       {logo ? (
         <img src={logo} alt="" draggable={false} />
       ) : provider === "lmstudio" ? (
         <Box size={15} />
-      ) : provider === "opencode" ? (
-        <Code size={15} />
       ) : (
         <Cpu size={15} />
       )}
@@ -98,14 +98,14 @@ export function MakerArt({ maker }: { maker: string }) {
       </span>
     );
   }
+  return <Monogram name={maker} data-maker={maker} />;
+}
+
+/** The first letters of a name on a tile of its own colour, the same colour every time. */
+function Monogram({ name, ...data }: { name: string; "data-maker"?: string; "data-provider"?: string }) {
   return (
-    <span
-      className="art art-maker"
-      data-maker={maker}
-      style={{ "--hue": hueOf(maker) } as React.CSSProperties}
-      aria-hidden="true"
-    >
-      {monogram(maker)}
+    <span className="art art-maker" {...data} style={{ "--hue": hueOf(name) } as React.CSSProperties} aria-hidden="true">
+      {monogram(name)}
     </span>
   );
 }

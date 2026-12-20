@@ -44,6 +44,19 @@ describe("a conversation", () => {
     expect(chat.busy).toBe(true);
   });
 
+  it("says what the running tool is doing, until it is done", () => {
+    const at = run([
+      said("hi"),
+      heard({ kind: "tool", id: "t", name: "mcp__noon__find_skills", summary: "news" }),
+      heard({ kind: "doing", text: "Looking on GitHub for: news" }),
+      heard({ kind: "doing", text: "Reading 12 skills" }),
+    ]);
+    expect(at.items.at(-1)).toMatchObject({ type: "tool", state: "running", doing: "Reading 12 skills" });
+
+    const done = run([heard({ kind: "toolDone", id: "t", ok: true })], at);
+    expect(done.items.at(-1)).not.toHaveProperty("doing");
+  });
+
   it("is free again when the turn is done, and adds up what it cost", () => {
     const first = run([said("hi"), done({ costUsd: 0.25 })]);
     const second = run([said("more"), done({ costUsd: 0.5 })], first);
@@ -278,5 +291,14 @@ describe("when another model takes over", () => {
     expect(run([{ type: "picked" }], taken).standIn).toBe(null);
     expect(run([{ type: "cleared" }], taken).standIn).toBe(null);
     expect(run([said("hi", "C:/other")], taken).standIn).toBe(null);
+  });
+});
+
+describe("a message sent in Plan mode", () => {
+  it("is remembered as one", () => {
+    const said = chatReducer(EMPTY_CHAT, { type: "said", text: "plan it", folder: "/w", planning: true });
+    expect(said.items[0]).toEqual({ type: "you", text: "plan it", planning: true });
+    const plain = chatReducer(EMPTY_CHAT, { type: "said", text: "do it", folder: "/w" });
+    expect(plain.items[0]).toEqual({ type: "you", text: "do it" });
   });
 });

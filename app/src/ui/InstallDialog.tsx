@@ -33,7 +33,6 @@ const NAMES: Record<InstallKind, string> = {
   node: "Node.js",
   gemini: "Gemini CLI",
   codex: "Codex CLI",
-  opencode: "OpenCode",
   ollama: "Ollama",
 };
 

@@ -19,7 +19,7 @@ describe("what a chat can do with a model", () => {
   });
 
   it("knows which models come as a program of their own", () => {
-    for (const model of ["gemini:gemini-2.5-pro", "gemini:", "codex:gpt-5-codex", "opencode:anthropic/claude-sonnet-4-5"]) {
+    for (const model of ["gemini:gemini-2.5-pro", "gemini:", "codex:gpt-5-codex"]) {
       expect(chatModel(model).byProgram, model).toBe(true);
     }
     for (const model of ["ollama:m", "openrouter:a/b", "openai:gpt-5-mini", "deepseek:deepseek-chat"]) {
@@ -119,9 +119,8 @@ describe("how a chat is started for a model", () => {
     expect(chatAuto("openrouter:a/b")).toBe(true);
   });
 
-  it("has the same modes for Gemini, Codex and OpenCode, which ask Noon for each change", () => {
+  it("has the same modes for Gemini and Codex, which ask Noon for each change", () => {
     expect(chatAuto("gemini:gemini-2.5-pro")).toBe(true);
-    expect(chatAuto("opencode:anthropic/claude-sonnet-4-5")).toBe(true);
     expect(chatSettings("codex:gpt-5-codex", options).mode).toBe("auto");
     expect(autoHint("gemini:gemini-2.5-pro")).toContain("Noon checks");
   });

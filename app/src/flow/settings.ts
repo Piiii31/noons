@@ -1,5 +1,7 @@
 // What a person chose for the app. Rust keeps it; this mirrors its names.
 
+import type { Service } from "./providers";
+
 export type ThemeChoice = "system" | "light" | "dark";
 export type TextSize = "small" | "normal" | "large";
 export type Spacing = "comfortable" | "compact";
@@ -33,6 +35,8 @@ export interface Settings {
   tokenSaver: boolean;
   /** How long a run nobody watches waits for a limit to lift, in all. 0 never. */
   unattendedWaitMinutes: number;
+  /** The services the person added, such as another gateway to many models. */
+  services: Service[];
   /** Where a provider is, by its name, when it is not where it usually is. */
   providerAddresses: Record<string, string>;
   /** How much a model run by Noon can read at once, in tokens. */
@@ -77,6 +81,7 @@ export const DEFAULTS: Settings = {
   modelCost: "any",
   tokenSaver: false,
   unattendedWaitMinutes: 180,
+  services: [],
   providerAddresses: {},
   agentContextTokens: 32000,
   modelPrices: {},

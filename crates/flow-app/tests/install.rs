@@ -41,7 +41,6 @@ fn what_runs_is_what_the_plan_shows() {
             Kind::Node,
             Kind::Gemini,
             Kind::Codex,
-            Kind::OpenCode,
             Kind::Ollama,
         ] {
             let shown = plan(kind, os, ALL);
@@ -56,13 +55,13 @@ fn what_runs_is_what_the_plan_shows() {
 }
 
 #[test]
-fn gemini_codex_and_opencode_need_node_first_when_there_is_no_npm() {
+fn gemini_and_codex_need_node_first_when_there_is_no_npm() {
     let none = Have {
         npm: false,
         winget: true,
         brew: true,
     };
-    for kind in [Kind::Gemini, Kind::Codex, Kind::OpenCode] {
+    for kind in [Kind::Gemini, Kind::Codex] {
         let shown = plan(kind, Os::Windows, none);
         assert_eq!(shown.needs, Some(Kind::Node));
         assert!(!shown.can_run, "{kind:?}");
@@ -77,10 +76,6 @@ fn gemini_codex_and_opencode_need_node_first_when_there_is_no_npm() {
     assert_eq!(
         plan(Kind::Codex, Os::Mac, ALL).command,
         "npm install -g @openai/codex"
-    );
-    assert_eq!(
-        plan(Kind::OpenCode, Os::Linux, ALL).command,
-        "npm install -g opencode-ai"
     );
 }
 
@@ -110,7 +105,6 @@ fn only_the_pages_of_the_programs_themselves_are_ever_named() {
             Kind::Node,
             Kind::Gemini,
             Kind::Codex,
-            Kind::OpenCode,
             Kind::Ollama,
         ] {
             if let Some(page) = plan(
@@ -172,26 +166,6 @@ fn signing_in_to_gemini_and_codex_opens_a_terminal_with_their_own_program() {
     assert!(sign_in_terminal(Kind::Ollama, Os::Windows, "ollama").is_none());
     // Only Windows has been tried, so the others are told to use their own terminal.
     assert!(sign_in_terminal(Kind::Gemini, Os::Mac, "gemini").is_none());
-}
-
-#[test]
-fn signing_in_to_opencode_runs_its_login_and_not_the_whole_program() {
-    let line = sign_in_terminal(
-        Kind::OpenCode,
-        Os::Windows,
-        "C:/Users/me/AppData/Roaming/npm/opencode.cmd",
-    )
-    .expect("windows can");
-    assert_eq!(line.0, "cmd");
-    let command = line.1.last().unwrap();
-    assert!(
-        command.contains("opencode.cmd") && command.ends_with("auth login"),
-        "{command}"
-    );
-    // The others are started plainly, as before.
-    let plain = sign_in_terminal(Kind::Codex, Os::Windows, "codex").unwrap();
-    assert!(!plain.1.last().unwrap().contains("auth login"));
-    assert!(sign_in_terminal(Kind::OpenCode, Os::Linux, "opencode").is_none());
 }
 
 fn command(program: &str, args: &[&str]) -> (std::path::PathBuf, Vec<String>) {

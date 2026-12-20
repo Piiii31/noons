@@ -2957,6 +2957,11 @@ kbd {
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
 }
+/* What a long tool is doing, under its line. */
+.agent-step > .agent-doing {
+  margin: 0.15rem 0 0;
+  overflow-wrap: anywhere;
+}
 /* A failed turn can be tried again. */
 .agent-again {
   display: flex;
@@ -4710,6 +4715,11 @@ dialog[data-bare][data-framed] {
   flex-wrap: wrap;
   gap: 0.5rem;
   width: 100%;
+}
+.search-key-saved {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
 }
 .github-actions {
   display: flex;

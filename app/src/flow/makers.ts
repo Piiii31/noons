@@ -1,4 +1,4 @@
-// Who made a model, read from its name. OpenRouter and OpenCode write a model as
+// Who made a model, read from its name. OpenRouter writes a model as
 // `maker/model`, so the part before the slash says whose it is. Nothing here touches the
 // network: a logo is one Noon already ships, and every other maker gets a letter tile.
 

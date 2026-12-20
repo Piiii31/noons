@@ -69,13 +69,13 @@ describe("the accounts of the companies that sell by key", () => {
     for (const label of ["OpenAI", "Anthropic API", "OpenRouter", "DeepSeek", "Groq", "Mistral"]) {
       expect(html).toContain(`>${label}</option>`);
     }
-    for (const label of ["Gemini", "Codex", "OpenCode", "Ollama"]) {
+    for (const label of ["Gemini", "Codex", "Ollama"]) {
       expect(html).not.toContain(`>${label}</option>`);
     }
   });
 
   test("tells that the programs that sign themselves in keep one account each", () => {
-    expect(shown()).toContain("Gemini, Codex and OpenCode sign in inside their own programs");
+    expect(shown()).toContain("Gemini and Codex sign in inside their own programs");
   });
 
   test("says where keys are kept, and that they are not shown again", () => {

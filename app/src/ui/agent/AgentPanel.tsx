@@ -68,6 +68,8 @@ export function AgentPanel(props: Props) {
   const { talk, folder, defaultModel, canvas, free, onOpenFlow, onKeep, onShare } = props;
   const { chat } = talk;
   const who = chatModel(talk.options.model || defaultModel);
+  /** A new chat that plans first, such as "Create with AI" opens. */
+  const planning = !canvas && talk.options.mode === "plan";
   const [skills, setSkills] = useState<SkillChoice[]>([]);
   /** Which question is on the screen. */
   const [asking, setAsking] = useState<"remote" | "forget" | "model" | null>(null);
@@ -114,7 +116,13 @@ export function AgentPanel(props: Props) {
     else setAsking("remote");
   };
 
-  const ideas = !canvas ? IDEAS.folder : canvas.flow.graph.nodes.length ? IDEAS.flow : IDEAS.blank;
+  const ideas = !canvas
+    ? planning
+      ? IDEAS.blank
+      : IDEAS.folder
+    : canvas.flow.graph.nodes.length
+      ? IDEAS.flow
+      : IDEAS.blank;
 
   return (
     <section className="agent" aria-label={who.name}>
@@ -191,12 +199,16 @@ export function AgentPanel(props: Props) {
           <div className="agent-welcome">
             <Sparkles size={26} aria-hidden="true" />
             <p>
-              <strong>{canvas ? "What should this flow do?" : `What should ${who.name} do here?`}</strong>
+              <strong>
+                {canvas ? "What should this flow do?" : planning ? "What should the flow do?" : `What should ${who.name} do here?`}
+              </strong>
             </p>
             <p className="hint">
               {canvas
                 ? "Ask about the flow, or say what to change. You see a change before it is applied."
-                : "It reads the files in this folder on its own, and asks before it changes anything."}
+                : planning
+                  ? "Say it in your own words. You see the plan first, and nothing is made until you approve it."
+                  : "It reads the files in this folder on its own, and asks before it changes anything."}
             </p>
             <div className="agent-ideas">
               {ideas.map((idea) => (
@@ -217,6 +229,7 @@ export function AgentPanel(props: Props) {
         }
         pasted={!canvas}
         onFollowUp={followUp}
+        onApprove={canvas ? undefined : (file) => void talk.approvePlan(file, folder, defaultModel)}
         onRetry={retry}
         onModel={() => setAsking("model")}
         proposal={(file, about) =>

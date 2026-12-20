@@ -3,7 +3,7 @@ import { api, type CreateOptions, type PlanView } from "../api";
 import { money } from "../flow/form";
 import { jobDescription, type N8nJob } from "../flow/n8n";
 import { effortsFor, modelName, validEffort } from "../flow/models";
-import { providerOf } from "../flow/providers";
+import { providerOf, keptModel } from "../flow/providers";
 import { plannerModel } from "../flow/standIn";
 import { defaultTicks, needsReading, pickKey, planSteps, riskyTicked, ticked, type PlanStep } from "../flow/plan";
 import { permissionSentence, POWERFUL } from "../flow/permissions";
@@ -35,7 +35,9 @@ const FIRST: CreateOptions = {
 
 function remembered(): CreateOptions {
   try {
-    return { ...FIRST, ...JSON.parse(localStorage.getItem(REMEMBERED) ?? "{}") };
+    const saved = { ...FIRST, ...JSON.parse(localStorage.getItem(REMEMBERED) ?? "{}") };
+    if (saved.model && !keptModel(saved.model)) saved.model = FIRST.model;
+    return saved;
   } catch {
     return FIRST;
   }

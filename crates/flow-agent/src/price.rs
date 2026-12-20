@@ -1,12 +1,16 @@
 //! What a step costs. The prices are written down here, per million tokens, and
 //! are estimates: a provider can change its own at any time. A model on this
-//! computer costs nothing. A paid model that is not in the table is counted at a
+//! computer costs nothing. For a service the person added, the prices are the
+//! ones its own list gives. A paid model whose price is not known is counted at a
 //! high price, so a spending limit still holds.
 
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 use flow_runner::Provider;
 use serde::{Deserialize, Serialize};
+
+use crate::probe::ModelInfo;
 
 /// Dollars per million tokens.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -55,13 +59,53 @@ const TABLE: &[(Provider, &str, Price)] = &[
     (Provider::Mistral, "codestral", p(0.3, 0.9)),
 ];
 
-/// The prices a person has set, by `provider:model`, win over the table.
+/// What the lists of added services said their models cost. Shared by every copy,
+/// so that what one engine learns the next one knows.
+#[derive(Debug, Clone, Default)]
+pub struct Listed(Arc<Mutex<HashMap<(Provider, String), Price>>>);
+
+impl Listed {
+    /// Keeps the prices in a service's list. Noon's own providers are priced by its
+    /// table, and are not taken from their lists.
+    pub fn note(&self, provider: Provider, list: &[ModelInfo]) {
+        if !matches!(provider, Provider::Custom(_)) {
+            return;
+        }
+        let mut held = self.0.lock().unwrap_or_else(|held| held.into_inner());
+        for model in list {
+            let price = match (model.input_price, model.output_price) {
+                (None, None) => UNKNOWN,
+                (input, output) => Price {
+                    input: input.unwrap_or(UNKNOWN.input),
+                    output: output.unwrap_or(UNKNOWN.output),
+                },
+            };
+            held.insert((provider, model.id.clone()), price);
+        }
+    }
+
+    fn of(&self, provider: Provider, model: &str) -> Option<Price> {
+        let held = self.0.lock().unwrap_or_else(|held| held.into_inner());
+        held.get(&(provider, model.to_string())).copied()
+    }
+}
+
+/// The prices a person has set, by `provider:model`, win over the rest.
 #[derive(Debug, Clone, Default)]
 pub struct Prices {
     pub own: HashMap<String, Price>,
+    pub listed: Listed,
 }
 
 impl Prices {
+    /// Whether what an added service asks for this model is still to be read from
+    /// its list.
+    pub(crate) fn unread(&self, provider: Provider, model: &str) -> bool {
+        matches!(provider, Provider::Custom(_))
+            && !self.own.contains_key(&format!("{}:{model}", provider.id()))
+            && self.listed.of(provider, model).is_none()
+    }
+
     pub fn of(&self, provider: Provider, model: &str) -> Price {
         if provider.is_local() {
             return p(0.0, 0.0);
@@ -69,6 +113,10 @@ impl Prices {
         let name = format!("{}:{model}", provider.id());
         if let Some(price) = self.own.get(&name) {
             return *price;
+        }
+        // A service has its own prices: another company's are not taken for them.
+        if matches!(provider, Provider::Custom(_)) {
+            return self.listed.of(provider, model).unwrap_or(UNKNOWN);
         }
         // OpenRouter marks the models it gives away with a `:free` tag, and
         // `openrouter/free` answers with one of those.

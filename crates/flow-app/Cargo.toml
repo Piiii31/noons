@@ -29,4 +29,4 @@ uuid = { version = "1.29", features = ["v4"] }
 flate2 = "1.1.11"
 skill-hub = { path = "../skill-hub" }
 tar = { version = "0.4.47", default-features = false }
-tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "sync", "test-util", "time"] }

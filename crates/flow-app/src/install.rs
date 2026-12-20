@@ -18,11 +18,10 @@ use tokio::sync::mpsc::unbounded_channel;
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     Claude,
-    /// Gemini CLI, Codex CLI and OpenCode are installed with it.
+    /// Gemini CLI and Codex CLI are installed with it.
     Node,
     Gemini,
     Codex,
-    OpenCode,
     Ollama,
 }
 
@@ -150,7 +149,6 @@ pub fn recipe(kind: Kind, os: Os, have: Have) -> Option<Recipe> {
         }),
         (Kind::Gemini, _) => have.npm.then(|| npm("@google/gemini-cli")),
         (Kind::Codex, _) => have.npm.then(|| npm("@openai/codex")),
-        (Kind::OpenCode, _) => have.npm.then(|| npm("opencode-ai")),
         (Kind::Node, Os::Windows) => have.winget.then(|| winget("OpenJS.NodeJS.LTS")),
         (Kind::Ollama, Os::Windows) => have.winget.then(|| winget("Ollama.Ollama")),
         (Kind::Node, Os::Mac) => have.brew.then(|| Recipe {
@@ -209,7 +207,7 @@ pub fn plan(kind: Kind, os: Os, have: Have) -> Plan {
         ),
         Kind::Node => (
             "Install Node.js",
-            "Node.js is the helper that installs Gemini CLI, Codex CLI and OpenCode.",
+            "Node.js is the helper that installs Gemini CLI and Codex CLI.",
             match os {
                 Os::Windows => "winget",
                 Os::Mac => "Homebrew",
@@ -226,12 +224,6 @@ pub fn plan(kind: Kind, os: Os, have: Have) -> Plan {
             "OpenAI's program for Codex. You sign in to it once after it is installed.",
             "npmjs.com",
         ),
-        Kind::OpenCode => (
-            "Install OpenCode",
-            "A program that works with a key of almost any company, or with models on this \
-             computer. You sign in to it once after it is installed.",
-            "npmjs.com",
-        ),
         Kind::Ollama => (
             "Install Ollama",
             "Runs models on this computer, free. Nothing you write leaves it.",
@@ -242,10 +234,9 @@ pub fn plan(kind: Kind, os: Os, have: Have) -> Plan {
             },
         ),
     };
-    let needs = (matches!(kind, Kind::Gemini | Kind::Codex | Kind::OpenCode) && !have.npm)
-        .then_some(Kind::Node);
+    let needs = (matches!(kind, Kind::Gemini | Kind::Codex) && !have.npm).then_some(Kind::Node);
     let page = match (&made, kind) {
-        (Some(_), _) | (None, Kind::Claude | Kind::Gemini | Kind::Codex | Kind::OpenCode) => None,
+        (Some(_), _) | (None, Kind::Claude | Kind::Gemini | Kind::Codex) => None,
         (None, Kind::Node) => Some(NODE_PAGE.to_string()),
         (None, Kind::Ollama) => Some(OLLAMA_PAGE.to_string()),
     };
@@ -268,26 +259,19 @@ pub fn found(kind: Kind) -> Option<PathBuf> {
         Kind::Node => "npm",
         Kind::Gemini => "gemini",
         Kind::Codex => "codex",
-        Kind::OpenCode => "opencode",
         Kind::Ollama => "ollama",
     };
     flow_runner::locate(name)
 }
 
 /// A terminal that opens with the program in it, for the one-time sign-in of
-/// Gemini CLI, Codex CLI and OpenCode. Only Windows has been tried, so elsewhere
-/// the window says to use a terminal of one's own.
+/// Gemini CLI and Codex CLI. Only Windows has been tried, so elsewhere the window
+/// says to use a terminal of one's own.
 pub fn sign_in_terminal(kind: Kind, os: Os, program: &str) -> Option<(String, Vec<String>)> {
-    if !matches!(kind, Kind::Gemini | Kind::Codex | Kind::OpenCode) || os != Os::Windows {
+    if !matches!(kind, Kind::Gemini | Kind::Codex) || os != Os::Windows {
         return None;
     }
     let quoted = program.replace('\'', "''");
-    // OpenCode has a command for signing in; the other two ask when they start.
-    let after = if kind == Kind::OpenCode {
-        " auth login"
-    } else {
-        ""
-    };
     Some((
         "cmd".into(),
         strings(&[
@@ -297,7 +281,7 @@ pub fn sign_in_terminal(kind: Kind, os: Os, program: &str) -> Option<(String, Ve
             "powershell",
             "-NoExit",
             "-Command",
-            &format!("& '{quoted}'{after}"),
+            &format!("& '{quoted}'"),
         ]),
     ))
 }

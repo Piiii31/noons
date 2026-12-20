@@ -20,7 +20,7 @@ use tokio::sync::oneshot;
 
 use crate::builtin::{builtin_plugin, guidance, handbook, is_builtin_skill, FLOW_FORMAT};
 use crate::carry::{carry_over, trouble, Entry, Keeper, Logs, Trouble, CARRIED};
-use crate::chooser::{Candidate, Pays};
+use crate::chooser::{stays_here, Candidate, Pays};
 use crate::conductor::Asker;
 use crate::connectors::ConnectorNote;
 use crate::create::{model_menu, shown_file, ProviderNote};
@@ -101,7 +101,8 @@ const FLOW_ABOUT: usize = 160;
 const MOST_SWITCHES: usize = 3;
 /// What is carried over is given as it is up to this; more than that is written shorter first.
 const SHORT_ENOUGH: usize = 3000;
-/// The question whether a model that is paid by use may take over, as a tool's name.
+/// The question whether a model that is paid by use, or is elsewhere when the chosen one
+/// is on this computer, may take over. As a tool's name.
 const SWITCH: &str = "switch_model";
 /// What a model of the same maker is told when it goes on where another stopped.
 const GO_ON: &str = "The model before you stopped part way through the message below. Go on with \
@@ -209,6 +210,10 @@ pub enum ChatUpdate {
         id: String,
         ok: bool,
     },
+    /// What a tool that takes a while is doing right now.
+    Doing {
+        text: String,
+    },
     /// Claude waits for [`Chat::answer`].
     Ask {
         id: String,
@@ -284,7 +289,7 @@ pub enum ChatError {
 #[derive(Default)]
 pub struct Chat {
     state: Mutex<State>,
-    /// Where a question of the app's own goes while a turn runs.
+    /// Where what the app's own tools ask and say goes while a turn runs.
     questions: Questions,
     /// What happened in each chat, for a model that takes over.
     logs: Logs,
@@ -297,7 +302,19 @@ struct Question {
     reply: oneshot::Sender<Reply>,
 }
 
-type Questions = Arc<Mutex<Option<UnboundedSender<Question>>>>;
+/// What the app's own tools send into the turn that is running.
+enum FromApp {
+    Ask(Question),
+    Doing(String),
+}
+
+type Questions = Arc<Mutex<Option<UnboundedSender<FromApp>>>>;
+
+/// What one line about a tool at work may take on screen.
+const MOST_DOING: usize = 200;
+
+/// The tool that searches the web.
+const SEARCH: &str = "WebSearch";
 
 #[derive(Default)]
 struct State {
@@ -310,6 +327,8 @@ struct State {
     toolbox: Option<Arc<dyn Toolbox>>,
     /// The folder in which the person said edits need no question any more.
     edits_allowed: Option<PathBuf>,
+    /// The person said Noon's own agent may search the web in this conversation.
+    search_allowed: bool,
     /// The kept Claude, while Remote Control is on.
     live: Option<Live>,
     /// Counts the kept ones, so that one that was let go changes nothing.
@@ -318,14 +337,17 @@ struct State {
     so_far: SoFar,
     /// Models at their limit, and when it lifts, in Unix seconds.
     limited: HashMap<String, u64>,
-    /// The models paid by use that the person let take over, with the chat it was said in.
-    paid: HashSet<(String, String)>,
+    /// The models the person let take over when they were asked, with the chat it was
+    /// said in.
+    let_in: HashSet<(String, String)>,
 }
 
 #[derive(Default)]
 struct SoFar {
     /// The chat the turn belongs to.
     chat: String,
+    /// The model that has the turn is run by Noon's own agent.
+    by_noon: bool,
     answer: String,
     /// The tools that have not ended.
     doing: Vec<Doing>,
@@ -430,13 +452,27 @@ impl Chat {
             let (reply, answer) = oneshot::channel();
             if let Some(turn) = lock(&questions).as_ref() {
                 // A turn that has just ended drops it, which is a no.
-                let _ = turn.send(Question {
+                let _ = turn.send(FromApp::Ask(Question {
                     tool: claude_name(TOOLBOX_SERVER, tool),
                     input,
                     reply,
-                });
+                }));
             }
             answer
+        })
+    }
+
+    /// Where the app's tools say what they are doing, so that a long one is not silent.
+    pub fn teller(&self) -> Arc<dyn Fn(String) + Send + Sync> {
+        let questions = self.questions.clone();
+        Arc::new(move |line: String| {
+            let line: String = line.trim().chars().take(MOST_DOING).collect();
+            if line.is_empty() {
+                return;
+            }
+            if let Some(turn) = lock(&questions).as_ref() {
+                let _ = turn.send(FromApp::Doing(line));
+            }
         })
     }
 
@@ -527,6 +563,7 @@ impl Chat {
         let outcome = loop {
             message.model = model.clone();
             let keeper = Keeper::of(model.as_deref());
+            self.lock().so_far.by_noon = keeper == Keeper::Noon;
             let session = match &resume {
                 Some(id) => Session::Resume(id.clone()),
                 None => Session::New(match std::mem::take(&mut unnamed) {
@@ -630,13 +667,19 @@ impl Chat {
                 break Some(outcome);
             };
             let from_name = model_name(&from, &others);
-            if next.pays == Pays::PerUse {
-                let said = self.may_pay(
+            let paid = next.pays == Pays::PerUse;
+            // A chat the person gave to this computer does not leave it unasked.
+            let leaves = stays_here(&tried[0]) && next.pays != Pays::Local;
+            if paid || leaves {
+                let question = json!({
+                    "from": from_name, "model": next.model, "name": next.name, "why": why,
+                    "paid": paid, "leaves": leaves,
+                });
+                let said = self.may_take_over(
                     &talk.chat,
                     &folder,
-                    &from_name,
                     &next,
-                    why,
+                    question,
                     &mut stopped,
                     &mut sink,
                 );
@@ -986,20 +1029,18 @@ impl Chat {
         next_of(others, tried, &self.lock().limited, unix_now()).cloned()
     }
 
-    /// Whether a model that is paid by use may take over: asked once in a chat.
-    #[allow(clippy::too_many_arguments)]
-    async fn may_pay(
+    /// Whether `next` may take over, when that is for the person to say: asked once in a chat.
+    async fn may_take_over(
         &self,
         chat: &str,
         folder: &Path,
-        from: &str,
         next: &Candidate,
-        why: Trouble,
+        question: Value,
         stopped: &mut oneshot::Receiver<()>,
         sink: &mut (impl FnMut(ChatUpdate) + Send),
     ) -> Result<bool, Halted> {
         let said_before = (chat.to_string(), next.model.clone());
-        if self.lock().paid.contains(&said_before) {
+        if self.lock().let_in.contains(&said_before) {
             return Ok(true);
         }
         let id = format!("switch-{}", uuid::Uuid::new_v4());
@@ -1016,7 +1057,7 @@ impl Chat {
             id,
             tool: SWITCH.into(),
             summary: next.name.clone(),
-            input: json!({ "from": from, "model": next.model, "name": next.name, "why": why }),
+            input: question,
             risky: false,
             wants: Vec::new(),
         });
@@ -1027,7 +1068,7 @@ impl Chat {
         };
         match said {
             Ok(Reply::Allow) => {
-                self.lock().paid.insert(said_before);
+                self.lock().let_in.insert(said_before);
                 Ok(true)
             }
             Ok(_) => Ok(false),
@@ -1053,7 +1094,7 @@ impl Chat {
         claude: &C,
         request: ChatRequest,
         stopped: &mut oneshot::Receiver<()>,
-        asked: &mut UnboundedReceiver<Question>,
+        asked: &mut UnboundedReceiver<FromApp>,
         sink: &mut (impl FnMut(ChatUpdate) + Send),
     ) -> Option<Result<NodeResult, EngineError>> {
         let folder = request.cwd.clone();
@@ -1070,15 +1111,18 @@ impl Chat {
                 // Dropping the run ends Claude.
                 _ = &mut *stopped => return None,
                 Some(event) = received.recv() => self.hear(event, &session, &folder, sink),
-                Some(question) = asked.recv() => {
-                    let ask = ChatEvent::Ask {
-                        id: format!("flow-{}", uuid::Uuid::new_v4()),
-                        tool: question.tool,
-                        input: question.input,
-                        reply: question.reply,
-                    };
-                    self.hear(ask, &session, &folder, sink);
-                }
+                Some(said) = asked.recv() => match said {
+                    FromApp::Doing(text) => sink(ChatUpdate::Doing { text }),
+                    FromApp::Ask(question) => {
+                        let ask = ChatEvent::Ask {
+                            id: format!("flow-{}", uuid::Uuid::new_v4()),
+                            tool: question.tool,
+                            input: question.input,
+                            reply: question.reply,
+                        };
+                        self.hear(ask, &session, &folder, sink);
+                    }
+                },
                 result = &mut run => {
                     while let Ok(event) = received.try_recv() {
                         self.hear(event, &session, &folder, sink);
@@ -1163,6 +1207,7 @@ impl Chat {
             } => {
                 let mut state = self.lock();
                 let allowed = own_skill(&tool, &input)
+                    || (tool == SEARCH && state.so_far.by_noon && state.search_allowed)
                     || (EDITS.contains(&tool.as_str())
                         && state.edits_allowed.as_deref() == Some(folder)
                         && path_of(&input).is_some_and(|path| editable(folder, path)));
@@ -1256,6 +1301,10 @@ impl Chat {
         if allow && always && EDITS.contains(&waiting.tool.as_str()) {
             state.edits_allowed = Some(waiting.folder);
         }
+        // One yes is enough for a conversation: each search sends only its own words.
+        if allow && waiting.tool == SEARCH && state.so_far.by_noon {
+            state.search_allowed = true;
+        }
         // Before the model hears the yes, so that what it then runs is already allowed.
         if let Some(tools) = state.toolbox.as_ref().filter(|_| allow) {
             tools.allow(&waiting.allows);
@@ -1341,6 +1390,7 @@ fn settle(state: &mut State, message: &ChatMessage, folder: &Path, logs: &Logs) 
     if message.restart || moved {
         state.talk = None;
         state.edits_allowed = None;
+        state.search_allowed = false;
     }
     let earlier = message.resume.as_ref().filter(|e| !e.id.is_empty());
     if let Some(earlier) = earlier.filter(|_| !message.restart) {
@@ -1359,6 +1409,7 @@ fn settle(state: &mut State, message: &ChatMessage, folder: &Path, logs: &Logs) 
                 by: kept.map(|(by, _)| by),
             });
             state.edits_allowed = None;
+            state.search_allowed = false;
         }
     }
 }
@@ -1518,7 +1569,7 @@ fn dressed(
     let mut mode = mode_now(message.mode).to_string();
     let reads_only = matches!(
         Keeper::of(message.model.as_deref()),
-        Keeper::Gemini | Keeper::Codex | Keeper::OpenCode
+        Keeper::Gemini | Keeper::Codex
     );
     if reads_only && message.mode != ChatMode::Plan {
         mode = format!("{mode} {WRITE_THROUGH_NOON}");
@@ -1706,6 +1757,11 @@ fn flow_tool(tool: &str) -> Option<&str> {
         "note_mission",
         "schedule_flow",
         "add_trigger",
+        "find_skills",
+        "find_programs",
+        "add_skill",
+        "add_program",
+        "list_models",
     ]
     .contains(&name)
     .then_some(name)
@@ -1771,6 +1827,16 @@ fn flow_tool_summary(tool: &str, input: &Value) -> String {
             }
         }
         "propose_mission" | "continue_mission" => text("name").unwrap_or("a mission").into(),
+        "find_skills" | "find_programs" => match &input["needs"] {
+            Value::Array(needs) => needs
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(", "),
+            one => one.as_str().unwrap_or_default().into(),
+        },
+        "add_skill" | "add_program" => text("id").unwrap_or_default().into(),
+        "list_models" => text("search").unwrap_or_default().into(),
         "set_piece" | "start_piece" => text("id").unwrap_or_default().into(),
         // The name is in the front matter of the file it is given.
         "write_flow" => text("markdown")

@@ -1,11 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
-import { splitConnectors, splitKeys, splitProposal, splitSkills, type ConnectorNeed, type SkillNeed } from "../../flow/agent";
+import type { ConnectorNeed, SkillNeed } from "../../flow/agent";
+import { answerParts, approvableAt } from "../../flow/approve";
 import type { About, ChatItem } from "../../flow/chat";
-import { flowFileIn } from "../../flow/draft";
 import type { Talk } from "../../useChat";
 import { api } from "../../api";
 import { Answer } from "../Answer";
-import { LoaderCircle, Smartphone } from "../icons";
+import { Check, LoaderCircle, Smartphone } from "../icons";
 import { PermissionCard } from "../PermissionCard";
 import { JobCard } from "./JobCard";
 import { toolTitle } from "../../flow/chat";
@@ -35,6 +35,8 @@ interface Props {
   pasted?: boolean;
   /** Says something more about a flow that was suggested. */
   onFollowUp?: (words: string) => void;
+  /** Saves the flow of a plan written into an answer, and has it done. Left out where it cannot be. */
+  onApprove?: (file: string) => void;
   /** Sends the last message again, when its turn failed. */
   onRetry?: () => void;
   /** Opens the window the model is chosen in. */
@@ -57,6 +59,7 @@ export function Transcript({
   onKeep,
   pasted,
   onFollowUp,
+  onApprove,
   onRetry,
   onModel,
 }: Props) {
@@ -93,6 +96,8 @@ export function Transcript({
     api.answerCheckpoint(job.id, node, answer);
   const finished = canKeep(items.flatMap((item) => (item.type === "job" ? [item.job] : [])));
 
+  const approvable = onApprove ? approvableAt(items, busy) : null;
+
   /** The flow the last message was about, for the answers that follow it. */
   let about: About | undefined;
   const draw = (item: ChatItem, at: number) => {
@@ -111,11 +116,7 @@ export function Transcript({
           </div>
         );
       case "claude": {
-        const asked = splitSkills(item.text);
-        const wanted = splitConnectors(asked.text);
-        const keyed = splitKeys(wanted.text);
-        const parts = splitProposal(keyed.text);
-        const file = pasted && parts.file === null ? flowFileIn(parts.before) : null;
+        const { asked, wanted, keyed, parts, file } = answerParts(item.text, pasted === true);
         return (
           <div key={at} className="agent-step" data-dot="claude">
             {file ? (
@@ -147,6 +148,13 @@ export function Transcript({
             )}
             {wanted.needs.length > 0 && connectors?.(wanted.needs, about)}
             {keyed.providers.length > 0 && keys?.(keyed.providers)}
+            {approvable?.at === at && (
+              <div className="draft-buttons">
+                <button type="button" className="btn btn-small btn-primary" onClick={() => onApprove!(approvable.file)}>
+                  <Check size={14} aria-hidden="true" /> Approve and go ahead
+                </button>
+              </div>
+            )}
           </div>
         );
       }
@@ -158,6 +166,7 @@ export function Transcript({
               <strong>{toolTitle(item.name)}</strong>
               <span className="mono selectable">{item.summary}</span>
             </p>
+            {item.doing && <p className="hint agent-doing selectable">{item.doing}</p>}
           </div>
         );
       case "job":

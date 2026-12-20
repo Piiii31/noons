@@ -12,15 +12,17 @@ use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use skill_hub::{parse_source, Fetch, Hub, HubError, RepoHit, RepoLook};
+use tokio::time::Instant;
 
 use crate::create::Need;
-use crate::finder::{judge, Reader};
+use crate::finder::{judge, Reader, SEARCH_LIMIT, SILENT, SLOW};
+use crate::scout::{scout, Elsewhere};
 
 const MOST_NEEDS: usize = 5;
-const MOST_NAMED: usize = 3;
+const MOST_NAMED: usize = 4;
 const MOST_HITS: usize = 8;
-const MOST_LOOKED: usize = 6;
-const PER_NEED: usize = 2;
+const MOST_LOOKED: usize = 8;
+const PER_NEED: usize = 3;
 /// How much of a README the reading model sees, and how much a person is shown.
 const MOST_SHOWN: usize = 6_000;
 const MOST_README: usize = 5_000;
@@ -66,6 +68,11 @@ pub struct ToolSearch {
     pub problems: Vec<String>,
     /// What reading cost.
     pub cost_usd: f64,
+    /// What would do the job and Noon cannot install: paid services, sites, and
+    /// programs that need more than a command to set up.
+    pub others: Vec<Elsewhere>,
+    /// There was nothing to search the web with.
+    pub unsearched: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -220,9 +227,17 @@ fn is_written(line: &str, readme: &str, root: &[String]) -> bool {
         || (line == "npm ci" && has("package-lock.json"))
 }
 
-/// Looks for a tool for each need: lists what GitHub has, reads each README, has
-/// the reading model judge them, and checks what it wrote. Nothing is fetched
-/// beyond the READMEs, and nothing is installed.
+/// The hits of several searches, the first of each before the second of any.
+fn interleaved(lists: Vec<Vec<RepoHit>>) -> Vec<RepoHit> {
+    let longest = lists.iter().map(Vec::len).max().unwrap_or(0);
+    (0..longest)
+        .flat_map(|at| lists.iter().filter_map(move |list| list.get(at).cloned()))
+        .collect()
+}
+
+/// Looks for a tool for each need: asks the reading model what to search for and what
+/// it knows of, lists what GitHub has, reads each README, has the model judge them, and
+/// checks what it wrote. Nothing is fetched beyond the READMEs, and nothing is installed.
 pub async fn find_tools<F: Fetch, E: Engine>(
     hub: &Hub<F>,
     reader: &Reader<'_, E>,
@@ -230,48 +245,78 @@ pub async fn find_tools<F: Fetch, E: Engine>(
     steps: &[(String, String)],
     progress: &(dyn Fn(String) + Send + Sync),
 ) -> ToolSearch {
-    let mut found = ToolSearch::default();
+    let wanted: Vec<&Need> = needs
+        .iter()
+        .take(MOST_NEEDS)
+        .filter(|need| steps.iter().any(|(id, _)| *id == need.step))
+        .collect();
+    let until = Instant::now() + SEARCH_LIMIT;
+    let scouted = scout(reader, &wanted, progress).await;
+    let mut found = ToolSearch {
+        cost_usd: scouted.cost_usd,
+        unsearched: !scouted.web,
+        problems: scouted.problem.clone().into_iter().collect(),
+        ..Default::default()
+    };
+    // What the web could not do says nothing about how GitHub did.
+    let before = found.problems.len();
     let mut tried: HashSet<String> = HashSet::new();
     let mut names: HashSet<String> = HashSet::new();
-    let mut stopped = false;
+    // GitHub refuses more searches. What is named can still be looked at.
+    let mut limited = false;
 
-    for need in needs.iter().take(MOST_NEEDS) {
+    for need in &wanted {
         let Some((_, task)) = steps.iter().find(|(id, _)| *id == need.step) else {
             continue;
         };
-        if stopped {
-            break;
-        }
-        progress(format!("Looking on GitHub for: {}", need.search));
+        let sought = scouted.of(&need.step);
+        let queries = sought.map(|s| s.queries.clone()).unwrap_or_default();
+        found
+            .others
+            .extend(sought.into_iter().flat_map(|s| s.elsewhere.clone()));
 
-        // Repositories the creator named come first, then what search finds.
+        // Repositories named for the need come first, then what search finds.
         let mut listed: Vec<RepoHit> = Vec::new();
-        for named in need.repos.iter().take(MOST_NAMED) {
+        let named = need
+            .repos
+            .iter()
+            .chain(sought.iter().flat_map(|s| &s.repos));
+        for named in named.take(MOST_NAMED) {
             if let Ok(source) = parse_source(named) {
-                listed.push(RepoHit {
-                    full_name: source.repo,
-                    description: String::new(),
-                    stars: 0,
-                    forks: 0,
-                    pushed: String::new(),
-                    archived: false,
-                });
+                if !listed.iter().any(|l| l.full_name == source.repo) {
+                    listed.push(RepoHit {
+                        full_name: source.repo,
+                        description: String::new(),
+                        stars: 0,
+                        forks: 0,
+                        pushed: String::new(),
+                        archived: false,
+                    });
+                }
             }
         }
-        match hub.search_repos(&need.search, MOST_HITS).await {
-            Ok(hits) => {
-                for hit in hits {
-                    match listed.iter_mut().find(|l| l.full_name == hit.full_name) {
-                        Some(named) => *named = hit,
-                        None => listed.push(hit),
+        let called: HashSet<String> = listed.iter().map(|l| l.full_name.clone()).collect();
+
+        let mut searches = Vec::new();
+        for query in &queries {
+            if limited {
+                break;
+            }
+            progress(format!("Looking on GitHub for: {query}"));
+            match hub.search_repos(query, MOST_HITS).await {
+                Ok(hits) => searches.push(hits),
+                Err(error) => {
+                    limited = matches!(error, HubError::RateLimited(_));
+                    if limited || found.problems.len() == before {
+                        found.problems.push(error.to_string());
                     }
                 }
             }
-            Err(error) => {
-                stopped = matches!(error, HubError::RateLimited(_));
-                if stopped || found.problems.is_empty() {
-                    found.problems.push(error.to_string());
-                }
+        }
+        for hit in interleaved(searches) {
+            match listed.iter_mut().find(|l| l.full_name == hit.full_name) {
+                Some(known) => *known = hit,
+                None => listed.push(hit),
             }
         }
         listed.retain(|hit| tried.insert(hit.full_name.clone()));
@@ -285,9 +330,10 @@ pub async fn find_tools<F: Fetch, E: Engine>(
                     .problems
                     .push(format!("{} is too big to take as a tool.", hit.full_name)),
                 Ok(look) => seen.push(Seen { hit, look }),
+                // A model can name what is not there.
+                Err(HubError::NotFound(_)) if called.contains(&hit.full_name) => {}
                 Err(error) => {
-                    stopped |= matches!(error, HubError::RateLimited(_));
-                    if found.problems.is_empty() {
+                    if found.problems.len() == before {
                         found.problems.push(format!("{}: {error}", hit.full_name));
                     }
                 }
@@ -298,29 +344,32 @@ pub async fn find_tools<F: Fetch, E: Engine>(
         }
 
         progress(format!("Reading {} repositories", seen.len()));
-        let (answer, cost) =
-            judge::<E, Verdict>(reader, asked_of(&need.step, task, &seen), shape()).await;
+        let asked = asked_of(&need.step, task, &seen);
+        let (answer, cost) = judge::<E, Verdict>(reader, asked, shape(), until).await;
         found.cost_usd += cost;
         let verdicts = match answer {
             Ok(verdicts) => verdicts,
             Err(why) => {
+                let silent = why == SILENT || why == SLOW;
                 found
                     .problems
                     .push(format!("Some repositories could not be read. {why}"));
+                // One that did not answer, or has used up the time, is not asked again.
+                if silent {
+                    break;
+                }
                 continue;
             }
         };
 
         let mut taken: Vec<ToolCandidate> = Vec::new();
+        let mut aside = 0;
         for verdict in verdicts {
             // Only about what was asked, and the first word on it.
             let Some(one) = seen.iter().find(|s| s.hit.full_name == verdict.id) else {
                 continue;
             };
-            if taken.iter().any(|c| c.id == verdict.id)
-                || !verdict.fits
-                || verdict.quality != "good"
-            {
+            if taken.iter().any(|c| c.id == verdict.id) || !verdict.fits {
                 continue;
             }
             let mut name = folder_name(&verdict.name, &verdict.id);
@@ -349,10 +398,25 @@ pub async fn find_tools<F: Fetch, E: Engine>(
                     .take(5)
                     .collect(),
             };
-            if let Some(why) = tool_problem(&tool) {
+            let why: String = verdict.why.chars().take(300).collect();
+            // One that does the job and is not one to install is still worth knowing of.
+            if verdict.quality != "good" {
+                if aside < PER_NEED {
+                    aside += 1;
+                    found.others.push(Elsewhere {
+                        step: need.step.clone(),
+                        name: base,
+                        url: format!("https://github.com/{}", one.look.repo),
+                        paid: false,
+                        about: why,
+                    });
+                }
+                continue;
+            }
+            if let Some(problem) = tool_problem(&tool) {
                 found
                     .problems
-                    .push(format!("{} was left out: {why}", verdict.id));
+                    .push(format!("{} was left out: {problem}", verdict.id));
                 continue;
             }
             let mut warnings: Vec<String> = verdict
@@ -378,7 +442,7 @@ pub async fn find_tools<F: Fetch, E: Engine>(
                 pushed: one.hit.pushed.clone(),
                 files: one.look.files,
                 bytes: one.look.bytes,
-                why: verdict.why.chars().take(300).collect(),
+                why,
                 needs: verdict
                     .needs
                     .into_iter()
@@ -389,16 +453,17 @@ pub async fn find_tools<F: Fetch, E: Engine>(
                 readme: one.look.readme.chars().take(MOST_README).collect(),
             });
         }
-        taken.sort_by_key(|c| std::cmp::Reverse(c.stars));
+        // Those named for the job before those a search happened on.
+        taken.sort_by_key(|c| (!called.contains(&c.id), std::cmp::Reverse(c.stars)));
         taken.truncate(PER_NEED);
         found.candidates.extend(taken);
     }
 
     // Said only when the search itself went well: otherwise it is not known.
-    if found.problems.is_empty() {
-        for need in needs.iter().take(MOST_NEEDS) {
-            if steps.iter().any(|(id, _)| *id == need.step)
-                && !found.candidates.iter().any(|c| c.step == need.step)
+    if found.problems.len() == before {
+        for need in &wanted {
+            if !found.candidates.iter().any(|c| c.step == need.step)
+                && !found.others.iter().any(|one| one.step == need.step)
             {
                 found.problems.push(format!(
                     "No tool worth using was found for \"{}\".",

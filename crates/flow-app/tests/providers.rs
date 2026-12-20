@@ -2,11 +2,12 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use flow_app::providers::{
-    best_models, catalog_with, clean_address, clear_key, find_key_with, keys_with, models_of,
-    parse_opencode_models, parse_program_models, program_signed_in, ready_for_plans, save_key,
-    stand_in, statuses, with_catalogs, with_local_models, KeySource, ModelInfo, ProviderStatus,
+    address_of, agent_engine, all, best_models, catalog_with, clean_address, clear_key,
+    clear_search_key, find_key_with, has_search_key, keys_with, models_of, program_signed_in,
+    ready_for_plans, save_key, save_search_key, search_note, stand_in, statuses, with_catalogs,
+    with_local_models, KeySource, ModelInfo, ProviderStatus,
 };
-use flow_app::{ModelCost, ProviderNote, Settings, Vault};
+use flow_app::{AddedService, ModelCost, ProviderNote, Settings, Vault};
 use flow_runner::{ClaudeCli, Provider};
 
 #[derive(Default)]
@@ -234,40 +235,6 @@ fn signed_in_to_codex_is_its_auth_file() {
 }
 
 #[test]
-fn signed_in_to_opencode_is_its_credentials_file_or_a_key_of_any_company() {
-    let home = tempfile::tempdir().unwrap();
-    assert_eq!(
-        program_signed_in(Provider::OpenCode, Some(home.path()), no_env),
-        Some(false)
-    );
-
-    let data = home.path().join(".local").join("share").join("opencode");
-    std::fs::create_dir_all(&data).unwrap();
-    std::fs::write(data.join("auth.json"), "{}").unwrap();
-    assert_eq!(
-        program_signed_in(Provider::OpenCode, Some(home.path()), no_env),
-        Some(true)
-    );
-
-    // OpenCode runs on a key of whichever company the person has one from.
-    let other = tempfile::tempdir().unwrap();
-    for name in ["OPENROUTER_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"] {
-        let env = |asked: &str| (asked == name).then(|| "k".to_string());
-        assert_eq!(
-            program_signed_in(Provider::OpenCode, Some(other.path()), env),
-            Some(true),
-            "{name}"
-        );
-    }
-    // An empty value is not a key.
-    let empty = |asked: &str| (asked == "OPENAI_API_KEY").then(|| "  ".to_string());
-    assert_eq!(
-        program_signed_in(Provider::OpenCode, Some(other.path()), empty),
-        Some(false)
-    );
-}
-
-#[test]
 fn only_the_other_programs_can_be_signed_in_by_file() {
     assert_eq!(
         program_signed_in(Provider::Claude, None, no_env),
@@ -316,6 +283,56 @@ fn the_engine_is_set_up_from_settings() {
         engine.memory.is_some(),
         "a stopped step can be taken up again"
     );
+}
+
+#[test]
+fn a_saved_search_key_lets_the_engine_search_the_web() {
+    let data = tempfile::tempdir().unwrap();
+    let vault = Store::default();
+    let engine = || {
+        let copy = Store(Mutex::new(vault.0.lock().unwrap().clone()));
+        agent_engine(data.path(), &Settings::default(), copy)
+    };
+    assert!(!has_search_key(&vault));
+    assert!(engine().search.is_none());
+
+    save_search_key(&vault, "  tvly-abc  ").unwrap();
+
+    assert!(has_search_key(&vault));
+    assert_eq!(engine().search.map(|s| s.key), Some("tvly-abc".into()));
+    // What could break a header is not kept, and the good key stays.
+    assert!(save_search_key(&vault, "tvly abc").is_err());
+    assert_eq!(engine().search.map(|s| s.key), Some("tvly-abc".into()));
+    clear_search_key(&vault).unwrap();
+    assert!(!has_search_key(&vault));
+    assert!(engine().search.is_none());
+}
+
+#[test]
+fn a_run_says_which_steps_cannot_search_without_the_key() {
+    let flow = |permissions: &str| {
+        let text = format!(
+            "---\nflowagent: 1\nname: n\npermissions: [{permissions}]\n---\n```flow\nnodes:\n  - {{ id: look, type: agent, prompt: go, model: \"ollama:llama3.1:8b\" }}\n  - {{ id: write, type: agent, prompt: go }}\n```\n"
+        );
+        flow_core::parse(&text).unwrap()
+    };
+    let note = search_note(&flow("Read, WebSearch"), false, None).unwrap();
+    assert!(note.contains("look"), "{note}");
+    assert!(
+        !note.contains("write"),
+        "Claude searches on its own: {note}"
+    );
+    assert!(note.contains("Tavily"), "{note}");
+    // With the key, or when the flow does not search, there is nothing to say.
+    assert_eq!(search_note(&flow("Read, WebSearch"), true, None), None);
+    assert_eq!(search_note(&flow("Read"), false, None), None);
+    // Without Claude Code, its steps run on the other model, which needs the key too.
+    let note = search_note(&flow("WebSearch"), false, Some("openrouter:x/y")).unwrap();
+    assert!(note.contains("write"), "{note}");
+    // A program searches on its own.
+    assert!(!search_note(&flow("WebSearch"), false, Some("codex:gpt-5"))
+        .unwrap()
+        .contains("write"));
 }
 
 #[test]
@@ -514,29 +531,6 @@ fn a_provider_the_app_does_not_know_is_left_alone() {
     assert!(with[0].catalog.is_empty());
 }
 
-#[test]
-fn a_programs_model_list_is_read_one_name_a_line() {
-    // `opencode models` prints company/model, one a line. Colour codes, blank
-    // lines, notices and doubles are not models.
-    let text = "\u{1b}[32manthropic/claude-sonnet-4-5\u{1b}[0m\n\
-                \n\
-                openrouter/qwen/qwen3-coder:free\n\
-                INFO  starting up\n\
-                openai/gpt-5\n\
-                openai/gpt-5\n\
-                Error: something broke\n\
-                just-a-word\n";
-    assert_eq!(
-        parse_program_models(text),
-        [
-            "anthropic/claude-sonnet-4-5",
-            "openrouter/qwen/qwen3-coder:free",
-            "openai/gpt-5"
-        ]
-    );
-    assert!(parse_program_models("").is_empty());
-}
-
 fn model(id: &str, free: bool, tools: Option<bool>, context: Option<u64>) -> ModelInfo {
     ModelInfo {
         free,
@@ -719,59 +713,8 @@ fn gemini_and_codex_offer_their_free_and_paid_models() {
 }
 
 #[test]
-fn opencode_says_which_of_its_models_are_free() {
-    // What `opencode models --verbose` prints: a name, then what is known of it.
-    let text = r#"opencode/big-pickle
-{
-  "name": "Big Pickle",
-  "cost": { "input": 0, "output": 0 },
-  "limit": { "context": 200000 },
-  "capabilities": {
-    "toolcall": true,
-    "input": { "text": true, "audio": false, "image": true, "video": false, "pdf": true },
-    "output": { "text": true, "audio": false, "image": false, "video": false, "pdf": false }
-  },
-  "options": { "also": "not/a-model" }
-}
-opencode-go/glm-5.3
-{
-  "name": "GLM-5.3",
-  "cost": { "input": 1.4, "output": 4.4 },
-  "capabilities": { "toolcall": false }
-}
-openai/gpt-5
-"#;
-    let list = parse_opencode_models(text);
-    let ids: Vec<&str> = list.iter().map(|model| model.id.as_str()).collect();
-    assert_eq!(
-        ids,
-        ["opencode/big-pickle", "opencode-go/glm-5.3", "openai/gpt-5"]
-    );
-    assert_eq!((list[0].name.as_str(), list[0].free), ("Big Pickle", true));
-    assert_eq!(
-        (list[0].tools, list[0].context),
-        (Some(true), Some(200_000))
-    );
-    assert_eq!((list[1].free, list[1].tools), (false, Some(false)));
-    assert_eq!(
-        (list[1].input_price, list[1].output_price),
-        (Some(1.4), Some(4.4))
-    );
-    // Where no details are given, the name is all there is, and nothing is claimed.
-    assert_eq!(
-        (list[2].name.as_str(), list[2].free),
-        ("openai/gpt-5", false)
-    );
-    assert_eq!((list[2].tools, list[2].input_price), (None, None));
-    // What each reads and writes, where it says.
-    assert_eq!(list[0].takes, ["text", "image", "pdf"]);
-    assert_eq!(list[0].gives, ["text"]);
-    assert!(list[1].takes.is_empty() && list[2].takes.is_empty());
-}
-
-#[test]
 fn a_short_list_is_not_taken_for_every_model_a_program_has() {
-    let notes = ["gemini", "codex", "opencode"]
+    let notes = ["gemini", "codex", "openai"]
         .map(|id| ProviderNote {
             id: id.into(),
             cost: ModelCost::Free,
@@ -889,4 +832,109 @@ fn the_kept_list_stands_when_google_cannot_be_asked() {
     )
     .unwrap();
     assert!(list.iter().any(|one| one.id == "gemini-3.8-flash"));
+}
+
+/// Settings with one service the person added.
+fn with_a_service(address: &str) -> Settings {
+    Settings {
+        services: vec![AddedService {
+            name: "inferway".into(),
+            label: "Inferway".into(),
+            address: address.into(),
+        }],
+        ..Settings::default()
+    }
+}
+
+fn added() -> Provider {
+    Provider::from_id("custom.inferway").unwrap()
+}
+
+#[test]
+fn an_added_service_is_listed_with_the_providers_and_its_key_is_kept_for_it() {
+    let settings = with_a_service("https://api.inferway.ai/v1");
+    let vault = Store::default();
+    save_key(&vault, added(), "inferway_live_abc").unwrap();
+
+    let found = statuses(&settings, &vault, no_env);
+    let one = found
+        .iter()
+        .find(|one| one.id == "custom.inferway")
+        .unwrap();
+    assert_eq!(one.reach, "server");
+    assert!(one.needs_key && one.has_key);
+    assert_eq!(one.address.as_deref(), Some("https://api.inferway.ai/v1"));
+    assert_eq!(one.default_address, one.address);
+    assert!(!one.custom_address);
+    assert_eq!(found.len(), Provider::ALL.len() + 1);
+    assert_eq!(all(&settings).last(), Some(&added()));
+    // Without one, there is nothing more than Noon's own.
+    assert_eq!(all(&Settings::default()), Provider::ALL);
+}
+
+#[test]
+fn a_services_address_can_be_changed_and_a_key_is_never_sent_in_the_clear() {
+    let mut settings = with_a_service("https://api.inferway.ai/v1");
+    settings
+        .provider_addresses
+        .insert("custom.inferway".into(), "https://eu.inferway.ai/v1".into());
+    assert_eq!(
+        address_of(&settings, added()).as_deref(),
+        Some("https://eu.inferway.ai/v1")
+    );
+    // Written by hand into the file: a key would cross the network as it is.
+    let clear = with_a_service("http://api.inferway.ai/v1");
+    assert_eq!(address_of(&clear, added()), None);
+    assert!(clean_address(added(), "http://api.inferway.ai/v1").is_err());
+    // A gateway on this computer is another matter, and /v1 is added as ever.
+    assert_eq!(
+        clean_address(added(), "http://localhost:4000").as_deref(),
+        Ok("http://localhost:4000/v1")
+    );
+    // A service that is not in Settings has no address.
+    assert_eq!(address_of(&Settings::default(), added()), None);
+}
+
+#[test]
+fn an_added_services_models_are_read_with_its_key_and_priced_for_runs() {
+    let address = answering(
+        r#"{"data":[{"id":"qwen/q","context_length":1000,"pricing":{"input":0.03,"output":0.18}}]}"#
+            .to_string(),
+    );
+    let settings = with_a_service(&format!("{address}/v1"));
+    let vault = Store::default();
+    let error = catalog_with(&settings, &vault, added(), no_env).unwrap_err();
+    assert_eq!(error, "Save a key first.");
+
+    save_key(&vault, added(), "k").unwrap();
+    let list = catalog_with(&settings, &vault, added(), no_env).unwrap();
+    assert_eq!(list[0].input_price, Some(0.03));
+    assert!(!list[0].free);
+
+    let data = tempfile::tempdir().unwrap();
+    let engine = agent_engine(data.path(), &settings, Store::default());
+    assert_eq!(
+        engine.addresses.get(&added()),
+        Some(&format!("{address}/v1"))
+    );
+    let price = engine.prices.of(added(), "qwen/q");
+    assert_eq!((price.input, price.output), (0.03, 0.18));
+}
+
+#[test]
+fn a_plan_is_told_of_an_added_service_like_any_other() {
+    let settings = with_a_service("https://api.inferway.ai/v1");
+    let vault = Store::default();
+    save_key(&vault, added(), "k").unwrap();
+    let ready = ready_for_plans(&settings, &statuses(&settings, &vault, no_env));
+    let one = ready
+        .iter()
+        .find(|one| one.id == "custom.inferway")
+        .unwrap();
+    let asked = std::sync::Mutex::new(Vec::new());
+    with_catalogs(vec![one.clone()], |provider| {
+        asked.lock().unwrap().push(provider);
+        Err("not now".into())
+    });
+    assert_eq!(*asked.lock().unwrap(), [added()]);
 }

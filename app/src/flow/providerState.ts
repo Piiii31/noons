@@ -2,21 +2,18 @@
 
 import type { ModelTested, ProviderStatus } from "../api";
 import type { ClaudeStatus } from "./claude";
-import { PROVIDERS, providerInfo, type ProviderId, type ProviderInfo } from "./providers";
+import { isService, PROVIDERS, providerInfo, type ProviderId, type ProviderInfo } from "./providers";
 
 /** How to get a program that Noon starts. */
 export const INSTALL: Partial<Record<ProviderId, string>> = {
   gemini: "npm install -g @google/gemini-cli",
   codex: "npm install -g @openai/codex",
-  opencode: "npm install -g opencode-ai",
 };
 
 /** The word to run once, in a terminal, to sign in. */
 export const SIGN_IN_WITH: Partial<Record<ProviderId, string>> = {
   gemini: "gemini",
   codex: "codex",
-  // Its sign-in is a command of its own.
-  opencode: "opencode auth login",
 };
 
 /** What signing in to a program takes, where running it once is no longer enough. */
@@ -33,7 +30,8 @@ export interface ProviderGroup {
   members: ProviderInfo[];
 }
 
-const others = PROVIDERS.filter((info) => info.id !== "claude");
+/** Read each time it is asked: services are added and removed while the app runs. */
+const others = () => PROVIDERS.filter((info) => info.id !== "claude");
 
 /** The providers other than Claude, sorted by how a person sets them up. */
 export const PROVIDER_GROUPS: ProviderGroup[] = [
@@ -41,19 +39,25 @@ export const PROVIDER_GROUPS: ProviderGroup[] = [
     id: "program",
     title: "Programs with their own sign-in",
     about: "Install once, sign in once",
-    members: others.filter((info) => info.reach === "program"),
+    get members() {
+      return others().filter((info) => info.reach === "program");
+    },
   },
   {
     id: "local",
     title: "On this computer",
     about: "Free, and nothing leaves your computer",
-    members: others.filter((info) => info.local),
+    get members() {
+      return others().filter((info) => info.local);
+    },
   },
   {
     id: "cloud",
     title: "With an API key",
     about: "Paste a key, pay by the token",
-    members: others.filter((info) => info.reach === "server" && !info.local),
+    get members() {
+      return others().filter((info) => info.reach === "server" && !info.local);
+    },
   },
 ];
 
@@ -94,6 +98,7 @@ export function costWord(id: ProviderId): string {
   const info = providerInfo(id);
   if (info.local) return "Free, runs on this computer";
   if (info.reach === "program") return "Your own sign-in or key";
+  if (isService(id)) return "Its list says what each model costs";
   return "Paid by the token";
 }
 

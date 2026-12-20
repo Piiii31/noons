@@ -11,6 +11,8 @@ export type ChatUpdate =
   | { kind: "text"; text: string }
   | { kind: "tool"; id: string; name: string; summary: string }
   | { kind: "toolDone"; id: string; ok: boolean }
+  /** What a tool that takes a while is doing right now. */
+  | { kind: "doing"; text: string }
   | {
       kind: "ask";
       id: string;
@@ -77,11 +79,11 @@ export interface About {
 }
 
 export type ChatItem =
-  | { type: "you"; text: string; about?: About; elsewhere?: boolean }
+  | { type: "you"; text: string; about?: About; elsewhere?: boolean; /** Sent in Plan mode. */ planning?: boolean }
   /** A flow the model started: the card is kept up to date as the flow goes. */
   | { type: "job"; job: FlowJob }
   | { type: "claude"; text: string }
-  | { type: "tool"; id: string; name: string; summary: string; state: "running" | "ok" | "failed" }
+  | { type: "tool"; id: string; name: string; summary: string; state: "running" | "ok" | "failed"; doing?: string }
   | (Omit<Asked, "kind"> & {
       type: "ask";
       answer: "allowed" | "denied" | "revised" | "unanswered" | "elsewhere" | null;
@@ -142,7 +144,7 @@ export interface Resumed {
 }
 
 export type ChatAction =
-  | { type: "said"; text: string; folder: string; about?: About }
+  | { type: "said"; text: string; folder: string; about?: About; planning?: boolean }
   | { type: "update"; update: ChatUpdate }
   | { type: "answered"; id: string; allowed: boolean; revised?: boolean }
   /** The message could not be sent at all. */
@@ -166,6 +168,7 @@ export function chatReducer(chat: Chat, action: ChatAction): Chat {
       const same = chat.folder === action.folder ? chat : EMPTY_CHAT;
       const said: ChatItem = { type: "you", text: action.text };
       if (action.about) said.about = action.about;
+      if (action.planning) said.planning = true;
       return { ...same, folder: action.folder, items: [...same.items, said], busy: true };
     }
     case "failed":
@@ -256,12 +259,18 @@ function hear(chat: Chat, update: ChatUpdate): Chat {
     case "toolDone":
       return {
         ...chat,
-        items: chat.items.map((item) =>
-          item.type === "tool" && item.id === update.id
-            ? { ...item, state: update.ok ? "ok" : "failed" }
-            : item,
-        ),
+        items: chat.items.map((item) => {
+          if (item.type !== "tool" || item.id !== update.id) return item;
+          const { doing: _, ...done } = item;
+          return { ...done, state: update.ok ? "ok" : "failed" };
+        }),
       };
+    case "doing": {
+      // Said by the tool that is running now: the last one that is.
+      const at = chat.items.reduce((found, item, i) => (item.type === "tool" && item.state === "running" ? i : found), -1);
+      if (at < 0) return chat;
+      return { ...chat, items: chat.items.map((item, i) => (i === at ? { ...item, doing: update.text } : item)) };
+    }
     case "ask": {
       const { kind: _, ...asked } = update;
       return add({ type: "ask", ...asked, answer: null });
@@ -329,6 +338,11 @@ const FLOW_TOOLS = {
   schedule_flow: { title: "Schedule flow", does: "set a flow to run on its own" },
   add_trigger: { title: "Add trigger", does: "set a flow to run on its own" },
   note_mission: { title: "Note on the board", does: "write on its mission's board" },
+  find_skills: { title: "Find skills", does: "look for skills on GitHub" },
+  find_programs: { title: "Find programs", does: "look for programs on GitHub" },
+  add_skill: { title: "Add skill", does: "add a skill" },
+  add_program: { title: "Install program", does: "install a program" },
+  list_models: { title: "List models", does: "see which models you have" },
 };
 type FlowToolName = keyof typeof FLOW_TOOLS;
 

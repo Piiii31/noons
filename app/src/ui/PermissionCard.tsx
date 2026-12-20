@@ -99,9 +99,13 @@ function Detail({ ask, drawn }: { ask: Ask; drawn: Drawn }) {
       gone: `${from} could not answer.`,
       long: `This chat is too long for ${from}.`,
     }[text("why")];
+    const leaves = ask.input.leaves === true;
+    const paid = ask.input.paid !== false;
     return (
       <p>
-        {why} {text("name")} can go on with this chat. Each use of {text("name")} is charged.
+        {why} {text("name")} can go on with this chat.
+        {leaves && ` It is not on this computer, so this sends this chat off your computer.`}
+        {paid && ` Each use of ${text("name")} is charged.`}
       </p>
     );
   }
@@ -258,12 +262,14 @@ export function PermissionCard(props: {
   const { ask, who = "Claude", goesOn = "" } = props;
   const plan = ask.tool === "ExitPlanMode";
   const mission = ["propose_mission", "continue_mission"].includes(flowTool(ask.tool) ?? "");
-  /** Whether another model, paid by use, is to go on with the chat. */
+  /** Whether another model, paid by use or elsewhere, is to go on with the chat. */
   const swap = ask.tool === "switch_model";
   const wants = plan
     ? `${who} has a plan`
     : swap
-      ? "Go on with a model that is paid by use?"
+      ? ask.input.leaves === true
+        ? "Go on with a model outside this computer?"
+        : "Go on with a model that is paid by use?"
       : `${who} wants to ${askWords(ask.tool)}`;
   const suggestion = useSuggestion(sourceOf(ask), ask.id, props.drafts);
   const { before, draft } = suggestion;

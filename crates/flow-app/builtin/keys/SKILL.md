@@ -8,11 +8,12 @@ Tell the person, in this order: what the key is for, where to make it, that they
 
 Where keys come from:
 - OpenRouter (many models, some free): openrouter.ai, then Keys. Free models end in `:free` and often cannot use tools.
+- Any other service that speaks the OpenAI way (another gateway to many models, or a company's own): in Settings, under Other models, press Add a service and give a name, the service's address (its documentation shows it, often ending in /v1) and a key from its website. Do not guess an address.
 - OpenAI: platform.openai.com, then API keys. It needs a payment method.
 - Anthropic API: console.anthropic.com, then API keys. This is separate from Claude Code, which signs in with an account.
 - DeepSeek, Groq, Mistral: the company's own console, under API keys.
 - Ollama and LM Studio: no key. The program runs on this computer and Noon finds it.
-- Claude Code, Gemini CLI, Codex CLI and OpenCode: no key is pasted. Each program signs the person in itself, once, from a terminal; Noon can open the terminal.
+- Claude Code, Gemini CLI and Codex CLI: no key is pasted. Each program signs the person in itself, once, from a terminal; Noon can open the terminal.
 - A connector: some sign in with a button, some need a token from the service's settings. The connector's card says which.
 
 Free does not mean no limits: free models are slow or stop after a few requests. Say so before the person builds on one.

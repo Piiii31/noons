@@ -12,11 +12,13 @@ import {
   SIGN_IN_WITH,
   toolWords,
 } from "../flow/providerState";
-import { joinModel, type ProviderId, type ProviderInfo } from "../flow/providers";
+import { accountsOf } from "../flow/providerAccounts";
+import { isService, joinModel, providerInfo, type ProviderId, type ProviderInfo } from "../flow/providers";
+import { addService, removeService, type ServiceWork } from "../flow/services";
 import type { Settings } from "../flow/settings";
 import { ProviderArt } from "./brand";
 import { InstallDialog } from "./InstallDialog";
-import { CircleAlert, CircleCheck, CircleDashed, Download, KeyRound, LoaderCircle, Play, Search, Trash2, X } from "./icons";
+import { CircleAlert, CircleCheck, CircleDashed, Download, KeyRound, LoaderCircle, Play, Plus, Search, Trash2, X } from "./icons";
 import { showToast } from "./kit/toasts";
 
 export interface CardActions {
@@ -32,6 +34,8 @@ export interface CardActions {
   onInstall?: (kind: InstallKind) => void;
   /** Opens a terminal with the program in it, to sign in once. */
   onSignIn?: (kind: InstallKind) => Promise<void>;
+  /** Takes away a service the person added, with its key. */
+  onRemove?: () => Promise<void>;
 }
 
 const STATE_ICON = { good: CircleCheck, warn: CircleAlert, idle: CircleDashed } as const;
@@ -56,9 +60,10 @@ export function ProviderCard(props: {
   const [key, setKey] = useState("");
   const [address, setAddress] = useState(status?.address ?? "");
   const [model, setModel] = useState("");
-  const [busy, setBusy] = useState<"key" | "address" | "models" | "test" | "signin" | null>(null);
+  const [busy, setBusy] = useState<"key" | "address" | "models" | "test" | "signin" | "remove" | null>(null);
   const installKind = installFor(info.id);
   const [tested, setTested] = useState<ModelTested | string | null>(null);
+  const [removing, setRemoving] = useState(false);
 
   // The address arrives after the first look at the provider.
   useEffect(() => {
@@ -173,26 +178,6 @@ export function ProviderCard(props: {
                 </div>
               )}
             </>
-          )}
-          {info.id === "opencode" && status?.installed && (
-            <div className="provider-field">
-              <div className="row">
-                <button
-                  type="button"
-                  className="btn btn-small"
-                  disabled={busy === "models"}
-                  onClick={() => void run("models", actions.onFindModels)}
-                >
-                  {busy === "models" ? (
-                    <LoaderCircle size={14} className="turning" aria-hidden="true" />
-                  ) : (
-                    <Search size={14} aria-hidden="true" />
-                  )}{" "}
-                  Find models
-                </button>
-              </div>
-              <p className="hint">Asks OpenCode which models it can use, so you can pick one from a list.</p>
-            </div>
           )}
           <p className="hint">
             Steps use its own choice of model. Pick another in a step's Model list, or write{" "}
@@ -370,6 +355,36 @@ export function ProviderCard(props: {
               )}
             </div>
           </div>
+
+          {actions.onRemove && (
+            <div className="provider-field">
+              {removing ? (
+                <>
+                  <p>
+                    Remove {info.label}? Its key is forgotten, and steps that name its models need another model.
+                  </p>
+                  <div className="row">
+                    <button
+                      type="button"
+                      className="btn btn-small btn-danger"
+                      onClick={() => void run("remove", actions.onRemove!)}
+                    >
+                      Remove it
+                    </button>
+                    <button type="button" className="btn btn-small" onClick={() => setRemoving(false)}>
+                      Keep it
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <div className="row">
+                  <button type="button" className="btn btn-small" onClick={() => setRemoving(true)}>
+                    <Trash2 size={14} aria-hidden="true" /> Remove this service
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
     </section>
@@ -424,6 +439,108 @@ function ClaudeTile(props: { status: ClaudeStatus | null; onPress: () => void })
   );
 }
 
+/** What is typed to add a service. */
+export interface NewService {
+  label: string;
+  address: string;
+  key: string;
+}
+
+/** A name, an address and a key: all Noon needs to use a service it has never heard of. */
+export function AddService(props: { onAdd: (typed: NewService) => Promise<unknown> | void; onClose: () => void }) {
+  const id = useId();
+  const [typed, setTyped] = useState<NewService>({ label: "", address: "", key: "" });
+  const [busy, setBusy] = useState(false);
+  const [wrong, setWrong] = useState<string | null>(null);
+  const ready = typed.label.trim() !== "" && typed.address.trim() !== "" && typed.key.trim() !== "" && !busy;
+
+  const set = (patch: Partial<NewService>) => {
+    setTyped((now) => ({ ...now, ...patch }));
+    setWrong(null);
+  };
+
+  const add = (event: FormEvent) => {
+    event.preventDefault();
+    if (!ready) return;
+    setBusy(true);
+    Promise.resolve(props.onAdd(typed)).then(props.onClose, (error) => {
+      setWrong(String(error instanceof Error ? error.message : error));
+      setBusy(false);
+    });
+  };
+
+  return (
+    <section className="provider" aria-label="Add a service">
+      <header className="provider-head">
+        <span className="grow">
+          <strong>Add a service</strong>
+          <span className="hint block">
+            Any service that speaks the OpenAI way, such as a gateway with many models. Its documentation gives the
+            address, often ending in /v1.
+          </span>
+        </span>
+        <button type="button" className="icon-btn" title="Close" aria-label="Close Add a service" onClick={props.onClose}>
+          <X size={15} aria-hidden="true" />
+        </button>
+      </header>
+      <form className="provider-body" onSubmit={add}>
+        <div className="provider-field">
+          <label htmlFor={`${id}-name`}>Name</label>
+          <input
+            id={`${id}-name`}
+            className="field"
+            autoComplete="off"
+            placeholder="What you want to call it"
+            value={typed.label}
+            onChange={(e) => set({ label: e.target.value })}
+          />
+        </div>
+        <div className="provider-field">
+          <label htmlFor={`${id}-address`}>Address</label>
+          <input
+            id={`${id}-address`}
+            className="field mono"
+            autoComplete="off"
+            spellCheck={false}
+            placeholder="https://api.example.com/v1"
+            value={typed.address}
+            onChange={(e) => set({ address: e.target.value })}
+          />
+        </div>
+        <div className="provider-field">
+          <label htmlFor={`${id}-key`}>
+            <KeyRound size={14} aria-hidden="true" /> API key
+          </label>
+          <input
+            id={`${id}-key`}
+            className="field"
+            type="password"
+            autoComplete="off"
+            spellCheck={false}
+            placeholder="Paste your key"
+            value={typed.key}
+            onChange={(e) => set({ key: e.target.value })}
+          />
+          <p className="hint">The key is kept in this computer’s keychain and sent only to that address.</p>
+        </div>
+        <div className="row">
+          <button type="submit" className="btn btn-small btn-primary" disabled={!ready}>
+            {busy ? <LoaderCircle size={14} className="turning" aria-hidden="true" /> : <Plus size={14} aria-hidden="true" />}{" "}
+            Add it
+          </button>
+        </div>
+        <div role="status" aria-live="polite">
+          {wrong && (
+            <p className="provider-result" data-good="false">
+              <CircleAlert size={15} aria-hidden="true" /> {wrong}
+            </p>
+          )}
+        </div>
+      </form>
+    </section>
+  );
+}
+
 /**
  * Every provider other than Claude, which has its own section: a tile with a
  * logo and one word on how ready it is, in three groups. Choosing a tile opens
@@ -438,8 +555,11 @@ export function ProviderList(props: {
   open?: ProviderId | null;
   /** Claude Code as a tile of its own, first among the programs: for a person who has not set anything up. */
   claude?: { status: ClaudeStatus | null; onPress: () => void };
+  /** Adds a service, and answers with its provider so that it can be shown. */
+  onAdd?: (typed: NewService) => Promise<ProviderId> | void;
 }) {
   const [picked, setPicked] = useState<ProviderId | null>(props.open ?? null);
+  const [adding, setAdding] = useState(false);
   const opened = PROVIDER_GROUPS.flatMap((group) => group.members).find((info) => info.id === picked);
 
   return (
@@ -462,7 +582,10 @@ export function ProviderList(props: {
                     data-provider={info.id}
                     data-state={state.tone}
                     aria-pressed={picked === info.id}
-                    onClick={() => setPicked(picked === info.id ? null : info.id)}
+                    onClick={() => {
+                      setAdding(false);
+                      setPicked(picked === info.id ? null : info.id);
+                    }}
                   >
                     <ProviderArt provider={info.id} />
                     <span className="provider-tile-text">
@@ -476,7 +599,39 @@ export function ProviderList(props: {
                 </li>
               );
             })}
+            {group.id === "cloud" && props.onAdd && (
+              <li>
+                <button
+                  type="button"
+                  className="provider-tile"
+                  aria-expanded={adding}
+                  onClick={() => {
+                    setPicked(null);
+                    setAdding(!adding);
+                  }}
+                >
+                  <span className="art art-brand" aria-hidden="true">
+                    <Plus size={15} />
+                  </span>
+                  <span className="provider-tile-text">
+                    <strong>Add a service</strong>
+                    <span className="pstate" data-tone="idle">
+                      Another gateway
+                    </span>
+                  </span>
+                </button>
+              </li>
+            )}
           </ul>
+          {group.id === "cloud" && adding && props.onAdd && (
+            <AddService
+              onClose={() => setAdding(false)}
+              onAdd={async (typed) => {
+                const added = await props.onAdd!(typed);
+                if (added) setPicked(added);
+              }}
+            />
+          )}
           {/* It opens under its own group, so it is where the eyes already are. */}
           {opened && group.members.includes(opened) && (
             <ProviderCard
@@ -500,7 +655,8 @@ const say = (error: unknown) => showToast({ kind: "error", text: String(error) }
 /** The providers of this computer, asked about when the page opens. */
 export function Providers(props: {
   settings: Settings;
-  onChange: (patch: Partial<Settings>) => void;
+  /** Answers, when it can, once the change is on disk. */
+  onChange: (patch: Partial<Settings>) => Promise<unknown> | void;
   /** Claude Code as a tile too, when this is where a new person connects their first model. */
   claude?: { status: ClaudeStatus | null; onPress: () => void };
   /** Told what each provider is like, every time it is looked at again. */
@@ -547,7 +703,38 @@ export function Providers(props: {
     onUse: (model) => onChange({ defaultModel: model }),
     onInstall: setInstalling,
     onSignIn: (kind) => api.installSignIn(kind),
+    onRemove: isService(info.id) ? () => remove(info.id) : undefined,
   });
+
+  const work: ServiceWork = {
+    checkAddress: api.providerAddressCheck,
+    saveKey: api.providerKeySave,
+    dropKeys: async (id) => {
+      for (const account of accountsOf(await api.providerAccounts(), id)?.accounts ?? []) {
+        await api.providerAccountRemove(id, account.id);
+      }
+      await api.providerKeyClear(id);
+    },
+    save: onChange,
+    look: load,
+    models: api.providerModels,
+  };
+
+  const add = async (typed: NewService): Promise<ProviderId> => {
+    const added = await addService(typed, settings, work);
+    showToast(
+      added.wrong
+        ? { kind: "error", text: `${added.label} was added, but its models could not be read: ${added.wrong}` }
+        : { kind: "done", text: `${added.label} added: ${added.found} models found.` },
+    );
+    return added.id;
+  };
+
+  const remove = async (id: ProviderId) => {
+    const label = providerInfo(id).label;
+    await removeService(id, settings, work);
+    showToast({ kind: "done", text: `${label} removed.` });
+  };
 
   // The address shown is the one chosen on this page, before the file is read again.
   const shown = statuses?.map((one) => {
@@ -565,6 +752,7 @@ export function Providers(props: {
         defaultModel={settings.defaultModel}
         actions={actions}
         claude={props.claude}
+        onAdd={add}
       />
       {installing && (
         <InstallDialog

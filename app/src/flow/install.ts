@@ -20,7 +20,7 @@ export function addLine(lines: string[], line: string): string[] {
 
 /** The install a provider's card offers, for the ones that come as a program. */
 export function installFor(provider: string): InstallKind | null {
-  return provider === "gemini" || provider === "codex" || provider === "opencode" || provider === "ollama"
+  return provider === "gemini" || provider === "codex" || provider === "ollama"
     ? provider
     : null;
 }
@@ -57,18 +57,15 @@ export function installDone(kind: InstallKind, claude: ClaudeStatus | null): Fin
     case "gemini":
       return { title: "Gemini CLI is installed", text: SIGN_IN_NOTE.gemini!, next: "none" };
     case "codex":
-    case "opencode": {
-      const name = kind === "codex" ? "Codex CLI" : "OpenCode";
       return {
-        title: `${name} is installed`,
-        text: `Sign in to ${name} once. A terminal opens: follow what it says there, then close it.`,
+        title: "Codex CLI is installed",
+        text: "Sign in to Codex CLI once. A terminal opens: follow what it says there, then close it.",
         next: "terminal",
       };
-    }
     case "node":
       return {
         title: "Node.js is installed",
-        text: "Now you can install Gemini CLI, Codex CLI or OpenCode from Settings, under Other models.",
+        text: "Now you can install Gemini CLI or Codex CLI from Settings, under Other models.",
         next: "none",
       };
     case "ollama":

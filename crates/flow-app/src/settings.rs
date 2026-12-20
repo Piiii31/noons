@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use flow_agent::Price;
-use flow_runner::ClaudeCli;
+use flow_runner::{removed, split_model, ClaudeCli, Provider, CUSTOM};
 use serde::{Deserialize, Serialize};
 
 const FILE: &str = "settings.json";
@@ -51,6 +51,27 @@ pub enum Spacing {
     Compact,
 }
 
+/// A service the person added: any server that speaks the OpenAI way, at its own
+/// address, with its own key. Its models are written `custom.<name>:model`. The key
+/// is in the system keychain, never here.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AddedService {
+    /// The word after `custom.` in a model name.
+    pub name: String,
+    /// What the person calls it.
+    pub label: String,
+    /// Where it is asked, ending where the OpenAI-style paths begin.
+    pub address: String,
+}
+
+impl AddedService {
+    /// It as a provider, when its name is one a service can have.
+    pub fn provider(&self) -> Option<Provider> {
+        Provider::from_id(&format!("{CUSTOM}{}", self.name))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
@@ -88,6 +109,8 @@ pub struct Settings {
     /// How long, in all, a run nobody watches waits for a limit to lift before
     /// it gives up on the step. Zero never waits.
     pub unattended_wait_minutes: u32,
+    /// The services the person added, such as another gateway to many models.
+    pub services: Vec<AddedService>,
     /// Where a provider is, by its name, when it is not where it usually is:
     /// a model server on another computer, or a gateway.
     pub provider_addresses: BTreeMap<String, String>,
@@ -125,6 +148,7 @@ impl Default for Settings {
             model_cost: ModelCost::default(),
             token_saver: false,
             unattended_wait_minutes: 180,
+            services: Vec::new(),
             provider_addresses: BTreeMap::new(),
             agent_context_tokens: 32_000,
             model_prices: BTreeMap::new(),
@@ -142,10 +166,44 @@ impl Settings {
         let Ok(text) = std::fs::read_to_string(&file) else {
             return Settings::default();
         };
-        serde_json::from_str(&text).unwrap_or_else(|_| {
-            let _ = std::fs::rename(&file, dir.join(format!("{FILE}.bad")));
-            Settings::default()
-        })
+        serde_json::from_str(&text)
+            .map(Settings::without_removed)
+            .unwrap_or_else(|_| {
+                let _ = std::fs::rename(&file, dir.join(format!("{FILE}.bad")));
+                Settings::default()
+            })
+    }
+
+    /// The added service a provider is, when it is one and is here.
+    pub fn service(&self, provider: Provider) -> Option<&AddedService> {
+        self.services
+            .iter()
+            .find(|service| service.provider() == Some(provider))
+    }
+
+    /// Lets go of the models of providers Noon no longer has, and of services that
+    /// are no longer added, so that the next best is used.
+    fn without_removed(mut self) -> Settings {
+        let here: Vec<Provider> = self
+            .services
+            .iter()
+            .filter_map(AddedService::provider)
+            .collect();
+        let gone = |model: &str| {
+            let added = split_model(Some(model)).provider;
+            removed(Some(model)).is_some()
+                || (matches!(added, Provider::Custom(_)) && !here.contains(&added))
+        };
+        if self.default_model.as_deref().is_some_and(gone) {
+            self.default_model = Settings::default().default_model;
+        }
+        if self.reading_model.as_deref().is_some_and(gone) {
+            self.reading_model = None;
+        }
+        self.favorite_models.retain(|model| !gone(model));
+        self.provider_models
+            .retain(|id, _| !gone(&format!("{id}:")));
+        self
     }
 
     /// The `claude` to run: the one chosen in Settings, else the one found.

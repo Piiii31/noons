@@ -3,7 +3,7 @@
 //! serves the reading of skills and the taking over of a chat whose model stopped answering.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use flow_agent::probe;
@@ -158,13 +158,13 @@ pub fn candidates(connected: &Connected) -> Vec<Candidate> {
     found
 }
 
-fn provider_of(status: &ProviderStatus) -> Option<Provider> {
-    Provider::ALL.into_iter().find(|p| p.id() == status.id)
+pub(crate) fn provider_of(status: &ProviderStatus) -> Option<Provider> {
+    Provider::from_id(&status.id)
 }
 
 /// Whether a provider can be asked: its program is there and signed in, or its server has
 /// the key it needs. Claude Code says by itself when it is not signed in.
-fn usable(status: &ProviderStatus) -> bool {
+pub(crate) fn usable(status: &ProviderStatus) -> bool {
     match status.reach {
         "program" if status.id == Provider::Claude.id() => status.installed == Some(true),
         "program" => status.installed == Some(true) && status.signed_in == Some(true),
@@ -203,10 +203,19 @@ fn claude_ones(listed: &[flow_runner::ModelInfo]) -> Vec<Candidate> {
         .collect()
 }
 
+/// Ollama's cloud models run elsewhere, on the person's account there.
+fn in_a_cloud(model: &str) -> bool {
+    model.ends_with(":cloud") || model.ends_with("-cloud")
+}
+
+/// Whether a model runs on this computer, so that what is said to it goes nowhere.
+pub(crate) fn stays_here(model: &str) -> bool {
+    split_model(Some(model)).provider.is_local() && !in_a_cloud(model)
+}
+
 fn pays_of(provider: Provider, model: &probe::ModelInfo) -> Pays {
     if provider.is_local() {
-        // Ollama's cloud models run elsewhere, on the person's account there.
-        return match model.id.ends_with(":cloud") || model.id.ends_with("-cloud") {
+        return match in_a_cloud(&model.id) {
             true => Pays::Plan,
             false => Pays::Local,
         };
@@ -493,6 +502,8 @@ pub struct Fallback<E> {
     engine: E,
     models: Vec<String>,
     at: Mutex<usize>,
+    /// Told when one model is given up for the next.
+    tell: Option<Arc<dyn Fn(String) + Send + Sync>>,
 }
 
 impl<E: Engine> Fallback<E> {
@@ -501,7 +512,14 @@ impl<E: Engine> Fallback<E> {
             engine,
             models,
             at: Mutex::new(0),
+            tell: None,
         }
+    }
+
+    /// Says when it moves to another model, which a person waiting wants to know.
+    pub fn telling(mut self, tell: Arc<dyn Fn(String) + Send + Sync>) -> Self {
+        self.tell = Some(tell);
+        self
     }
 }
 
@@ -523,7 +541,14 @@ impl<E: Engine> Engine for Fallback<E> {
                 one.model = Some(model.clone());
             }
             let form = one.json_schema.is_some();
-            let done = self.engine.run(one, events.clone()).await;
+            // One that never answers is like one that fails: the call's own limit holds,
+            // whether or not the engine keeps to it.
+            let done = match one.timeout {
+                Some(limit) => tokio::time::timeout(limit, self.engine.run(one, events.clone()))
+                    .await
+                    .unwrap_or(Err(EngineError::Timeout(limit))),
+                None => self.engine.run(one, events.clone()).await,
+            };
             tries += 1;
             let failed = done.as_ref().map_or(true, |result| {
                 // A model that chats when a form was asked for is of no use to the caller.
@@ -534,6 +559,17 @@ impl<E: Engine> Engine for Fallback<E> {
             });
             if !failed || tries >= TRIES || at + 1 >= self.models.len() {
                 return done;
+            }
+            if let Some(tell) = &self.tell {
+                let name = |model: &String| {
+                    let named = split_model(Some(model)).model;
+                    named.unwrap_or_else(|| model.clone())
+                };
+                tell(format!(
+                    "{} did not answer. Asking {}.",
+                    name(&self.models[at]),
+                    name(&self.models[at + 1])
+                ));
             }
             at += 1;
             *self.at.lock().unwrap_or_else(|held| held.into_inner()) = at;
@@ -1010,6 +1046,48 @@ mod tests {
         };
         let done = reader.run(request, events).await.unwrap();
         assert_eq!(done.text, r#"{"verdicts":[]}"#);
+    }
+
+    /// Never answers for any model but `works`.
+    struct Stuck {
+        works: &'static str,
+    }
+
+    impl Engine for Stuck {
+        async fn run(
+            &self,
+            req: ClaudeRequest,
+            _events: UnboundedSender<flow_runner::ClaudeEvent>,
+        ) -> Result<NodeResult, EngineError> {
+            if req.model.as_deref() != Some(self.works) {
+                std::future::pending::<()>().await;
+            }
+            Ok(NodeResult::default())
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_reader_that_never_answers_is_passed_over_when_its_time_is_up() {
+        let said: Arc<Mutex<Vec<String>>> = Arc::default();
+        let heard = said.clone();
+        let reader = Fallback::new(
+            Stuck { works: "second" },
+            vec!["first".into(), "second".into()],
+        )
+        .telling(Arc::new(move |line| heard.lock().unwrap().push(line)));
+        let (events, _) = unbounded_channel();
+        let request = ClaudeRequest {
+            timeout: Some(Duration::from_secs(60)),
+            ..for_model("first")
+        };
+
+        let done = reader.run(request, events).await.unwrap();
+
+        assert!(!done.is_error);
+        assert_eq!(
+            *said.lock().unwrap(),
+            ["first did not answer. Asking second."]
+        );
     }
 
     #[tokio::test]

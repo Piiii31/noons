@@ -740,7 +740,7 @@ async fn the_model_of_a_step_is_chosen_by_its_job_and_not_by_habit() {
     let mut chosen = request("write a post");
     chosen.providers = vec![
         ProviderNote {
-            id: "opencode".into(),
+            id: "codex".into(),
             ..Default::default()
         },
         ProviderNote {
@@ -763,7 +763,7 @@ async fn the_model_of_a_step_is_chosen_by_its_job_and_not_by_habit() {
         "{prompt}"
     );
     assert!(
-        prompt.contains("opencode: a coding program with its own sign-in"),
+        prompt.contains("codex: OpenAI's coding program, with its own sign-in"),
         "{prompt}"
     );
     assert!(

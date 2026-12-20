@@ -21,10 +21,9 @@ describe("the lines an install prints", () => {
 });
 
 describe("which install a provider's card offers", () => {
-  it("knows the four that are installed from a card", () => {
+  it("knows the three that are installed from a card", () => {
     expect(installFor("gemini")).toBe("gemini");
     expect(installFor("codex")).toBe("codex");
-    expect(installFor("opencode")).toBe("opencode");
     expect(installFor("ollama")).toBe("ollama");
     expect(installFor("openai")).toBeNull();
     expect(installFor("claude")).toBeNull();
@@ -47,18 +46,16 @@ describe("what is said when an install is done", () => {
     expect(done.text).toContain("GEMINI_API_KEY");
   });
 
-  it("asks for one sign-in in a terminal after Codex or OpenCode", () => {
-    for (const kind of ["codex", "opencode"] as const) {
-      const done = installDone(kind, null);
-      expect(done.next).toBe("terminal");
-      expect(done.text).toMatch(/sign in/i);
-    }
+  it("asks for one sign-in in a terminal after Codex", () => {
+    const done = installDone("codex", null);
+    expect(done.title).toBe("Codex CLI is installed");
+    expect(done.next).toBe("terminal");
+    expect(done.text).toMatch(/sign in/i);
   });
 
   it("has nothing more to do after Node.js or Ollama", () => {
     expect(installDone("node", null).next).toBe("none");
     expect(installDone("ollama", null).next).toBe("none");
-    expect(installDone("node", null).text).toMatch(/Gemini|Codex|OpenCode/);
-    expect(installDone("opencode", null).title).toBe("OpenCode is installed");
+    expect(installDone("node", null).text).toMatch(/Gemini CLI or Codex CLI from Settings/);
   });
 });

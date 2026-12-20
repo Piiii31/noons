@@ -4,8 +4,10 @@
 import type { ProviderAccountRow, ProviderAccountsView } from "../api";
 import { PROVIDERS, providerInfo, splitModel, type ProviderId } from "./providers";
 
-/** The providers that sell by key, in the order Settings lists them. */
-export const KEYED: ProviderId[] = PROVIDERS.filter((info) => info.needsKey).map((info) => info.id);
+/** The providers that sell by key, in the order Settings lists them, with the services the
+ *  person added. */
+export const keyedProviders = (): ProviderId[] =>
+  PROVIDERS.filter((info) => info.needsKey).map((info) => info.id);
 
 export interface ProviderAccountGroup {
   provider: ProviderId;
@@ -16,7 +18,7 @@ export interface ProviderAccountGroup {
 
 /** The providers that have at least one account, ready to list. */
 export function withAccounts(views: ProviderAccountsView[]): ProviderAccountGroup[] {
-  return KEYED.flatMap((provider) => {
+  return keyedProviders().flatMap((provider) => {
     const found = accountsOf(views, provider);
     return found && found.accounts.length > 0
       ? [{ provider, label: providerInfo(provider).label, active: found.active, accounts: found.accounts }]
@@ -44,5 +46,5 @@ export function suggestedNames(taken: string[]): string[] {
 export function limitProvider(model: string | null | undefined): ProviderId | null {
   if (!model) return null;
   const { provider } = splitModel(model);
-  return KEYED.includes(provider) ? provider : null;
+  return keyedProviders().includes(provider) ? provider : null;
 }

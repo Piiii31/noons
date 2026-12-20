@@ -6,9 +6,11 @@ use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
+use flow_agent::Search as WebSearch;
 use flow_core::{Flow, Graph, NodeKind};
-use flow_runner::{skill_search_dirs, ClaudeRequest, Engine};
+use flow_runner::{skill_search_dirs, ClaudeRequest, Engine, EngineError};
 use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -16,11 +18,13 @@ use skill_hub::{
     installed, parse_source, scan, Fetch, Hub, HubError, RemoteSkill, Snapshot, OFFICIAL,
 };
 use tokio::sync::mpsc::unbounded_channel;
+use tokio::time::Instant;
 
 use crate::builtin::guidance;
 use crate::create::Need;
 use crate::document::pin_skills;
 use crate::hub::project_skills;
+use crate::scout::{scout, Elsewhere};
 use crate::skills::about;
 use crate::store::install_reviewed;
 
@@ -37,6 +41,15 @@ const MOST_SHOWN: usize = 4_000;
 const MOST_INSTRUCTIONS: usize = 20_000;
 /// How many files are asked for at once.
 const AT_ONCE: usize = 8;
+
+/// The longest one question to the reading model may take. A model that has not answered by
+/// then is not going to, and the search has to end and say so.
+pub(crate) const READ_LIMIT: Duration = Duration::from_secs(150);
+/// The longest a whole search for skills, or for programs, waits for its reading. One slow
+/// answer after another looks to the person like a search that never ends.
+pub(crate) const SEARCH_LIMIT: Duration = Duration::from_secs(300);
+/// With less than this left of a search's time, nothing more is asked.
+const TOO_LITTLE: Duration = Duration::from_secs(10);
 
 /// A skill that could be installed, at one exact commit.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -71,6 +84,10 @@ pub struct Search {
     pub problems: Vec<String>,
     /// What reading cost.
     pub cost_usd: f64,
+    /// What would do the job and is not a skill to add: paid services and the like.
+    pub others: Vec<Elsewhere>,
+    /// There was nothing to search the web with.
+    pub unsearched: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -88,6 +105,9 @@ pub struct Reader<'a, E> {
     pub model: String,
     pub user_settings: bool,
     pub workdir: &'a Path,
+    /// What the web is searched with before GitHub is. Without one, the reading model
+    /// uses its own search if it has one, and what it knows.
+    pub web: Option<WebSearch>,
 }
 
 /// A skill seen in a repository, not fetched yet.
@@ -133,8 +153,10 @@ impl<F: Fetch> Looker<'_, F> {
     fn failed(&mut self, error: HubError) {
         match error {
             HubError::RateLimited(_) => {
+                if !self.stopped {
+                    self.problems.push(error.to_string());
+                }
                 self.stopped = true;
-                self.problems.push(error.to_string());
             }
             HubError::Http(_) if self.problems.is_empty() => {
                 self.problems.push(error.to_string());
@@ -148,7 +170,8 @@ impl<F: Fetch> Looker<'_, F> {
         if let Some(seen) = self.seen.get(repo) {
             return seen.clone();
         }
-        if self.stopped || self.seen.len() >= MOST_REPOS {
+        // A search that was refused does not stop this: a repository is read without it.
+        if self.seen.len() >= MOST_REPOS {
             return None;
         }
         let found = match parse_source(repo) {
@@ -165,9 +188,9 @@ impl<F: Fetch> Looker<'_, F> {
         found
     }
 
-    /// The repositories to look in for one need: those Claude named, then the
+    /// The repositories to look in for one need: those named for it, then the
     /// best search hits, then Anthropic's.
-    async fn repos(&mut self, need: &Need) -> Vec<String> {
+    async fn repos(&mut self, need: &Need, query: &str) -> Vec<String> {
         let mut repos: Vec<String> = need
             .repos
             .iter()
@@ -176,7 +199,7 @@ impl<F: Fetch> Looker<'_, F> {
             .take(MOST_HITS)
             .collect();
         if !self.stopped {
-            match self.hub.search(&need.search, 10).await {
+            match self.hub.search(query, 10).await {
                 Ok(hits) => {
                     for hit in hits.into_iter().filter(|hit| !hit.archived).take(MOST_HITS) {
                         self.stars.insert(hit.full_name.clone(), hit.stars);
@@ -194,8 +217,11 @@ impl<F: Fetch> Looker<'_, F> {
 
     /// Every skill in the repositories of one need, the likeliest first. Words
     /// only order them: none is dropped for lacking one.
-    async fn list(&mut self, need: &Need) -> VecDeque<Listed> {
-        let wanted = words(&need.search);
+    async fn list(&mut self, need: &Need, query: &str) -> VecDeque<Listed> {
+        let mut wanted = words(&need.search);
+        wanted.extend(words(query));
+        wanted.sort();
+        wanted.dedup();
         let named: HashSet<String> = need
             .repos
             .iter()
@@ -203,7 +229,7 @@ impl<F: Fetch> Looker<'_, F> {
             .map(|source| source.repo)
             .collect();
         let mut found = Vec::new();
-        for repo in self.repos(need).await {
+        for repo in self.repos(need, query).await {
             let Some(snapshot) = self.snapshot(&repo).await else {
                 continue;
             };
@@ -349,26 +375,65 @@ fn shape() -> Value {
     })
 }
 
+/// What is said of a model that took a question and gave nothing back.
+pub(crate) const SILENT: &str =
+    "The model that reads them did not answer in time. Choose another in Settings, or try again.";
+/// What is said when a search used up its time.
+pub(crate) const SLOW: &str = "Reading took too long, so the search stopped with what it had. A \
+    faster model for searching skills can be chosen in Settings.";
+
 /// The reading model judges one batch, with no tools at all, so that text in a
 /// skill cannot make it do anything. Gives the verdicts and what they cost.
 pub(crate) async fn judge<E: Engine, V: serde::de::DeserializeOwned>(
     reader: &Reader<'_, E>,
     prompt: String,
     shape: Value,
+    until: Instant,
 ) -> (Result<Vec<V>, String>, f64) {
+    #[derive(Deserialize)]
+    struct Answer<V> {
+        verdicts: Vec<V>,
+    }
+    let (answer, cost) = ask_form::<E, Answer<V>>(reader, prompt, shape, Vec::new(), until).await;
+    (answer.map(|answer| answer.verdicts), cost)
+}
+
+/// One question to the reading model, answered in the asked form. It is given only the
+/// tools named in `permissions`.
+pub(crate) async fn ask_form<E: Engine, V: serde::de::DeserializeOwned>(
+    reader: &Reader<'_, E>,
+    prompt: String,
+    shape: Value,
+    permissions: Vec<String>,
+    until: Instant,
+) -> (Result<V, String>, f64) {
+    let left = until.saturating_duration_since(Instant::now());
+    if left < TOO_LITTLE {
+        return (Err(SLOW.into()), 0.0);
+    }
+    // Whether the search's own time cuts this one short.
+    let cut = if left < READ_LIMIT { SLOW } else { SILENT };
     let call = ClaudeRequest {
+        permissions,
         prompt,
         model: Some(reader.model.clone()),
         effort: Some("low".into()),
         user_settings: reader.user_settings,
         cwd: reader.workdir.to_path_buf(),
         json_schema: Some(shape.to_string()),
+        timeout: Some(left.min(READ_LIMIT)),
         ..Default::default()
     };
     let (events, _unread) = unbounded_channel();
-    let result = match reader.engine.run(call, events).await {
-        Ok(result) => result,
-        Err(e) => return (Err(e.to_string()), 0.0),
+    // The engine keeps to the limit itself, and a reader that moves between models gives each
+    // its own. This is for one that does neither, and for the models taken together.
+    let asked = tokio::time::timeout(left, reader.engine.run(call, events));
+    let result = match asked.await {
+        Ok(Ok(result)) => result,
+        Ok(Err(EngineError::Timeout(_))) | Err(_) => {
+            return (Err(cut.into()), 0.0);
+        }
+        Ok(Err(e)) => return (Err(e.to_string()), 0.0),
     };
     let cost = result.cost_usd;
     if result.is_error {
@@ -379,18 +444,13 @@ pub(crate) async fn judge<E: Engine, V: serde::de::DeserializeOwned>(
         return (Err(why), cost);
     }
 
-    #[derive(Deserialize)]
-    struct Answer<V> {
-        verdicts: Vec<V>,
-    }
-    let verdicts = result
+    let answer = result
         .structured
         .clone()
         .or_else(|| serde_json::from_str(&result.text).ok())
         .ok_or_else(|| "the answer was not in the asked format".to_string())
-        .and_then(|value| serde_json::from_value::<Answer<V>>(value).map_err(|e| e.to_string()))
-        .map(|answer| answer.verdicts);
-    (verdicts, cost)
+        .and_then(|value| serde_json::from_value::<V>(value).map_err(|e| e.to_string()));
+    (answer, cost)
 }
 
 /// The steps a skill can be given to, with what each is asked to do.
@@ -432,12 +492,24 @@ pub async fn find_skills<F: Fetch, E: Engine>(
         problems: Vec::new(),
         stopped: false,
     };
+    let wanted: Vec<&Need> = needs
+        .iter()
+        .take(MOST_NEEDS)
+        .filter(|need| steps.iter().any(|(id, _)| *id == need.step))
+        .collect();
+    let until = Instant::now() + SEARCH_LIMIT;
+    let scouted = scout(reader, &wanted, progress).await;
     let mut lists = Vec::new();
-    for need in needs.iter().take(MOST_NEEDS) {
-        if steps.iter().any(|(id, _)| *id == need.step) {
-            progress(format!("Looking on GitHub for: {}", need.search));
-            lists.push((need.step.clone(), looker.list(need).await));
-        }
+    for need in wanted {
+        let sought = scouted.of(&need.step);
+        let query = sought
+            .and_then(|sought| sought.queries.first().cloned())
+            .unwrap_or_else(|| need.search.clone());
+        let mut need = need.clone();
+        need.repos
+            .extend(sought.iter().flat_map(|sought| sought.repos.clone()));
+        progress(format!("Looking on GitHub for: {query}"));
+        lists.push((need.step.clone(), looker.list(&need, &query).await));
     }
 
     let mut queued = queue(lists);
@@ -456,13 +528,32 @@ pub async fn find_skills<F: Fetch, E: Engine>(
     }
     queued.retain(|q| !q.text.trim().is_empty());
 
-    let mut found = Search::default();
+    let mut found = Search {
+        cost_usd: scouted.cost_usd,
+        unsearched: !scouted.web,
+        others: scouted
+            .sought
+            .iter()
+            .flat_map(|sought| sought.elsewhere.clone())
+            .collect(),
+        ..Default::default()
+    };
     let mut verdicts: HashMap<(String, String), Verdict> = HashMap::new();
-    if !queued.is_empty() {
-        progress(format!("Reading {} skills", queued.len()));
-    }
-    for batch in queued.chunks(PER_CALL) {
-        let (answer, cost) = judge::<E, Verdict>(reader, asked_of(steps, batch), shape()).await;
+    let all = queued.len();
+    for (number, batch) in queued.chunks(PER_CALL).enumerate() {
+        // One line for each question, so that a long reading is seen to go on.
+        progress(match all > PER_CALL {
+            false => format!("Reading {all} skills"),
+            true => {
+                let from = number * PER_CALL + 1;
+                format!(
+                    "Reading skills {from} to {} of {all}",
+                    from + batch.len() - 1
+                )
+            }
+        });
+        let asked = asked_of(steps, batch);
+        let (answer, cost) = judge::<E, Verdict>(reader, asked, shape(), until).await;
         found.cost_usd += cost;
         match answer {
             Ok(answer) => {
@@ -525,9 +616,10 @@ pub async fn find_skills<F: Fetch, E: Engine>(
             taken += 1;
         }
     }
-    found.problems = looker.problems;
+    let fell_short = !looker.problems.is_empty();
+    found.problems = scouted.problem.into_iter().chain(looker.problems).collect();
     // Said only when the search itself went well: otherwise it is not known.
-    if found.problems.is_empty() {
+    if !fell_short {
         for need in needs {
             if !found.picks.iter().any(|pick| pick.step == need.step) {
                 let wanted = &need.search;

@@ -2,12 +2,54 @@
 //! with the provider's name and a colon, such as `gemini:2.5-pro` or
 //! `ollama:llama3.1:8b`. A name without one is Claude, so every flow written
 //! before providers existed still means what it did.
+//!
+//! A service the person added in Settings is written `custom.<name>:`. The word
+//! says what it is by itself, so a name can be read without the settings, and a
+//! flow from another computer says which service it wants.
 
-use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+use std::sync::Mutex;
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+/// What the word before the colon starts with, for a service the person added.
+pub const CUSTOM: &str = "custom.";
+
+/// The most characters a service's name can have.
+const LONGEST_NAME: usize = 40;
+
+/// A service the person added: any server that speaks the OpenAI way, at its own
+/// address, with its own key. What is held is the whole word, `custom.<name>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Service(&'static str);
+
+impl Service {
+    /// The service of this name, when it is one a service can have: small letters,
+    /// figures and dashes, starting with a letter or a figure.
+    pub fn named(name: &str) -> Option<Service> {
+        let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit();
+        let fits = name.len() <= LONGEST_NAME
+            && name.starts_with(plain)
+            && name.chars().all(|c| plain(c) || c == '-');
+        fits.then(|| Service(kept(&format!("{CUSTOM}{name}"))))
+    }
+}
+
+/// The same word, kept for as long as the program runs, so that a provider stays
+/// something that is copied. There are as many as the services that were named.
+fn kept(word: &str) -> &'static str {
+    static WORDS: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
+    let mut words = WORDS.lock().unwrap_or_else(|held| held.into_inner());
+    if let Some(word) = words.get(word) {
+        return word;
+    }
+    let word: &'static str = Box::leak(word.into());
+    words.insert(word);
+    word
+}
 
 /// Who answers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Provider {
     /// Claude Code, the person's own login.
     Claude,
@@ -15,8 +57,6 @@ pub enum Provider {
     Gemini,
     /// Codex CLI.
     Codex,
-    /// OpenCode, which runs on a key of any company.
-    OpenCode,
     Ollama,
     LmStudio,
     /// Any server that speaks the OpenAI way, at an address the person gives:
@@ -29,6 +69,23 @@ pub enum Provider {
     DeepSeek,
     Groq,
     Mistral,
+    /// A service the person added in Settings.
+    Custom(Service),
+}
+
+/// Written as its name, the same word a flow has before the colon.
+impl Serialize for Provider {
+    fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        to.serialize_str(self.id())
+    }
+}
+
+impl<'de> Deserialize<'de> for Provider {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        let id = String::deserialize(from)?;
+        Provider::from_id(&id)
+            .ok_or_else(|| serde::de::Error::custom(format!("{id} is not a provider")))
+    }
 }
 
 /// How a provider is reached.
@@ -41,11 +98,11 @@ pub enum Reach {
 }
 
 impl Provider {
-    pub const ALL: [Provider; 13] = [
+    /// The ones Noon knows by itself. Services the person added are in Settings.
+    pub const ALL: [Provider; 12] = [
         Provider::Claude,
         Provider::Gemini,
         Provider::Codex,
-        Provider::OpenCode,
         Provider::Ollama,
         Provider::LmStudio,
         Provider::Local,
@@ -63,7 +120,6 @@ impl Provider {
             Provider::Claude => "claude",
             Provider::Gemini => "gemini",
             Provider::Codex => "codex",
-            Provider::OpenCode => "opencode",
             Provider::Ollama => "ollama",
             Provider::LmStudio => "lmstudio",
             Provider::Local => "local",
@@ -73,18 +129,32 @@ impl Provider {
             Provider::DeepSeek => "deepseek",
             Provider::Groq => "groq",
             Provider::Mistral => "mistral",
+            Provider::Custom(service) => service.0,
+        }
+    }
+
+    /// What a person is told it is called: the name they gave a service.
+    pub fn word(self) -> &'static str {
+        match self {
+            Provider::Custom(service) => &service.0[CUSTOM.len()..],
+            other => other.id(),
         }
     }
 
     pub fn from_id(id: &str) -> Option<Provider> {
-        Provider::ALL.into_iter().find(|p| p.id() == id)
+        Provider::ALL
+            .into_iter()
+            .find(|p| p.id() == id)
+            .or_else(|| {
+                id.strip_prefix(CUSTOM)
+                    .and_then(Service::named)
+                    .map(Provider::Custom)
+            })
     }
 
     pub fn reach(self) -> Reach {
         match self {
-            Provider::Claude | Provider::Gemini | Provider::Codex | Provider::OpenCode => {
-                Reach::Program
-            }
+            Provider::Claude | Provider::Gemini | Provider::Codex => Reach::Program,
             _ => Reach::Server,
         }
     }
@@ -95,7 +165,6 @@ impl Provider {
             Provider::Claude => Some("claude"),
             Provider::Gemini => Some("gemini"),
             Provider::Codex => Some("codex"),
-            Provider::OpenCode => Some("opencode"),
             _ => None,
         }
     }
@@ -128,6 +197,7 @@ impl Provider {
                 | Provider::DeepSeek
                 | Provider::Groq
                 | Provider::Mistral
+                | Provider::Custom(_)
         )
     }
 
@@ -138,6 +208,22 @@ impl Provider {
             Provider::Ollama | Provider::LmStudio | Provider::Local
         )
     }
+}
+
+/// Providers Noon used to have, by the word before the colon, each with what to say of it.
+const REMOVED: [(&str, &str); 1] = [(
+    "opencode",
+    "OpenCode was removed from Noon. Choose another model.",
+)];
+
+/// Why a model name cannot be used, when its provider is one Noon no longer has. Ask this
+/// before [`split_model`], which takes a word it does not know for part of a Claude name.
+pub fn removed(model: Option<&str>) -> Option<&'static str> {
+    let (word, _) = model?.split_once(':')?;
+    REMOVED
+        .iter()
+        .find(|(id, _)| word.trim().eq_ignore_ascii_case(id))
+        .map(|(_, why)| *why)
 }
 
 /// A model name, taken apart.

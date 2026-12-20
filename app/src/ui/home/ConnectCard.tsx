@@ -6,13 +6,14 @@ import { Waves } from "../Waves";
 
 /**
  * Where a new person connects their first model. Claude Code is one tile among many,
- * so nobody thinks Noon needs it: Gemini, Codex, OpenCode, a model on this computer
+ * so nobody thinks Noon needs it: Gemini, Codex, a model on this computer
  * or a key all work the same way.
  */
 export function ConnectCard(props: {
   claude: ClaudeStatus | null;
   settings: Settings;
-  onChange: (patch: Partial<Settings>) => void;
+  /** Answers, when it can, once the change is on disk: adding a service waits for that. */
+  onChange: (patch: Partial<Settings>) => Promise<unknown> | void;
   /** Installs Claude Code, or signs in to it. */
   onClaude: () => void;
   /** The app learns what is ready as soon as something is connected. */

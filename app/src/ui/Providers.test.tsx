@@ -2,7 +2,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, test, vi } from "vitest";
 import type { ProviderStatus } from "../api";
 import type { ProviderId } from "../flow/providers";
-import { ProviderList, type CardActions } from "./Providers";
+import { setServices } from "../flow/services";
+import { AddService, ProviderList, type CardActions } from "./Providers";
 
 const status = (patch: Partial<ProviderStatus> & { id: string }): ProviderStatus => ({
   reach: "server",
@@ -35,7 +36,6 @@ const draw = (statuses: ProviderStatus[] | null, defaultModel: string | null = n
 const all = [
   status({ id: "gemini", reach: "program", installed: false }),
   status({ id: "codex", reach: "program", installed: true, signedIn: false }),
-  status({ id: "opencode", reach: "program", installed: true, signedIn: false }),
   status({ id: "ollama", address: "http://localhost:11434/v1", defaultAddress: "http://localhost:11434/v1" }),
   status({ id: "openai", needsKey: true, address: "https://api.openai.com/v1" }),
   status({ id: "groq", needsKey: true, hasKey: true, keySource: "saved", address: "https://api.groq.com/openai/v1" }),
@@ -48,7 +48,7 @@ describe("the providers page", () => {
 
   test("every other provider has a tile with its own mark", () => {
     const html = draw(all);
-    for (const id of ["gemini", "codex", "opencode", "ollama", "lmstudio", "local", "openai", "anthropic", "openrouter", "deepseek", "groq", "mistral"]) {
+    for (const id of ["gemini", "codex", "ollama", "lmstudio", "local", "openai", "anthropic", "openrouter", "deepseek", "groq", "mistral"]) {
       expect(html).toContain(`data-provider="${id}"`);
     }
     // The art is drawn by the same brand tile as the connectors have.
@@ -107,22 +107,13 @@ describe("the providers page", () => {
     expect(html).toContain("never sees your password");
   });
 
-  test("OpenCode is signed in to with its own command", () => {
-    const html = draw(all, null, "opencode");
-    expect(html).toContain("Run <code>opencode auth login</code> once in a terminal");
-    expect(draw(all, null, "opencode")).toContain("OpenCode");
-  });
-
   test("a program's models are picked from a list, and can still be written by name", () => {
     const html = draw(all, null, "gemini");
     expect(html).toContain("Model list");
     expect(html).toContain("<code>gemini:gemini-2.5-pro</code> in a flow file");
   });
 
-  test("OpenCode can list its models, the other programs have no list to ask for", () => {
-    const opencode = draw(all, null, "opencode");
-    expect(opencode).toContain("Find models");
-    expect(opencode).toContain("opencode:anthropic/claude-sonnet-4-5");
+  test("a program has no list to ask for", () => {
     expect(draw(all, null, "codex")).not.toContain("Find models");
     expect(draw(all, null, "gemini")).not.toContain("Find models");
   });
@@ -225,5 +216,42 @@ describe("Claude Code among the tiles, for a person who has nothing yet", () => 
 
   test("is left out when nobody asks for it", () => {
     expect(draw(all)).not.toContain('data-provider="claude"');
+  });
+});
+
+describe("adding a service", () => {
+  test("the group with keys ends with a way to add one", () => {
+    const html = renderToStaticMarkup(
+      <ProviderList statuses={all} models={{}} defaultModel={null} actions={actions} onAdd={() => {}} />,
+    );
+    expect(html).toContain("Add a service");
+    // Where nothing can be added, nothing offers to.
+    expect(draw(all)).not.toContain("Add a service");
+  });
+
+  test("the form asks for a name, an address and a key, and hides the key", () => {
+    const html = renderToStaticMarkup(<AddService onAdd={async () => {}} onClose={() => {}} />);
+    for (const word of ["Name", "Address", "API key", "OpenAI"]) expect(html).toContain(word);
+    expect(html).toContain('type="password"');
+    // Nothing to send before the three are filled in.
+    expect(html).toMatch(/type="submit"[^>]*disabled/);
+  });
+
+  test("a service can be removed from its card, and nothing else can", () => {
+    setServices([{ name: "inferway", label: "Inferway", address: "https://api.inferway.ai/v1" }]);
+    const statuses = [...all, status({ id: "custom.inferway", needsKey: true, hasKey: true, keySource: "saved" })];
+    const card = (open: ProviderId) =>
+      renderToStaticMarkup(
+        <ProviderList
+          statuses={statuses}
+          models={{}}
+          defaultModel={null}
+          actions={(info) => ({ ...actions(), onRemove: info.id === "custom.inferway" ? vi.fn() : undefined })}
+          open={open}
+        />,
+      );
+    expect(card("custom.inferway")).toContain("Remove this service");
+    expect(card("groq")).not.toContain("Remove this service");
+    setServices([]);
   });
 });

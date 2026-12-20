@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { ProviderAccountsView } from "../api";
 import {
-  KEYED,
   accountsOf,
+  keyedProviders,
   limitProvider,
   suggestedNames,
   withAccounts,
@@ -16,7 +16,7 @@ const view = (provider: string, active: string | null, names: string[]): Provide
 
 describe("providers that can have more than one account", () => {
   it("are the ones that take a key, and not Claude, Gemini, Codex or a local program", () => {
-    expect(KEYED).toEqual(["openai", "anthropic", "openrouter", "deepseek", "groq", "mistral"]);
+    expect(keyedProviders()).toEqual(["openai", "anthropic", "openrouter", "deepseek", "groq", "mistral"]);
   });
 
   it("lists only the providers that have an account, in the order of Settings", () => {

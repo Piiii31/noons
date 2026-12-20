@@ -9,6 +9,12 @@ use crate::{Fetch, HubError};
 
 const API: &str = "https://api.github.com";
 const RAW: &str = "https://raw.githubusercontent.com";
+/// Where git itself asks what a repository has, and where its files are downloaded.
+/// Neither counts against the API's allowance.
+const SITE: &str = "https://github.com";
+const DOWNLOADS: &str = "https://codeload.github.com";
+/// The longest a refused search is waited for: GitHub counts searches by the minute.
+const MOST_WAIT: u64 = 75;
 
 const SEARCH_AGE: Duration = Duration::from_secs(60 * 60);
 const BRANCH_AGE: Duration = Duration::from_secs(10 * 60);
@@ -238,7 +244,13 @@ impl<F: Fetch> Hub<F> {
     async fn repos(&self, query: &str) -> Result<Vec<RepoHit>, HubError> {
         let q = encode(query, "");
         let url = format!("{API}/search/repositories?q={q}&sort=stars&order=desc&per_page=30");
-        let page: SearchPage = self.json(url, SEARCH_AGE).await?;
+        let page: SearchPage = match self.json(url.clone(), SEARCH_AGE).await {
+            Err(HubError::RateLimited(seconds)) if seconds <= MOST_WAIT => {
+                tokio::time::sleep(Duration::from_secs(seconds + 1)).await;
+                self.json(url, SEARCH_AGE).await?
+            }
+            page => page?,
+        };
         Ok(page
             .items
             .into_iter()
@@ -280,22 +292,52 @@ impl<F: Fetch> Hub<F> {
     async fn resolve(&self, repo: &str, git_ref: Option<&str>) -> Result<String, HubError> {
         match git_ref {
             Some(r) if is_commit(r) => Ok(r.to_string()),
-            git_ref => {
-                let git_ref = match git_ref {
-                    Some(r) => r.to_string(),
-                    None => {
-                        let info: RepoInfo =
-                            self.json(format!("{API}/repos/{repo}"), BRANCH_AGE).await?;
-                        info.default_branch
-                    }
-                };
-                let url = format!("{API}/repos/{repo}/commits/{}", encode(&git_ref, "/"));
-                let commit: Commit = self.json(url, BRANCH_AGE).await?;
-                match is_commit(&commit.sha) {
-                    true => Ok(commit.sha),
-                    false => Err(HubError::BadResponse("not a commit".into())),
-                }
+            git_ref => match self.asked_commit(repo, git_ref).await {
+                Err(HubError::RateLimited(_)) => self.advertised(repo, git_ref).await,
+                answer => answer,
+            },
+        }
+    }
+
+    /// The commit a branch or tag is at, as the API says it.
+    async fn asked_commit(&self, repo: &str, git_ref: Option<&str>) -> Result<String, HubError> {
+        let git_ref = match git_ref {
+            Some(r) => r.to_string(),
+            None => {
+                let info: RepoInfo = self.json(format!("{API}/repos/{repo}"), BRANCH_AGE).await?;
+                info.default_branch
             }
+        };
+        let url = format!("{API}/repos/{repo}/commits/{}", encode(&git_ref, "/"));
+        let commit: Commit = self.json(url, BRANCH_AGE).await?;
+        match is_commit(&commit.sha) {
+            true => Ok(commit.sha),
+            false => Err(HubError::BadResponse("not a commit".into())),
+        }
+    }
+
+    /// The same, as the repository tells git.
+    async fn advertised(&self, repo: &str, git_ref: Option<&str>) -> Result<String, HubError> {
+        let url = format!("{SITE}/{repo}.git/info/refs?service=git-upload-pack");
+        let said = self.fetch.get(&url, BRANCH_AGE).await?;
+        at_ref(&said, git_ref)
+            .ok_or_else(|| HubError::NotFound(format!("{repo} at {}", git_ref.unwrap_or("HEAD"))))
+    }
+
+    /// What is in a repository at one commit: asked of the API, and when its allowance
+    /// is used up, read from a download of the repository.
+    async fn tree(&self, repo: &str, sha: &str) -> Result<Tree, HubError> {
+        let url = format!("{API}/repos/{repo}/git/trees/{sha}?recursive=1");
+        match self.json(url, COMMIT_AGE).await {
+            Err(HubError::RateLimited(_)) => {
+                let url = format!("{DOWNLOADS}/{repo}/tar.gz/{sha}");
+                let bytes = self.fetch.get(&url, Duration::ZERO).await?;
+                let repo = repo.to_string();
+                tokio::task::spawn_blocking(move || listed(&bytes, &repo))
+                    .await
+                    .map_err(|e| HubError::Http(e.to_string()))?
+            }
+            answer => answer,
         }
     }
 
@@ -303,8 +345,7 @@ impl<F: Fetch> Hub<F> {
     pub async fn snapshot(&self, source: &Source) -> Result<Snapshot, HubError> {
         let repo = &source.repo;
         let sha = self.resolve(repo, source.git_ref.as_deref()).await?;
-        let url = format!("{API}/repos/{repo}/git/trees/{sha}?recursive=1");
-        let tree: Tree = self.json(url, COMMIT_AGE).await?;
+        let tree = self.tree(repo, &sha).await?;
         if tree.truncated {
             return Err(HubError::TooLarge(format!(
                 "{repo} has too many files to list"
@@ -321,8 +362,7 @@ impl<F: Fetch> Hub<F> {
     /// and the names at the top.
     pub async fn look(&self, repo: &str, git_ref: Option<&str>) -> Result<RepoLook, HubError> {
         let sha = self.resolve(repo, git_ref).await?;
-        let url = format!("{API}/repos/{repo}/git/trees/{sha}?recursive=1");
-        let tree: Tree = self.json(url, COMMIT_AGE).await?;
+        let tree = self.tree(repo, &sha).await?;
         if tree.truncated {
             return Err(HubError::TooLarge(format!(
                 "{repo} has too many files to list"
@@ -379,7 +419,13 @@ impl<F: Fetch> Hub<F> {
             return Err(HubError::BadResponse("not a commit".into()));
         }
         let url = format!("{API}/repos/{repo}/tarball/{sha}");
-        let bytes = self.fetch.get(&url, Duration::ZERO).await?;
+        let bytes = match self.fetch.get(&url, Duration::ZERO).await {
+            Err(HubError::RateLimited(_)) => {
+                let url = format!("{DOWNLOADS}/{repo}/tar.gz/{sha}");
+                self.fetch.get(&url, Duration::ZERO).await?
+            }
+            answer => answer?,
+        };
         let repo = repo.to_string();
         // Unpacking is work for a thread of its own, not for the one that waits.
         tokio::task::spawn_blocking(move || unpack(&bytes, &repo))
@@ -398,8 +444,7 @@ impl<F: Fetch> Hub<F> {
         if sha.len() != 40 || !sha.chars().all(|c| c.is_ascii_hexdigit()) {
             return Err(HubError::BadResponse("not a commit".into()));
         }
-        let url = format!("{API}/repos/{repo}/git/trees/{sha}?recursive=1");
-        let tree: Tree = self.json(url, COMMIT_AGE).await?;
+        let tree = self.tree(repo, sha).await?;
         if tree.truncated {
             return Err(HubError::TooLarge(format!(
                 "{repo} has too many files to list"
@@ -508,6 +553,99 @@ fn climbs(path: &str) -> bool {
         || path.contains('\0')
         || path.split(['/', '\\']).any(|part| part == "..")
         || path.chars().nth(1) == Some(':')
+}
+
+/// The commit of `git_ref` in what a repository tells git: lines that each begin with
+/// their own length, as `<commit> <name>`. A tag with a message is listed twice, and
+/// the line ending in `^{}` is the commit it points at.
+fn at_ref(said: &[u8], git_ref: Option<&str>) -> Option<String> {
+    let mut refs = Vec::new();
+    let mut rest = said;
+    while rest.len() >= 4 {
+        let length = std::str::from_utf8(&rest[..4])
+            .ok()
+            .and_then(|text| usize::from_str_radix(text, 16).ok())?;
+        // Four zeros end a part, and say nothing.
+        let taken = length.max(4).min(rest.len());
+        let line = &rest[4..taken];
+        rest = &rest[taken..];
+        let line = line.split(|byte| *byte == 0).next().unwrap_or_default();
+        let line = String::from_utf8_lossy(line);
+        if let Some((sha, name)) = line.trim().split_once(' ') {
+            if is_commit(sha) {
+                refs.push((sha.to_string(), name.to_string()));
+            }
+        }
+    }
+    let wanted = match git_ref {
+        None => vec!["HEAD".to_string()],
+        Some(r) => vec![
+            format!("refs/heads/{r}"),
+            format!("refs/tags/{r}^{{}}"),
+            format!("refs/tags/{r}"),
+        ],
+    };
+    wanted.iter().find_map(|name| {
+        let found = refs.iter().find(|(_, listed)| listed == name);
+        found.map(|(sha, _)| sha.clone())
+    })
+}
+
+/// The names, sizes and kinds in a downloaded repository, as the API lists them.
+fn listed(bytes: &[u8], repo: &str) -> Result<Tree, HubError> {
+    let bad = |e: std::io::Error| HubError::BadResponse(format!("the archive of {repo}: {e}"));
+    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(bytes));
+    let mut tree = Vec::new();
+    let mut total = 0u64;
+    for entry in archive.entries().map_err(bad)? {
+        let entry = entry.map_err(bad)?;
+        let kind = entry.header().entry_type();
+        let name = entry.path_bytes().into_owned();
+        let name = String::from_utf8_lossy(&name).into_owned();
+        let Some((_, path)) = name.split_once('/') else {
+            continue;
+        };
+        let path = path.trim_end_matches('/').replace('\\', "/");
+        if path.is_empty() || kind.is_pax_global_extensions() || climbs(&path) {
+            continue;
+        }
+        total += entry.size();
+        if tree.len() >= MOST_TOOL_FILES * 2 || total > MOST_TOOL_BYTES {
+            return Err(HubError::TooLarge(format!("{repo} is too big to take")));
+        }
+        let executable = entry.header().mode().is_ok_and(|mode| mode & 0o111 != 0);
+        let (mode, kind) = match () {
+            _ if kind.is_dir() => ("040000", "tree"),
+            _ if kind.is_symlink() => ("120000", "blob"),
+            _ if executable => ("100755", "blob"),
+            _ => ("100644", "blob"),
+        };
+        // A folder may not be listed by itself: its files tell of it.
+        let folders = path.match_indices('/').map(|(at, _)| &path[..at]);
+        for folder in folders {
+            if !tree.iter().any(|e: &Entry| e.path == folder) {
+                tree.push(Entry {
+                    path: folder.to_string(),
+                    mode: "040000".into(),
+                    kind: "tree".into(),
+                    size: 0,
+                });
+            }
+        }
+        if tree.iter().any(|e| e.path == path) {
+            continue;
+        }
+        tree.push(Entry {
+            path,
+            mode: mode.into(),
+            kind: kind.into(),
+            size: entry.size(),
+        });
+    }
+    Ok(Tree {
+        tree,
+        truncated: false,
+    })
 }
 
 /// Reads the archive GitHub makes of a repository: gzip, then tar, with one

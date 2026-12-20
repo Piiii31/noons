@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
+use flow_agent::Search as WebSearch;
 use flow_core::{Flow, McpServer, ToolRef};
 use flow_runner::{describe, unix_now, Description, Engine, NodeResult};
 use serde::Serialize;
@@ -14,7 +15,7 @@ use tokio::sync::oneshot;
 
 use crate::carry::{trouble, Trouble};
 use crate::chat::{Nobody, Standby};
-use crate::chooser::Pays;
+use crate::chooser::{stays_here, Pays};
 use crate::create::{
     propose, shown_file, takes_skills, Conversation, CreateError, CreateOptions, Need, Proposal,
     ProposeRequest, ProviderNote,
@@ -101,9 +102,16 @@ struct State {
 #[derive(Default)]
 pub struct Planner {
     state: Mutex<State>,
+    /// What the web is searched with, as the person has it now.
+    web: Mutex<Option<WebSearch>>,
 }
 
 impl Planner {
+    /// Says what the web is searched with from now on, if with anything.
+    pub fn search_with(&self, web: Option<WebSearch>) {
+        *self.web.lock().unwrap_or_else(|held| held.into_inner()) = web;
+    }
+
     /// Plans, or changes the plan. Nothing is installed or run. A turn that is
     /// stopped or fails leaves the earlier plan as it was.
     pub async fn turn<E: Engine, F: Fetch>(
@@ -240,6 +248,11 @@ impl Planner {
             model: reading_model,
             user_settings: asked.user_settings,
             workdir: &folder,
+            web: self
+                .web
+                .lock()
+                .unwrap_or_else(|held| held.into_inner())
+                .clone(),
         };
         let steps = skill_steps(&flow.graph);
         // A plan without skills is still worth having.
@@ -399,11 +412,18 @@ async fn propose_on<E: Engine, S: Standby>(
         };
         let mut others = standby.others().await;
         let paid = others.iter().any(|one| one.pays == Pays::PerUse);
-        others.retain(|one| one.pays != Pays::PerUse);
+        // A request given to this computer is not sent off it by itself.
+        let here = stays_here(&tried[0]);
+        let elsewhere = here && others.iter().any(|one| one.pays != Pays::Local);
+        others.retain(|one| match here {
+            true => one.pays == Pays::Local,
+            false => one.pays != Pays::PerUse,
+        });
         let Some(next) = next_of(&others, &tried, &HashMap::new(), unix_now()) else {
-            let more = match paid {
-                true => " Another model could plan this, but each use of it is charged: choose it above and plan again.",
-                false => "",
+            let more = match (elsewhere, paid) {
+                (true, _) => " Another model could plan this, but it would send your request off this computer: choose it above and plan again.",
+                (false, true) => " Another model could plan this, but each use of it is charged: choose it above and plan again.",
+                (false, false) => "",
             };
             return Err(CreateError::Claude(format!("{said}{more}")));
         };

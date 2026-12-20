@@ -6,7 +6,7 @@ A skill is instructions someone wrote for Claude Code. A step of a flow can be g
 
 Use one that is installed already when it clearly helps, by putting its name in the step's `skills`. The installed ones were named when the open flow was shown to you.
 
-When a step needs one that is not installed, ask Noon to look. Do not search GitHub yourself and do not write a skill to a file. Say in a sentence what you are asking for, then give this between a line that says <skills-needed> and a line that says </skills-needed>:
+When you have the `find_skills` tool, use it, then `add_skill` for the one that fits: the person is asked. Only without that tool, ask Noon as below. Either way, do not search GitHub yourself and do not write a skill to a file. Say in a sentence what you are asking for, then give this between a line that says <skills-needed> and a line that says </skills-needed>:
 
 [{"step": "write", "search": "word documents", "repos": []}]
 

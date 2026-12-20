@@ -34,7 +34,10 @@ struct Judge {
     /// Given instead of the verdicts.
     answer: Option<String>,
     fails: bool,
+    /// What it says to look for, when asked before the search. Nothing otherwise.
+    ideas: Option<Value>,
     asked: Mutex<Vec<ClaudeRequest>>,
+    scouted: Mutex<Vec<ClaudeRequest>>,
 }
 
 /// The id and the steps of each skill in a prompt.
@@ -68,6 +71,16 @@ impl Engine for Judge {
         req: ClaudeRequest,
         _events: UnboundedSender<ClaudeEvent>,
     ) -> Result<NodeResult, EngineError> {
+        // Asked what to search for, before anything is read.
+        if req.prompt.contains("\nNeeds:\n") {
+            let ideas = self.ideas.clone().unwrap_or(json!({ "needs": [] }));
+            self.scouted.lock().unwrap().push(req);
+            return Ok(NodeResult {
+                subtype: "success".into(),
+                structured: Some(ideas),
+                ..Default::default()
+            });
+        }
         let verdicts: Vec<Value> = listed(&req.prompt)
             .into_iter()
             .flat_map(|(id, steps)| steps.into_iter().map(move |step| (id.clone(), step)))
@@ -111,13 +124,14 @@ fn flow() -> Flow {
     parse(FLOW).unwrap()
 }
 
-async fn search_in(web: FakeWeb, judge: &Judge, needs: &[Need]) -> Search {
+async fn search_in<E: Engine>(web: FakeWeb, judge: &E, needs: &[Need]) -> Search {
     let folder = std::env::temp_dir();
     let reader = Reader {
         engine: judge,
         model: "claude-haiku-5-5".into(),
         user_settings: false,
         workdir: &folder,
+        web: None,
     };
     let steps = skill_steps(&flow().graph);
     find_skills(&Hub::new(web), &reader, needs, &steps, &|_| {}).await
@@ -317,7 +331,11 @@ async fn a_github_limit_is_told_and_nothing_is_read() {
 
     assert!(found.candidates.is_empty());
     assert_eq!(found.problems.len(), 1, "{:?}", found.problems);
-    assert!(found.problems[0].contains("limit"), "{:?}", found.problems);
+    assert!(
+        found.problems[0].contains("asks for a wait"),
+        "{:?}",
+        found.problems
+    );
     assert!(judge.asked.lock().unwrap().is_empty());
 }
 
@@ -427,4 +445,116 @@ async fn a_step_for_which_nothing_good_was_found_is_told() {
     let sent = serde_json::to_value(&found).unwrap();
     assert_eq!(sent["cost_usd"], 0.01);
     assert_eq!(sent["picks"], json!([]));
+}
+
+#[tokio::test]
+async fn skills_are_searched_for_with_a_few_words_and_in_a_repository_that_is_named() {
+    let web = web().repo(
+        "claude/found",
+        &[("zz-reporter", &skill("Reporting", "Writes the news."))],
+    );
+    let searched = web.searched.clone();
+    let judge = Judge {
+        ideas: Some(json!({ "needs": [{
+            "step": "a",
+            "queries": ["news writing"],
+            "tools": [
+                { "name": "Found", "repo": "claude/found", "url": "", "paid": false, "about": "Skills." },
+                { "name": "Wire", "repo": "", "url": "https://wire.example", "paid": true, "about": "Sells news." },
+            ],
+        }] })),
+        ..Default::default()
+    };
+
+    let found = search_in(
+        web,
+        &judge,
+        &[need("a", "write the news for a small town paper", &[])],
+    )
+    .await;
+
+    let searched = searched.lock().unwrap().join("\n");
+    assert!(searched.contains("news%20writing"), "{searched}");
+    assert!(!searched.contains("small%20town"), "{searched}");
+    assert!(ids(&found).contains(&REPORTER), "{:?}", ids(&found));
+    let others: Vec<(&str, bool)> = found
+        .others
+        .iter()
+        .map(|one| (one.name.as_str(), one.paid))
+        .collect();
+    assert_eq!(others, [("Wire", true)]);
+    // With no search key, a Claude that reads searches the web itself, and only then.
+    assert!(!found.unsearched);
+    assert_eq!(judge.scouted.lock().unwrap()[0].permissions, ["WebSearch"]);
+}
+
+/// A reading model that takes the question and never answers.
+struct Silent;
+
+impl Engine for Silent {
+    async fn run(
+        &self,
+        _req: ClaudeRequest,
+        _events: UnboundedSender<ClaudeEvent>,
+    ) -> Result<NodeResult, EngineError> {
+        std::future::pending().await
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reading_model_that_never_answers_ends_the_search_and_says_so() {
+    let needs = [need("a", "news writing", &["claude/found"])];
+    let search = search_in(web(), &Silent, &needs);
+
+    let found = tokio::time::timeout(std::time::Duration::from_secs(24 * 60 * 60), search)
+        .await
+        .expect("the search never ended");
+
+    assert!(found.candidates.is_empty());
+    assert!(
+        found.problems.iter().any(|p| p.contains("did not answer")),
+        "{:?}",
+        found.problems
+    );
+}
+
+/// A reading model that takes its time over every question, and then answers.
+struct Slow(Judge);
+
+impl Engine for Slow {
+    async fn run(
+        &self,
+        req: ClaudeRequest,
+        events: UnboundedSender<ClaudeEvent>,
+    ) -> Result<NodeResult, EngineError> {
+        tokio::time::sleep(std::time::Duration::from_secs(120)).await;
+        self.0.run(req, events).await
+    }
+}
+
+/// Each question is within its own limit, and together they would take for ever.
+#[tokio::test(start_paused = true)]
+async fn a_slow_reading_model_ends_the_search_in_time_and_keeps_what_it_read() {
+    let many: Vec<(String, String)> = (0..50)
+        .map(|n| (format!("zz-many-{n:02}"), skill("Many", "One of many.")))
+        .collect();
+    let many: Vec<(&str, &str)> = many.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+    let web = FakeWeb {
+        hits: vec![("someone/big", 5)],
+        ..Default::default()
+    }
+    .repo("anthropics/skills", &[])
+    .repo("someone/big", &many);
+
+    let begun = tokio::time::Instant::now();
+    let found = search_in(web, &Slow(Judge::default()), &[need("a", "many", &[])]).await;
+
+    let took = begun.elapsed();
+    assert!(took.as_secs() <= 310, "{took:?}");
+    assert!(!found.candidates.is_empty(), "what was read is kept");
+    assert!(
+        found.problems.iter().any(|p| p.contains("took too long")),
+        "{:?}",
+        found.problems
+    );
 }

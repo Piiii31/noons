@@ -8,8 +8,10 @@ use flow_core::StepMode;
 use globset::{Glob, GlobBuilder};
 use serde_json::Value;
 
+use crate::tools::Search;
+
 /// The tools that only look.
-pub const LOOKING: [&str; 4] = ["Read", "Glob", "Grep", "WebFetch"];
+pub const LOOKING: [&str; 5] = ["Read", "Glob", "Grep", "WebFetch", "WebSearch"];
 
 /// What a call is told.
 #[derive(Debug, Clone, PartialEq)]
@@ -32,6 +34,8 @@ pub struct Rules {
     cwd: PathBuf,
     /// Connectors whose tools may all be used.
     servers: Vec<String>,
+    /// The web search, when the person saved a key for it.
+    search: Option<Search>,
 }
 
 fn parse_rule(text: &str) -> Rule {
@@ -61,11 +65,26 @@ impl Rules {
             restricted,
             cwd: cwd.to_path_buf(),
             servers: servers.to_vec(),
+            search: None,
         }
+    }
+
+    /// The same, able to search the web when a key is given.
+    pub fn searching(mut self, search: Option<Search>) -> Self {
+        self.search = search;
+        self
+    }
+
+    pub(crate) fn search(&self) -> Option<&Search> {
+        self.search.as_ref()
     }
 
     /// Whether the model is offered this built-in tool at all.
     pub fn offers(&self, tool: &str) -> bool {
+        // With no key there is nothing to search with, whatever was allowed.
+        if tool == "WebSearch" && self.search.is_none() {
+            return false;
+        }
         match self.mode {
             StepMode::Auto => true,
             StepMode::Plan => LOOKING.contains(&tool) && self.listed(tool),
@@ -98,6 +117,13 @@ impl Rules {
             "Write" | "Edit" => self.check_writing(tool, input),
             "Bash" => self.check_bash(input),
             "WebFetch" => check_url(input["url"].as_str().unwrap_or_default()),
+            "WebSearch" => match input["query"]
+                .as_str()
+                .is_some_and(|q| !q.trim().is_empty())
+            {
+                true => Verdict::Allow,
+                false => Verdict::Deny("no words to search for were given".into()),
+            },
             _ => Verdict::Deny(format!("{tool} is not a tool of this agent")),
         }
     }

@@ -112,6 +112,11 @@ function useRunChoices(
           ? "There is no spending limit."
           : `Spending stops at ${money(found.budget_usd)}.`}
       </p>
+      {found.notes?.map((line) => (
+        <p key={line} className="warn mt-2">
+          {line}
+        </p>
+      ))}
       {warnings.length > 0 && (
         <div className="bad mt-2">
           {warnings.map((line) => (

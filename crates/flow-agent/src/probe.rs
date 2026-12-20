@@ -94,7 +94,7 @@ pub fn explain_model(
     model: Option<&str>,
     error: &WireError,
 ) -> String {
-    let name = provider.id();
+    let name = provider.word();
     let with = |text: String, message: &str| {
         if message.is_empty() {
             text
@@ -268,15 +268,73 @@ fn reads_and_writes(one: &Value) -> (Vec<String>, Vec<String>) {
     }
 }
 
-/// A price per token, as text or a number, in dollars for a million tokens.
-fn per_million(value: &Value) -> Option<f64> {
-    let per_token = match value {
+/// A price in a list, as text or a number. One below nothing says it varies.
+fn number(value: &Value) -> Option<f64> {
+    let price = match value {
         Value::String(text) => text.trim().parse::<f64>().ok()?,
         Value::Number(number) => number.as_f64()?,
         _ => return None,
     };
+    (price >= 0.0).then_some(price)
+}
+
+/// A price per token in dollars for a million tokens.
+fn per_million(value: &Value) -> Option<f64> {
     // Rounded, so that 0.0000003 reads as 0.3 and not 0.30000000000000004.
-    (per_token >= 0.0).then(|| (per_token * 1e12).round() / 1e6)
+    number(value).map(|per_token| (per_token * 1e12).round() / 1e6)
+}
+
+/// The most a price for one token can be. No model costs a thousand dollars for a
+/// million tokens, and none costs less than a tenth of a cent for them, so a
+/// number says by its size which of the two it is for.
+const MOST_PER_TOKEN: f64 = 0.001;
+
+/// What a list asks for a million tokens. OpenRouter writes `prompt` and
+/// `completion`, for one token. Others write `input` and `output`, some for one
+/// token and some for a million.
+fn price(pricing: &Value, per_token: &str, either: &str) -> Option<f64> {
+    if let Some(price) = per_million(&pricing[per_token]) {
+        return Some(price);
+    }
+    let found = number(&pricing[either])?;
+    match found > 0.0 && found < MOST_PER_TOKEN {
+        true => per_million(&pricing[either]),
+        false => Some(found),
+    }
+}
+
+/// Whether a list says a model takes tools, in any of the ways lists say it.
+fn takes_tools(one: &Value) -> Option<bool> {
+    let named = |list: &Value| {
+        let list = list.as_array()?;
+        Some(
+            list.iter()
+                .any(|name| name == "tools" || name == "function_calling"),
+        )
+    };
+    named(&one["supported_parameters"])
+        .or_else(|| named(&one["supported_features"]))
+        .or_else(|| one["supports_tools"].as_bool())
+        .or_else(|| one["capabilities"]["function_calling"].as_bool())
+}
+
+/// The kinds of model that cannot hold a conversation.
+const NOT_FOR_CHAT: [&str; 7] = [
+    "embedding",
+    "image",
+    "audio",
+    "video",
+    "rerank",
+    "moderation",
+    "transcribe",
+];
+
+/// Whether a list says this one cannot be talked with.
+fn cannot_chat(one: &Value) -> bool {
+    one["supports_chat_completions"] == false
+        || one["type"]
+            .as_str()
+            .is_some_and(|kind| NOT_FOR_CHAT.contains(&kind))
 }
 
 fn model_in(provider: Provider, one: &Value) -> Option<ModelInfo> {
@@ -290,12 +348,10 @@ fn model_in(provider: Provider, one: &Value) -> Option<ModelInfo> {
         .filter(|name| !name.trim().is_empty())
         .unwrap_or(&id)
         .to_string();
-    let input_price = per_million(&one["pricing"]["prompt"]);
-    let output_price = per_million(&one["pricing"]["completion"]);
+    let input_price = price(&one["pricing"], "prompt", "input");
+    let output_price = price(&one["pricing"], "completion", "output");
     let priced_free = input_price == Some(0.0) && output_price == Some(0.0);
-    let tools = one["supported_parameters"]
-        .as_array()
-        .map(|list| list.iter().any(|name| name == "tools"));
+    let tools = takes_tools(one);
     let context = one["context_length"]
         .as_u64()
         .or_else(|| one["context_window"].as_u64())
@@ -325,6 +381,7 @@ fn models_in(provider: Provider, value: &Value) -> Vec<ModelInfo> {
     let mut seen = std::collections::HashSet::new();
     list.into_iter()
         .flatten()
+        .filter(|one| !cannot_chat(one))
         .filter_map(|one| model_in(provider, one))
         .filter(|model| seen.insert(model.id.clone()))
         .collect()

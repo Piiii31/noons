@@ -416,3 +416,64 @@ fn ollama_says_how_much_a_model_reads_when_asked_about_it() {
     let found = catalog(Provider::Ollama, &server.address, None).unwrap();
     assert_eq!(found[0].context, Some(8192));
 }
+
+/// A service the person added, as a provider.
+fn added() -> Provider {
+    Provider::from_id("custom.inferway").unwrap()
+}
+
+#[test]
+fn a_service_that_prices_by_the_million_is_read_as_it_says() {
+    let server = serve(vec![body(json!({"object": "list", "data": [
+        {
+            "id": "qwen/qwen4-35b-a3b",
+            "context_length": 1048576,
+            "supports_chat_completions": true,
+            "pricing": {"input": 0.03, "output": 0.18},
+            "supported_sampling_parameters": ["temperature"]
+        },
+        {"id": "a/gift", "pricing": {"input": 0, "output": 0}},
+        {"id": "a/pictures", "supports_chat_completions": false, "pricing": {"input": 1, "output": 1}},
+        {"id": "a/vectors", "type": "embedding"}
+    ]}))]);
+    let list = catalog(added(), &server.address, Some("k")).unwrap();
+    let ids: Vec<&str> = list.iter().map(|model| model.id.as_str()).collect();
+    assert_eq!(ids, ["qwen/qwen4-35b-a3b", "a/gift"], "only what can chat");
+    let paid = &list[0];
+    assert_eq!(paid.input_price, Some(0.03));
+    assert_eq!(paid.output_price, Some(0.18));
+    assert!(!paid.free);
+    assert_eq!(paid.context, Some(1_048_576));
+    assert_eq!(paid.tools, None, "the list does not say");
+    assert!(list[1].free);
+}
+
+#[test]
+fn a_service_that_prices_by_the_token_is_turned_into_the_million() {
+    let server = serve(vec![body(json!({"data": [
+        {"id": "a/b", "pricing": {"input": "0.000003", "output": "0.000015"}}
+    ]}))]);
+    let list = catalog(added(), &server.address, Some("k")).unwrap();
+    assert_eq!(list[0].input_price, Some(3.0));
+    assert_eq!(list[0].output_price, Some(15.0));
+}
+
+#[test]
+fn the_ways_services_say_a_model_takes_tools_are_all_read() {
+    let server = serve(vec![body(json!({"data": [
+        {"id": "one", "supports_tools": true},
+        {"id": "two", "capabilities": {"function_calling": false}},
+        {"id": "three", "supported_features": ["tools", "json_mode"]},
+        {"id": "four"}
+    ]}))]);
+    let list = catalog(added(), &server.address, Some("k")).unwrap();
+    let tools: Vec<Option<bool>> = list.iter().map(|model| model.tools).collect();
+    assert_eq!(tools, [Some(true), Some(false), Some(true), None]);
+}
+
+#[test]
+fn what_goes_wrong_at_a_service_is_said_with_the_name_the_person_gave_it() {
+    let server = serve(vec![Reply::Status(401, "no".into(), None)]);
+    let error = list_models(added(), &server.address, Some("bad")).unwrap_err();
+    assert!(error.starts_with("inferway refused the key"), "{error}");
+}

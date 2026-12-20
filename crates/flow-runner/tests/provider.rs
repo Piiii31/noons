@@ -1,4 +1,4 @@
-use flow_runner::{join_model, split_model, Provider, Reach};
+use flow_runner::{join_model, removed, split_model, Provider, Reach};
 
 fn target(model: &str) -> (Provider, Option<String>) {
     let target = split_model(Some(model));
@@ -33,14 +33,6 @@ fn a_provider_before_the_colon_picks_who_answers() {
         (
             Provider::OpenRouter,
             Some("anthropic/claude-sonnet-4".into())
-        )
-    );
-    // OpenCode names a model as its company and the model, which keeps its slash.
-    assert_eq!(
-        target("opencode:anthropic/claude-sonnet-4-5"),
-        (
-            Provider::OpenCode,
-            Some("anthropic/claude-sonnet-4-5".into())
         )
     );
     // Upper case in front of the colon still counts.
@@ -98,12 +90,7 @@ fn every_provider_is_known_by_its_own_id() {
 
 #[test]
 fn programs_and_servers_are_told_apart() {
-    for provider in [
-        Provider::Claude,
-        Provider::Gemini,
-        Provider::Codex,
-        Provider::OpenCode,
-    ] {
+    for provider in [Provider::Claude, Provider::Gemini, Provider::Codex] {
         assert_eq!(provider.reach(), Reach::Program);
         assert!(provider.program().is_some());
         assert!(provider.address().is_none());
@@ -127,5 +114,96 @@ fn only_what_runs_on_this_computer_is_free_and_only_clouds_need_a_key() {
     // A key is never sent over plain http to a cloud.
     for provider in Provider::ALL.into_iter().filter(|p| p.needs_key()) {
         assert!(provider.address().unwrap().starts_with("https://"));
+    }
+}
+
+#[test]
+fn a_model_of_a_provider_noon_no_longer_has_says_so_and_is_not_taken_for_claude_s() {
+    for name in [
+        "opencode:opencode/big-pickle",
+        "OpenCode:anthropic/claude-sonnet-4-5",
+        " opencode: ",
+    ] {
+        let why = removed(Some(name)).expect(name);
+        assert!(why.contains("OpenCode was removed"), "{why}");
+    }
+    for name in [
+        "opus",
+        "openrouter:qwen/qwen3-coder:free",
+        "ollama:opencode",
+        "opencode",
+    ] {
+        assert_eq!(removed(Some(name)), None, "{name}");
+    }
+    assert_eq!(removed(None), None);
+}
+
+#[test]
+fn a_service_the_person_added_is_a_provider_of_its_own() {
+    let (provider, model) = target("custom.inferway:qwen/qwen4-35b-a3b");
+    assert_eq!(provider.id(), "custom.inferway");
+    assert_eq!(provider.word(), "inferway");
+    assert_eq!(model, Some("qwen/qwen4-35b-a3b".into()));
+    assert_eq!(Provider::from_id("custom.inferway"), Some(provider));
+    // Any name, not a list of known ones, and as many as there are.
+    let other = Provider::from_id("custom.my-gateway-2").unwrap();
+    assert_ne!(other, provider);
+    assert_eq!(
+        join_model(provider, Some("qwen/qwen4-35b-a3b")),
+        Some("custom.inferway:qwen/qwen4-35b-a3b".into())
+    );
+    // It is typed as people type.
+    assert_eq!(target("Custom.Inferway:m").0, provider);
+}
+
+#[test]
+fn a_service_is_asked_over_the_network_with_a_key_and_is_never_free_for_being_one() {
+    let provider = Provider::from_id("custom.inferway").unwrap();
+    assert_eq!(provider.reach(), Reach::Server);
+    assert!(provider.needs_key());
+    assert!(!provider.is_local());
+    assert_eq!(provider.address(), None, "Settings holds its address");
+    assert_eq!(provider.program(), None);
+    assert!(!Provider::ALL.contains(&provider));
+    assert_eq!(Provider::OpenRouter.word(), "openrouter");
+}
+
+#[test]
+fn a_name_that_is_not_one_a_service_can_have_stays_part_of_claude() {
+    for name in [
+        "custom.",
+        "custom.-a",
+        "custom.a b",
+        "custom.a/b",
+        "custom.é",
+    ] {
+        assert_eq!(Provider::from_id(name), None, "{name}");
+    }
+    let long = format!("custom.{}", "a".repeat(41));
+    assert_eq!(Provider::from_id(&long), None);
+    assert_eq!(target("custom.:m").0, Provider::Claude);
+    // A Claude model of another cloud has dots and a colon, and is still Claude's.
+    assert_eq!(
+        target("us.anthropic.claude-sonnet-4-20250514-v1:0").0,
+        Provider::Claude
+    );
+}
+
+#[test]
+fn a_provider_is_written_and_read_as_its_name() {
+    for id in [
+        "openai",
+        "lmstudio",
+        "openrouter",
+        "deepseek",
+        "custom.inferway",
+    ] {
+        let provider = Provider::from_id(id).unwrap();
+        let written = serde_json::to_string(&provider).unwrap();
+        assert_eq!(written, format!("\"{id}\""));
+        assert_eq!(
+            serde_json::from_str::<Provider>(&written).unwrap(),
+            provider
+        );
     }
 }

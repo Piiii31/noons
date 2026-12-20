@@ -3,7 +3,6 @@ import { api, type ProviderStatus } from "../api";
 import type { ClaudeStatus } from "../flow/claude";
 import { connectShown } from "../flow/setup";
 import type { Settings } from "../flow/settings";
-import { GithubMark } from "../ui/GithubMark";
 import { ConnectCard } from "../ui/home/ConnectCard";
 import {
   CircleAlert,
@@ -28,9 +27,6 @@ interface Props {
   folder: string;
   folderChosen: boolean;
   onPickFolder: () => void;
-  /** Whether there is a GitHub token. `null` until it is known. */
-  githubReady: boolean | null;
-  onConnectGithub: () => void;
   onCheck: () => void;
   onStartEmpty: () => void;
   onOpenFile: () => void;
@@ -41,7 +37,7 @@ interface Props {
   onClaude: () => void;
   /** For the card that connects a model: the settings it saves into, and a way to tell the app what is ready. */
   settings: Settings;
-  onChangeSettings: (patch: Partial<Settings>) => void;
+  onChangeSettings: (patch: Partial<Settings>) => Promise<unknown> | void;
   onProviders: (found: ProviderStatus[]) => void;
   /** The board of a mission approved in the chat, shown beside it. */
   board?: ReactNode;
@@ -149,14 +145,6 @@ export function New(props: Props) {
             title="See what works and what needs you. It costs nothing."
           >
             Check my setup
-          </Chip>
-          <Chip
-            state={props.githubReady ? "ok" : "off"}
-            icon={<GithubMark size={14} />}
-            onPress={props.githubReady ? undefined : props.onConnectGithub}
-            title={props.githubReady ? "GitHub is connected" : "Connect GitHub"}
-          >
-            {props.githubReady ? "GitHub connected" : "Connect GitHub"}
           </Chip>
         </div>
         <div className="new-starts" role="group" aria-label="Start a flow by hand">

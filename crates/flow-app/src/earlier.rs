@@ -60,7 +60,7 @@ impl Earlier {
 }
 
 /// The words of a text that say what it is about.
-fn words(text: &str) -> BTreeSet<String> {
+pub(crate) fn words(text: &str) -> BTreeSet<String> {
     text.split(|c: char| !c.is_alphanumeric())
         .map(str::to_lowercase)
         .map(|word| match word.strip_suffix('s') {

@@ -25,7 +25,7 @@ describe("the card that asks a new person to connect a model", () => {
 
   test("offers every kind of model, not only Claude Code", () => {
     const html = draw({ state: "notFound" });
-    for (const id of ["claude", "gemini", "codex", "opencode", "ollama", "openrouter", "openai", "anthropic", "deepseek", "groq", "mistral"]) {
+    for (const id of ["claude", "gemini", "codex", "ollama", "openrouter", "openai", "anthropic", "deepseek", "groq", "mistral"]) {
       expect(html).toContain(`data-provider="${id}"`);
     }
   });

@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use skill_hub::{Fetch, Hub, HubError};
@@ -16,6 +17,8 @@ pub struct FakeWeb {
     /// What every search answers.
     pub hits: Vec<(&'static str, u64)>,
     pub limited: bool,
+    /// The address of every search.
+    pub searched: Arc<Mutex<Vec<String>>>,
 }
 
 impl FakeWeb {
@@ -61,9 +64,10 @@ impl FakeWeb {
 impl Fetch for FakeWeb {
     async fn get(&self, url: &str, _max_age: Duration) -> Result<Vec<u8>, HubError> {
         if self.limited {
-            return Err(HubError::RateLimited("an hour".into()));
+            return Err(HubError::RateLimited(3600));
         }
         if url.starts_with(&format!("{API}/search/repositories")) {
+            self.searched.lock().unwrap().push(url.to_string());
             let items: Vec<String> = self
                 .hits
                 .iter()

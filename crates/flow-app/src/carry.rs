@@ -73,7 +73,10 @@ pub enum Keeper {
     Claude,
     Gemini,
     Codex,
-    OpenCode,
+    /// OpenCode, which Noon no longer has. Old chats name it, and nothing goes on in what
+    /// it held.
+    #[serde(rename = "opencode")]
+    Removed,
     /// Noon's own agent, for every model behind an address.
     Noon,
 }
@@ -84,7 +87,6 @@ impl Keeper {
             Provider::Claude => Keeper::Claude,
             Provider::Gemini => Keeper::Gemini,
             Provider::Codex => Keeper::Codex,
-            Provider::OpenCode => Keeper::OpenCode,
             _ => Keeper::Noon,
         }
     }
@@ -489,7 +491,6 @@ mod tests {
             (Some("claude:opus"), Keeper::Claude),
             (Some("gemini:flash"), Keeper::Gemini),
             (Some("codex:"), Keeper::Codex),
-            (Some("opencode:big"), Keeper::OpenCode),
             (Some("openrouter:openrouter/free"), Keeper::Noon),
             (Some("ollama:qwen3:8b"), Keeper::Noon),
         ] {

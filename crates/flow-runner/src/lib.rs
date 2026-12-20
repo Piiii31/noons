@@ -37,6 +37,6 @@ pub use preflight::{
     check, is_removed_app, preflight, Approver, Checkpoint, Kept, PreflightError, Ready,
     RunOptions, Serve, ToolHost,
 };
-pub use provider::{join_model, split_model, Provider, Reach, Target};
+pub use provider::{join_model, removed, split_model, Provider, Reach, Service, Target, CUSTOM};
 pub use skills::{build_plugin, find_skill, skill_search_dirs, SkillError, PLUGIN_NAME};
 pub use toolbox::{claude_name, Right, ToolAnswer, ToolSpec, Toolbox, SERVER as TOOLBOX_SERVER};

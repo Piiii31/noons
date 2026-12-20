@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { isFree, joinModel, providerInfo, PROVIDERS, providerOf, splitModel } from "./providers";
+import { PROVIDERS, isFree, joinModel, keptModel, providerInfo, providerOf, splitModel } from "./providers";
 
 describe("provider in a model name", () => {
   test("a name without one is Claude, so old flows keep working", () => {
@@ -15,11 +15,6 @@ describe("provider in a model name", () => {
     });
     expect(splitModel("ollama:llama3.1:8b")).toEqual({ provider: "ollama", model: "llama3.1:8b" });
     expect(splitModel("Codex:gpt-5-codex").provider).toBe("codex");
-    // OpenCode's own names have a slash in them, and keep it.
-    expect(splitModel("opencode:anthropic/claude-sonnet-4-5")).toEqual({
-      provider: "opencode",
-      model: "anthropic/claude-sonnet-4-5",
-    });
     expect(splitModel("openrouter:")).toEqual({ provider: "openrouter", model: "" });
   });
 
@@ -50,5 +45,21 @@ describe("provider in a model name", () => {
       expect(provider.example).not.toBe("");
     }
     expect(new Set(PROVIDERS.map((p) => p.id)).size).toBe(PROVIDERS.length);
+  });
+});
+
+describe("a model remembered from before", () => {
+  test("is forgotten when its provider is gone, so that the usual one is used", () => {
+    for (const name of ["opencode:opencode/big-pickle", "OpenCode:", " opencode: a/b "]) {
+      expect(keptModel(name), name).toBe("");
+    }
+  });
+
+  test("is kept when it can still be asked", () => {
+    for (const name of ["", "opus", "ollama:qwen3:8b", "openrouter:opencode/x:free", "codex:"]) {
+      expect(keptModel(name), name).toBe(name);
+    }
+    expect(keptModel(undefined)).toBe("");
+    expect(keptModel(3)).toBe("");
   });
 });

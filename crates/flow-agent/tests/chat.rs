@@ -825,7 +825,6 @@ static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 fn programs() -> AnyChat {
     std::env::set_var("FLOWAGENT_GEMINI", env!("CARGO_BIN_EXE_fake-cli"));
     std::env::set_var("FLOWAGENT_CODEX", env!("CARGO_BIN_EXE_fake-cli"));
-    std::env::set_var("FLOWAGENT_OPENCODE", env!("CARGO_BIN_EXE_fake-cli"));
     AnyChat::new(
         ClaudeCli {
             program: "claude-is-not-used".into(),
@@ -836,7 +835,7 @@ fn programs() -> AnyChat {
 }
 
 #[tokio::test]
-async fn gemini_codex_and_opencode_answer_in_the_chat_and_only_read_by_themselves() {
+async fn gemini_and_codex_answer_in_the_chat_and_only_read_by_themselves() {
     let _turn = TURN.lock().await;
     let dir = tempfile::tempdir().unwrap();
     for (model, says_hi, flags) in [
@@ -849,11 +848,6 @@ async fn gemini_codex_and_opencode_answer_in_the_chat_and_only_read_by_themselve
             "codex:gpt-5-codex",
             "codex says hi",
             vec![vec!["--sandbox", "read-only"]],
-        ),
-        (
-            "opencode:anthropic/claude-sonnet-4-5",
-            "opencode says hi",
-            vec![vec!["--format", "json"]],
         ),
     ] {
         // However much the person allowed, the program is only let to look.
@@ -886,23 +880,6 @@ async fn gemini_codex_and_opencode_answer_in_the_chat_and_only_read_by_themselve
                 "{model} {mode:?}: {args:?}"
             );
             assert!(!args.contains(&"--auto"), "{model} {mode:?}: {args:?}");
-            // OpenCode is told it is planning only when the person chose Plan. Else it gets
-            // Noon's agent, which cannot write either.
-            if model.starts_with("opencode:") {
-                let agent = if mode == ChatMode::Plan {
-                    "plan"
-                } else {
-                    "noon"
-                };
-                assert!(
-                    args.windows(2).any(|w| w == ["--agent", agent]),
-                    "{mode:?}: {args:?}"
-                );
-                let denied = args
-                    .iter()
-                    .any(|a| a.starts_with("env ") && a.contains("\"edit\":\"deny\""));
-                assert_eq!(denied, mode != ChatMode::Plan, "{mode:?}: {args:?}");
-            }
             // A chat, not a step nobody can answer.
             assert!(input.contains("Say hi"), "{input}");
             assert!(!input.contains("Nobody can answer"), "{input}");
@@ -944,13 +921,9 @@ async fn making(
 }
 
 #[tokio::test]
-async fn gemini_codex_and_opencode_change_files_and_folders_by_asking_noon() {
+async fn gemini_and_codex_change_files_and_folders_by_asking_noon() {
     let _turn = TURN.lock().await;
-    for model in [
-        "gemini:gemini-2.5-pro",
-        "codex:gpt-5-codex",
-        "opencode:anthropic/claude-sonnet-4-5",
-    ] {
+    for model in ["gemini:gemini-2.5-pro", "codex:gpt-5-codex"] {
         let answers = vec![Reply::Allow, Reply::Allow];
         let (result, seen, dir, rounds) = making(model, ChatMode::Ask, answers).await;
         assert_eq!(result.text, "Made.", "{model}");
@@ -990,6 +963,20 @@ async fn accepting_edits_lets_a_program_write_but_still_asks_for_a_command() {
     assert_eq!(asked(&seen), ["Bash"], "{seen:?}");
     assert!(dir.path().join("notes/today.md").is_file());
     assert!(!dir.path().join("archive").exists());
+}
+
+#[tokio::test]
+async fn a_change_a_program_asked_for_that_failed_is_not_shown_as_done() {
+    let _turn = TURN.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let logs = tempfile::tempdir().unwrap();
+    std::env::set_var("FAKE_CLI_LOG", logs.path().join("log"));
+    // A folder where the file should go, so writing it cannot work.
+    std::fs::create_dir_all(dir.path().join("notes/today.md")).unwrap();
+    let turn = request("make the notes", "codex:", dir.path());
+    let answers = vec![Reply::Allow, Reply::Allow];
+    let (_, seen) = talk(&programs(), turn, answers).await;
+    assert_eq!(finished(&seen), [false, true], "{seen:?}");
 }
 
 #[tokio::test]
@@ -1048,10 +1035,12 @@ impl flow_runner::Toolbox for Flows {
         input: serde_json::Value,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = flow_runner::ToolAnswer> + Send + 'a>>
     {
+        let fails = input["name"] == "fails";
         Box::pin(async move {
             self.calls.lock().unwrap().push((name.into(), input));
             match name {
                 "list_flows" => Ok("research: Researches a topic".into()),
+                _ if fails => Err("the flow did not finish".into()),
                 _ => Ok("the flow answered: 42".into()),
             }
         })
@@ -1126,6 +1115,28 @@ async fn a_call_that_cannot_work_is_told_to_be_put_right_and_nobody_is_asked() {
         "{told}"
     );
     assert!(!told.contains("Do not try this again"), "{told}");
+    // Its row does not say it was done.
+    assert_eq!(finished(&seen), [false], "{:?}", said(&seen));
+}
+
+#[tokio::test]
+async fn a_tool_that_failed_is_not_shown_as_done() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = serve(vec![
+        calls("run_flow", json!({"name": "fails"})),
+        calls("Read", json!({"file_path": "not-there.txt"})),
+        calls("list_flows", json!({})),
+        says("Two of those did not work."),
+    ]);
+    let mut asked_for = request("go", "ollama:m", dir.path());
+    asked_for.toolbox = Some(Arc::new(Flows::default()));
+    let (_, seen) = talk(
+        &chat(&fake, Provider::Ollama, None),
+        asked_for,
+        vec![Reply::Allow],
+    )
+    .await;
+    assert_eq!(finished(&seen), [false, false, true], "{:?}", said(&seen));
 }
 
 #[tokio::test]
@@ -1202,12 +1213,11 @@ fn words(seen: &[Seen]) -> String {
 }
 
 #[tokio::test]
-async fn gemini_codex_and_opencode_work_with_flows_by_asking_in_words() {
+async fn gemini_and_codex_work_with_flows_by_asking_in_words() {
     let _turn = TURN.lock().await;
     for (model, resumes) in [
         ("gemini:gemini-2.5-pro", "--resume g-1"),
         ("codex:gpt-5-codex", "resume t-1"),
-        ("opencode:anthropic/claude-sonnet-4-5", "--session ses_fake"),
     ] {
         let saved = tempfile::tempdir().unwrap();
         let (result, seen, called, rounds) =
@@ -1465,4 +1475,18 @@ async fn a_change_sent_back_is_not_made() {
     .unwrap();
     assert!(!dir.path().join("b.txt").exists());
     assert!(told(&fake, 1).contains("Call it c.txt."));
+}
+
+#[tokio::test]
+async fn a_chat_on_a_removed_provider_says_so() {
+    let _turn = TURN.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let turn = request("Say hi", "opencode:", dir.path());
+    let (result, _) = talk(&programs(), turn, vec![]).await;
+    let result = result.unwrap();
+    assert!(
+        result.is_error && result.text.contains("OpenCode was removed"),
+        "{}",
+        result.text
+    );
 }

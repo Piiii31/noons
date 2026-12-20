@@ -145,7 +145,7 @@ export function modelOptions(
           {
             value: ADD_OTHER_MODELS,
             label: "Add other models…",
-            about: "Gemini, Codex, OpenCode, Ollama, or any model with your own key",
+            about: "Gemini, Codex, Ollama, or any model with your own key",
             group: "More",
             art: (
               <span className="art art-name" data-tone="lime" aria-hidden="true">

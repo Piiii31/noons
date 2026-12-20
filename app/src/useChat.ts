@@ -1,6 +1,7 @@
 import { useEffect, useReducer, useRef, useState } from "react";
-import { api } from "./api";
+import { api, type ChatMessage } from "./api";
 import { sameFlow } from "./flow/agent";
+import { GO_AHEAD } from "./flow/approve";
 import { chatReducer, EMPTY_CHAT, type About, type ChatMode } from "./flow/chat";
 import { chatAuto, chatSettings } from "./flow/chatModel";
 import {
@@ -13,6 +14,8 @@ import {
 } from "./flow/talks";
 import type { Draft } from "./flow/draft";
 import type { Flow } from "./flow/types";
+import { showToast } from "./ui/kit/toasts";
+import { keptModel } from "./flow/providers";
 
 export interface ChatOptions {
   /** Empty means the model chosen in Settings. */
@@ -43,7 +46,7 @@ function firstOptions(): ChatOptions {
     // A damaged value is not worth keeping.
   }
   return {
-    model: typeof saved.model === "string" ? saved.model : "",
+    model: keptModel(saved.model),
     effort: typeof saved.effort === "string" ? saved.effort : "",
     userSettings: saved.userSettings === true,
     mode: "ask",
@@ -124,12 +127,13 @@ export function useChat() {
     });
   };
 
-  /** How Claude is to be started, whatever is said to it. */
-  const asked = (folder: string, defaultModel: string) => {
+  /** How Claude is to be started, whatever is said to it. `patch`: what was just changed,
+      which this render does not hold yet. */
+  const asked = (folder: string, defaultModel: string, patch?: Partial<ChatOptions>) => {
     // What took over in this chat goes on in it; another folder is another chat.
     const standIn = latest.current.folder === folder ? latest.current.standIn : null;
     const model = standIn || options.model || defaultModel;
-    return { folder, model, ...chatSettings(model, options) };
+    return { folder, model, ...chatSettings(model, { ...options, ...patch }) };
   };
 
   /** Where the conversation shown goes on, or that another begins. */
@@ -143,17 +147,24 @@ export function useChat() {
     return { restart, resume };
   };
 
-  const deliver = (text: string, folder: string, defaultModel: string, about?: About) => {
-    const context = about && canvas.current && sameFlow(about, canvas.current.about) ? canvas.current : null;
-    const message = {
-      ...asked(folder, defaultModel),
-      ...continuing(folder),
-      text,
-      flow: context?.flow ?? null,
-      step: context?.step ?? null,
-    };
-    dispatch({ type: "said", text, folder, about: context?.about });
+  const post = (message: ChatMessage, about?: About) => {
+    const planning = message.mode === "plan";
+    dispatch({ type: "said", text: message.text, folder: message.folder, about, planning });
     api.chatSend(message).catch((e) => dispatch({ type: "failed", error: String(e) }));
+  };
+
+  const deliver = (text: string, folder: string, defaultModel: string, about?: About, patch?: Partial<ChatOptions>) => {
+    const context = about && canvas.current && sameFlow(about, canvas.current.about) ? canvas.current : null;
+    post(
+      {
+        ...asked(folder, defaultModel, patch),
+        ...continuing(folder),
+        text,
+        flow: context?.flow ?? null,
+        step: context?.step ?? null,
+      },
+      context?.about,
+    );
   };
 
   /** A message about a flow carries `about`. While Claude is busy it waits. */
@@ -187,6 +198,35 @@ export function useChat() {
       change({ mode: chatAuto(options.model || from.current.model) ? "auto" : "ask" });
     }
     api.chatAnswer(id, allowed, always).catch((e) => dispatch({ type: "failed", error: String(e) }));
+  };
+
+  /** A new chat that plans first, and says what to plan when that was said already. */
+  const planNew = (text: string, folder: string, defaultModel: string) => {
+    leaveRemote();
+    dispatch({ type: "cleared" });
+    change({ mode: "plan" });
+    if (!text) return;
+    from.current = { folder, model: defaultModel };
+    setDraft("");
+    // What is on the screen is the chat that was just put away.
+    const model = options.model || defaultModel;
+    const settings = chatSettings(model, { ...options, mode: "plan" });
+    post({ folder, model, ...settings, restart: true, resume: null, text, flow: null, step: null });
+  };
+
+  /** The person's yes to a plan written into an answer, where no card asked: Noon saves
+      its flow, and the model goes on to do it. */
+  const approvePlan = async (file: string, folder: string, defaultModel: string) => {
+    try {
+      await api.chatApprovePlan(folder, file);
+    } catch (e) {
+      showToast({ kind: "error", text: String(e) });
+      return;
+    }
+    const mode = chatAuto(options.model || defaultModel) ? "auto" : "ask";
+    change({ mode });
+    from.current = { folder, model: defaultModel };
+    deliver(GO_AHEAD, folder, defaultModel, undefined, { mode });
   };
 
   /** Sends a suggested flow back with the person's changes. False when it was not taken. */
@@ -228,6 +268,8 @@ export function useChat() {
     sendAside,
     answer,
     revise,
+    planNew,
+    approvePlan,
     drafts: drafts.current,
     past,
     stop: () => void api.chatStop(),

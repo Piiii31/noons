@@ -707,6 +707,13 @@ async fn flow_values_cannot_smuggle_command_line_flags() {
         "nodes: [{id: a, type: agent, prompt: hi, model: 'claude-opus-5[1m]'}]",
     );
     assert!(run(fine, &[]).await.report.is_ok());
+    // OpenRouter names its "latest" models with a tilde.
+    let latest = flow(
+        "",
+        "nodes: [{id: a, type: agent, prompt: hi, model: 'openrouter:~z-ai/glm-latest:free'}]",
+    );
+    let ran = run(latest, &[]).await;
+    assert!(ran.report.is_ok(), "{:?}", ran.report.err());
 }
 
 #[tokio::test]
@@ -1290,6 +1297,22 @@ async fn a_step_that_names_a_removed_app_is_refused_before_anything_is_paid() {
     )
     .await;
     ran.report();
+}
+
+#[tokio::test]
+async fn a_step_on_a_removed_provider_is_refused_before_anything_is_paid() {
+    for graph in [
+        "nodes: [{id: a, type: agent, prompt: look, model: 'opencode:opencode/big-pickle'}]",
+        "nodes: [{id: a, type: agent, prompt: look, on_fail: {model: 'opencode:'}}]",
+    ] {
+        let ran = run(flow("", graph), &[]).await;
+        let error = ran.report.unwrap_err();
+        assert!(matches!(error, PreflightError::ModelGone { .. }), "{error}");
+        let said = error.to_string();
+        assert!(said.contains("OpenCode was removed"), "{said}");
+        assert!(said.contains("node `a`"), "{said}");
+        assert!(ran.engine.requests().is_empty());
+    }
 }
 
 #[tokio::test]

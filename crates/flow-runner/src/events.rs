@@ -17,6 +17,8 @@ pub enum ClaudeEvent {
         input: Value,
     },
     PermissionDenied(String),
+    /// The tool just called did not work. Only Noon's own agent says this.
+    ToolFailed,
     /// A chat with a model Noon runs itself asks the person before it goes on with a
     /// tool. The answer is waited for where the question is asked.
     Asked {

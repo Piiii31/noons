@@ -44,13 +44,13 @@ describe("explain", () => {
     ["claude took longer than 900s and was stopped", "retry"],
     ["claude ended without a result (exit code 1): ", "retry"],
     ["API Error: 529 overloaded_error", "retry"],
-    ["GitHub's limit for requests is used up; add a GitHub token (GITHUB_TOKEN, or Settings in the app), or wait 40s and try again", "token"],
+    ["GitHub asks for a wait before it answers again: try in about 1 minute(s)", "retry"],
     ["There is no API key for openai. Add one in Settings, under Other models.", "provider"],
     ["could not reach the server: connection refused", "provider"],
     ["openai refused the key. Check it in Settings, under Other models.", "provider"],
     ["Gemini CLI is not installed. Install it with npm install -g @google/gemini-cli, then give it a key from aistudio.google.com as GEMINI_API_KEY.", "provider"],
     ["Codex CLI is not installed. Install it with npm install -g @openai/codex, then run codex once to sign in.", "provider"],
-    ["OpenCode is not installed. Install it with npm install -g opencode-ai, then run opencode auth login to sign in.", "provider"],
+    ["OpenCode was removed from Noon. Choose another model.", "provider"],
     ["node `find` uses the tool `scraper`, which is not installed here yet. Add it in the Noon app, or with `flowagent tools install <file>`", "program"],
   ])("%s", (message, fix) => {
     const found = explain(message);

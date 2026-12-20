@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use flow_core::StepMode;
 use flow_runner::{
-    claude_name, split_model, ChatEvent, ChatMode, ChatRequest, ClaudeCli, ClaudeEvent,
+    claude_name, removed, split_model, ChatEvent, ChatMode, ChatRequest, ClaudeCli, ClaudeEvent,
     ClaudeRequest, Converse, EngineError, NodeResult, Provider, Reply, Session, Told, Toolbox,
     TOOLBOX_SERVER,
 };
@@ -188,17 +188,35 @@ pub(crate) fn rights(mode: ChatMode) -> (Vec<String>, StepMode, &'static [&'stat
     let names = |tools: &[&str]| tools.iter().map(|t| t.to_string()).collect::<Vec<_>>();
     match mode {
         ChatMode::Plan => (
-            names(&["Read", "Glob", "Grep", "WebFetch"]),
+            names(&["Read", "Glob", "Grep", "WebFetch", "WebSearch"]),
             StepMode::Plan,
             LOOKING,
         ),
         ChatMode::Ask => (
-            names(&["Read", "Glob", "Grep", "WebFetch", "Write", "Edit", "Bash"]),
+            names(&[
+                "Read",
+                "Glob",
+                "Grep",
+                "WebFetch",
+                "WebSearch",
+                "Write",
+                "Edit",
+                "Bash",
+            ]),
             StepMode::Safe,
             LOOKING,
         ),
         ChatMode::Edits | ChatMode::Auto => (
-            names(&["Read", "Glob", "Grep", "WebFetch", "Write", "Edit", "Bash"]),
+            names(&[
+                "Read",
+                "Glob",
+                "Grep",
+                "WebFetch",
+                "WebSearch",
+                "Write",
+                "Edit",
+                "Bash",
+            ]),
             StepMode::Safe,
             EDITING,
         ),
@@ -243,7 +261,7 @@ async fn relay(
                 open = Some(id.clone());
                 let _ = events.send(ChatEvent::Tool { id, name, input });
             }
-            ClaudeEvent::PermissionDenied(_) => close(&mut open, false),
+            ClaudeEvent::PermissionDenied(_) | ClaudeEvent::ToolFailed => close(&mut open, false),
             ClaudeEvent::Asked { id, tool, input } => {
                 let reply = lock(&waiting).remove(&id);
                 if let Some(reply) = reply {
@@ -323,9 +341,8 @@ impl AgentEngine {
     }
 }
 
-/// Every provider can hold a conversation: Claude through Claude Code, Gemini,
-/// Codex and OpenCode through their own programs, and the rest through Noon's own
-/// agent.
+/// Every provider can hold a conversation: Claude through Claude Code, Gemini and
+/// Codex through their own programs, and the rest through Noon's own agent.
 pub struct AnyChat {
     engine: AnyEngine,
 }
@@ -337,13 +354,10 @@ impl AnyChat {
         }
     }
 
-    /// Gemini CLI, Codex CLI or OpenCode. None can ask the person from here, so each is
-    /// only let to read, whatever the person has allowed. What changes a file or runs a
-    /// command, and Noon's flow tools, it asks Noon for in words, under the same rules as
-    /// every other model.
-    ///
-    /// OpenCode can be held to reading without being told that it is planning, which the
-    /// other two cannot: theirs is the planning mode, or a sandbox they are told of.
+    /// Gemini CLI or Codex CLI. Neither can ask the person from here, so each is only let
+    /// to read, whatever the person has allowed. What changes a file or runs a command,
+    /// and Noon's flow tools, it asks Noon for in words, under the same rules as every
+    /// other model.
     async fn program(
         &self,
         req: ChatRequest,
@@ -357,10 +371,7 @@ impl AnyChat {
             effort: req.effort.clone(),
             cwd: req.cwd.clone(),
             session: req.session.clone(),
-            mode: match provider {
-                Provider::OpenCode if req.mode != ChatMode::Plan => StepMode::Safe,
-                _ => StepMode::Plan,
-            },
+            mode: StepMode::Plan,
             restricted: true,
             ..Default::default()
         };
@@ -397,6 +408,14 @@ impl Converse for AnyChat {
         mut req: ChatRequest,
         events: UnboundedSender<ChatEvent>,
     ) -> Result<NodeResult, EngineError> {
+        if let Some(why) = removed(req.model.as_deref()) {
+            return Ok(NodeResult {
+                subtype: "error_during_execution".into(),
+                is_error: true,
+                text: why.into(),
+                ..Default::default()
+            });
+        }
         let target = split_model(req.model.as_deref());
         match target.provider {
             Provider::Claude => {
@@ -404,7 +423,7 @@ impl Converse for AnyChat {
                 req.model = target.model;
                 self.engine.claude.converse(req, events).await
             }
-            Provider::Gemini | Provider::Codex | Provider::OpenCode => {
+            Provider::Gemini | Provider::Codex => {
                 self.program(req, target.provider, target.model, events)
                     .await
             }
@@ -419,6 +438,9 @@ impl Converse for AnyChat {
         told: UnboundedReceiver<Told>,
         events: UnboundedSender<ChatEvent>,
     ) -> Result<(), EngineError> {
+        if let Some(why) = removed(req.model.as_deref()) {
+            return Err(EngineError::Remote(why.into()));
+        }
         let target = split_model(req.model.as_deref());
         if target.provider != Provider::Claude {
             return Err(EngineError::Remote(

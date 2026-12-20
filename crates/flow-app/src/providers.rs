@@ -11,11 +11,14 @@ use std::sync::Arc;
 use flow_agent::cli::find_program;
 use flow_agent::probe;
 pub use flow_agent::probe::{ModelInfo, Tested, ToolSkill};
-use flow_agent::{AgentEngine, AnyChat, AnyEngine, Keys, Memory, Prices, Rooms};
+use flow_agent::{AgentEngine, AnyChat, AnyEngine, Keys, Listed, Memory, Prices, Rooms, Search};
+use flow_core::Flow;
 use flow_runner::{split_model, ClaudeCli, Provider, Reach};
 use serde::Serialize;
 
-use crate::{program_models, Keychain, ModelCost, ProviderNote, Settings, Vault};
+use crate::carry::Keeper;
+use crate::create::models_run;
+use crate::{program_models, AddedService, Keychain, ModelCost, ProviderNote, Settings, Vault};
 
 /// Where a key was found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -92,6 +95,62 @@ pub fn clear_key(vault: &dyn Vault, provider: Provider) -> Result<(), String> {
     vault.delete(&key_name(provider))
 }
 
+/// The name the key for searching the web has in the keychain. Tavily gives one for free.
+const SEARCH_KEY: &str = "search-tavily";
+
+/// Keeps the key that lets Noon's own agent search the web.
+pub fn save_search_key(vault: &dyn Vault, key: &str) -> Result<(), String> {
+    vault.set(SEARCH_KEY, check_key(key)?)
+}
+
+pub fn clear_search_key(vault: &dyn Vault) -> Result<(), String> {
+    vault.delete(SEARCH_KEY)
+}
+
+/// Whether there is such a key. It does not come back.
+pub fn has_search_key(vault: &dyn Vault) -> bool {
+    search_of(vault).is_some()
+}
+
+/// What a flow that searches the web would do without, while no key for that is saved.
+/// Claude and the other programs search on their own; Noon's own agent needs the key.
+/// `stand_in` is the model that runs Claude's steps on a computer without Claude Code.
+pub fn search_note(flow: &Flow, has_key: bool, stand_in: Option<&str>) -> Option<String> {
+    let searches = flow.meta.permissions.iter().any(|one| one == "WebSearch");
+    if has_key || !searches {
+        return None;
+    }
+    let by_noon = |model: Option<&str>| {
+        let model = match (Keeper::of(model), stand_in) {
+            (Keeper::Claude, Some(other)) => Some(other),
+            _ => model,
+        };
+        Keeper::of(model) == Keeper::Noon
+    };
+    let mut steps: Vec<String> = models_run(&flow.graph)
+        .into_iter()
+        .filter(|(_, model)| by_noon(model.as_deref()))
+        .map(|(id, _)| id)
+        .collect();
+    // A debate names its step once for each model in it.
+    steps.dedup();
+    let (step, its, runs) = match steps.len() {
+        0 => return None,
+        1 => ("Step", "its model needs", "it works"),
+        _ => ("Steps", "their models need", "they work"),
+    };
+    Some(format!(
+        "{step} {} cannot search the web: {its} a free Tavily key for that. Add one in Settings, under Other models, or {runs} without searching.",
+        steps.join(", ")
+    ))
+}
+
+/// The service Noon searches the web with, when the person saved a key for it.
+pub fn search_of(vault: &dyn Vault) -> Option<Search> {
+    let key = vault.get(SEARCH_KEY)?.trim().to_string();
+    (!key.is_empty()).then(|| Search::new(key))
+}
+
 /// What the engine calls to get a key.
 pub fn keys_with<V, F>(vault: V, env: F) -> Keys
 where
@@ -145,17 +204,46 @@ pub fn clean_address(provider: Provider, text: &str) -> Result<String, String> {
     })
 }
 
+/// Every provider there is here: Noon's own, then the services the person added.
+pub fn all(settings: &Settings) -> Vec<Provider> {
+    let mut all = Provider::ALL.to_vec();
+    for provider in settings.services.iter().filter_map(AddedService::provider) {
+        if !all.contains(&provider) {
+            all.push(provider);
+        }
+    }
+    all
+}
+
+/// Where a provider is when nothing else was chosen: its usual place, or what was
+/// typed when the service was added.
+fn usual_address(settings: &Settings, provider: Provider) -> Option<String> {
+    match provider {
+        Provider::Custom(_) => settings.service(provider).map(|one| one.address.clone()),
+        _ => provider.address().map(str::to_string),
+    }
+}
+
 /// Where a provider is asked: the address chosen in Settings, else the usual one.
 pub fn address_of(settings: &Settings, provider: Provider) -> Option<String> {
     if provider.reach() != Reach::Server {
         return None;
     }
-    settings
+    let added = matches!(provider, Provider::Custom(_));
+    if added && settings.service(provider).is_none() {
+        return None;
+    }
+    let address = settings
         .provider_addresses
         .get(provider.id())
         .map(|address| address.trim().to_string())
         .filter(|address| !address.is_empty())
-        .or_else(|| provider.address().map(str::to_string))
+        .or_else(|| usual_address(settings, provider))?;
+    // The file can be written by hand: a key still never crosses the network in the clear.
+    match added {
+        true => clean_address(provider, &address).ok(),
+        false => Some(address),
+    }
 }
 
 /// Whether a `.env` file holds a value under one of these names.
@@ -200,38 +288,6 @@ pub fn program_signed_in(
                 .is_some_and(|folder| Path::new(&folder).join("auth.json").is_file());
             Some(own || there(".codex", "auth.json"))
         }
-        Provider::OpenCode => {
-            // It runs on a key of whichever company the person has one from.
-            const KEYS: [&str; 9] = [
-                "OPENCODE_API_KEY",
-                "OPENROUTER_API_KEY",
-                "ANTHROPIC_API_KEY",
-                "OPENAI_API_KEY",
-                "GEMINI_API_KEY",
-                "GOOGLE_GENERATIVE_AI_API_KEY",
-                "GROQ_API_KEY",
-                "DEEPSEEK_API_KEY",
-                "MISTRAL_API_KEY",
-            ];
-            let own = env("XDG_DATA_HOME")
-                .filter(|folder| !folder.is_empty())
-                .is_some_and(|folder| {
-                    Path::new(&folder)
-                        .join("opencode")
-                        .join("auth.json")
-                        .is_file()
-                });
-            Some(
-                own || KEYS.iter().any(|name| has(name))
-                    || home.is_some_and(|home| {
-                        home.join(".local")
-                            .join("share")
-                            .join("opencode")
-                            .join("auth.json")
-                            .is_file()
-                    }),
-            )
-        }
         _ => None,
     }
 }
@@ -262,29 +318,25 @@ fn home() -> Option<std::path::PathBuf> {
         .map(Into::into)
 }
 
-/// One entry per provider, in the order of [`Provider::ALL`].
+/// One entry per provider, in the order of [`all`].
 pub fn statuses(
     settings: &Settings,
     vault: &dyn Vault,
     env: impl Fn(&str) -> Option<String> + Copy,
 ) -> Vec<ProviderStatus> {
     let home = home();
-    Provider::ALL
-        .iter()
-        .map(|&provider| {
+    all(settings)
+        .into_iter()
+        .map(|provider| {
             let found = find_key_with(vault, provider, env);
             let server = provider.reach() == Reach::Server;
             let installed = match provider {
                 Provider::Claude => Some(settings.claude_program().is_ok()),
-                Provider::Gemini | Provider::Codex | Provider::OpenCode => {
-                    Some(find_program(provider).is_ok())
-                }
+                Provider::Gemini | Provider::Codex => Some(find_program(provider).is_ok()),
                 _ => None,
             };
             let address = address_of(settings, provider);
-            let default_address = server
-                .then(|| provider.address().map(str::to_string))
-                .flatten();
+            let default_address = server.then(|| usual_address(settings, provider)).flatten();
             ProviderStatus {
                 id: provider.id().into(),
                 reach: if server { "server" } else { "program" },
@@ -379,7 +431,7 @@ pub fn with_catalogs(
     fetch: impl Fn(Provider) -> Result<Vec<ModelInfo>, String>,
 ) -> Vec<ProviderNote> {
     for note in &mut notes {
-        let Some(provider) = Provider::ALL.into_iter().find(|p| p.id() == note.id) else {
+        let Some(provider) = Provider::from_id(&note.id) else {
             continue;
         };
         if let Ok(list) = fetch(provider) {
@@ -482,8 +534,10 @@ pub fn agent_engine<V>(data: &Path, settings: &Settings, vault: V) -> AgentEngin
 where
     V: Vault + Send + Sync + 'static,
 {
+    let search = search_of(&vault);
     let mut engine = AgentEngine::new(keys_with(vault, from_environment));
-    for provider in Provider::ALL {
+    engine.search = search;
+    for provider in all(settings) {
         if let Some(address) = address_of(settings, provider) {
             engine.addresses.insert(provider, address);
         }
@@ -494,6 +548,7 @@ where
             .iter()
             .map(|(name, price)| (name.clone(), *price))
             .collect(),
+        listed: listed(),
     };
     engine.memory = Some(Memory::new(data.join("agent")));
     engine.context_tokens = settings.agent_context_tokens.max(4_000) as usize;
@@ -506,6 +561,12 @@ where
 fn rooms() -> Rooms {
     static ROOMS: std::sync::LazyLock<Rooms> = std::sync::LazyLock::new(Rooms::default);
     ROOMS.clone()
+}
+
+/// What the lists of added services asked for so far say their models cost.
+fn listed() -> Listed {
+    static LISTED: std::sync::LazyLock<Listed> = std::sync::LazyLock::new(Listed::default);
+    LISTED.clone()
 }
 
 /// The engine for runs: Claude Code for Claude, and the rest for the rest.
@@ -535,143 +596,12 @@ pub fn chat_for(data: &Path, settings: &Settings, claude: ClaudeCli) -> AnyChat 
     AnyChat::new(claude, agent_engine(data, settings, Keychain))
 }
 
-/// What the names in the output of `opencode models` are: one `company/model` a line.
-/// Colour codes, blank lines, notices and doubles are not models.
-pub fn parse_program_models(text: &str) -> Vec<String> {
-    parse_opencode_models(text)
-        .into_iter()
-        .map(|model| model.id)
-        .collect()
-}
-
-/// What `opencode models --verbose` says: a `company/model` line, then what is
-/// known of that model. Without the details, the names alone are read.
-pub fn parse_opencode_models(text: &str) -> Vec<ModelInfo> {
-    let text = without_colors(text);
-    let mut found: Vec<ModelInfo> = Vec::new();
-    let mut rest = text.as_str();
-    while !rest.is_empty() {
-        let (line, after) = rest.split_once('\n').unwrap_or((rest, ""));
-        rest = after;
-        let name = line.trim();
-        let named = !name.contains(char::is_whitespace)
-            && name
-                .split_once('/')
-                .is_some_and(|(company, model)| !company.is_empty() && !model.is_empty());
-        if !named {
-            continue;
-        }
-        let mut details = serde_json::Value::Null;
-        if rest.trim_start().starts_with('{') {
-            let mut values = serde_json::Deserializer::from_str(rest).into_iter();
-            if let Some(Ok(value)) = values.next() {
-                details = value;
-                rest = &rest[values.byte_offset()..];
-            }
-        }
-        if !found.iter().any(|seen| seen.id == name) {
-            found.push(opencode_model(name, &details));
-        }
-    }
-    found
-}
-
-fn opencode_model(id: &str, details: &serde_json::Value) -> ModelInfo {
-    let input_price = details["cost"]["input"].as_f64();
-    let output_price = details["cost"]["output"].as_f64();
-    // The kinds it says yes to, in the order a person would say them.
-    let kinds = |side: &str| -> Vec<String> {
-        ["text", "image", "pdf", "audio", "video"]
-            .into_iter()
-            .filter(|kind| details["capabilities"][side][*kind] == true)
-            .map(str::to_string)
-            .collect()
-    };
-    ModelInfo {
-        takes: kinds("input"),
-        gives: kinds("output"),
-        id: id.into(),
-        name: details["name"].as_str().unwrap_or(id).into(),
-        free: input_price == Some(0.0) && output_price == Some(0.0),
-        tools: details["capabilities"]["toolcall"].as_bool(),
-        context: details["limit"]["context"].as_u64(),
-        input_price,
-        output_price,
-        note: None,
-    }
-}
-
-/// Text without the colour codes a terminal program writes.
-fn without_colors(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c != '\u{1b}' {
-            out.push(c);
-            continue;
-        }
-        if chars.peek() == Some(&'[') {
-            chars.next();
-            // A code ends with a letter.
-            for next in chars.by_ref() {
-                if next.is_ascii_alphabetic() {
-                    break;
-                }
-            }
-        }
-    }
-    out
-}
-
-/// The models a program lists itself, when it can: OpenCode prints them. Gemini
-/// and Codex do not, so those get the message that says so.
-fn program_models(provider: Provider) -> Result<Vec<ModelInfo>, String> {
-    if provider != Provider::OpenCode {
-        return Err(format!(
-            "{} starts by itself and does not give a list. Type the model's name, or leave it empty for its own choice.",
-            provider.id()
-        ));
-    }
-    let program = find_program(provider)?;
-    let mut command = std::process::Command::new(program);
-    command
-        .args(["models", "--verbose"])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000);
-    }
-    let mut child = command
-        .spawn()
-        .map_err(|error| format!("Could not start OpenCode: {error}"))?;
-    let mut stdout = child.stdout.take().ok_or("OpenCode gave no output.")?;
-    let reader = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let _ = std::io::Read::read_to_end(&mut stdout, &mut bytes);
-        bytes
-    });
-    let started = std::time::Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if started.elapsed() > std::time::Duration::from_secs(20) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("OpenCode took too long to list its models.".into());
-            }
-            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(50)),
-            Err(error) => return Err(format!("Could not read OpenCode: {error}")),
-        }
-    }
-    let bytes = reader.join().unwrap_or_default();
-    let models = parse_opencode_models(&String::from_utf8_lossy(&bytes));
-    if models.is_empty() {
-        return Err("OpenCode listed no models. Run opencode auth login first.".into());
-    }
-    Ok(models)
+/// Said of a program asked for its models: neither Claude Code nor the others print a list.
+fn no_list(provider: Provider) -> String {
+    format!(
+        "{} starts by itself and does not give a list. Type the model's name, or leave it empty for its own choice.",
+        provider.id()
+    )
 }
 
 /// What a server offers, to pick a model from.
@@ -681,10 +611,7 @@ pub fn models_of(
     provider: Provider,
 ) -> Result<Vec<String>, String> {
     let Some(address) = address_of(settings, provider) else {
-        return Ok(program_models(provider)?
-            .into_iter()
-            .map(|model| model.id)
-            .collect());
+        return Err(no_list(provider));
     };
     let key = find_key_with(vault, provider, from_environment).map(|(key, _)| key);
     if provider.needs_key() && key.is_none() {
@@ -708,10 +635,7 @@ pub fn catalog_with(
                 return Ok(list);
             }
         }
-        return match program_models::kept(provider) {
-            Some(list) => Ok(list),
-            None => program_models(provider),
-        };
+        return program_models::kept(provider).ok_or_else(|| no_list(provider));
     };
     let key = find_key_with(vault, provider, env).map(|(key, _)| key);
     if provider.needs_key() && key.is_none() && provider != Provider::OpenRouter {
@@ -719,6 +643,7 @@ pub fn catalog_with(
     }
     let list = probe::catalog(provider, &address, key.as_deref())?;
     rooms().note(provider, &list);
+    listed().note(provider, &list);
     Ok(list)
 }
 

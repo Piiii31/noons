@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 
 use flow_core::StepMode;
 use flow_runner::{
-    split_model, ChatMode, ClaudeCli, ClaudeEvent, ClaudeRequest, Engine, EngineError, NodeResult,
-    Provider, Session, NODE_ROLE, TOOLBOX_SERVER,
+    removed, split_model, ChatMode, ClaudeCli, ClaudeEvent, ClaudeRequest, Engine, EngineError,
+    NodeResult, Provider, Session, NODE_ROLE, TOOLBOX_SERVER,
 };
 use serde_json::{json, Value};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
@@ -17,8 +17,7 @@ use crate::agent::{
 use crate::args;
 use crate::chat::{rights, Talk};
 use crate::cli::{
-    codex_args, find_program, gemini_args, opencode_args, opencode_env, run_program, their_session,
-    Codex, Gemini, OpenCode,
+    codex_args, find_program, gemini_args, run_program, their_session, Codex, Gemini,
 };
 use crate::mcp::Pool;
 use crate::permit::Rules;
@@ -38,8 +37,8 @@ among your own tools: Noon runs them for you.";
 /// The built-in tools a program asks Noon for in a conversation. It reads with its own.
 const CHANGING: [&str; 3] = ["Write", "Edit", "Bash"];
 
-/// Claude Code for Claude, the other command-line agents for Gemini, Codex and
-/// OpenCode, and Noon's own agent for every model behind an address.
+/// Claude Code for Claude, the other command-line agents for Gemini and Codex, and
+/// Noon's own agent for every model behind an address.
 pub struct AnyEngine {
     pub claude: ClaudeCli,
     pub agent: AgentEngine,
@@ -178,6 +177,10 @@ impl Engine for AnyEngine {
         mut req: ClaudeRequest,
         events: UnboundedSender<ClaudeEvent>,
     ) -> Result<NodeResult, EngineError> {
+        // Before the name is split: one of a provider that is gone would pass for Claude's.
+        if let Some(why) = removed(req.model.as_deref()) {
+            return Ok(failed(why));
+        }
         let mut target = split_model(req.model.as_deref());
         if target.provider == Provider::Claude && self.stand_in.is_some() {
             req.model.clone_from(&self.stand_in);
@@ -189,7 +192,7 @@ impl Engine for AnyEngine {
                 req.model = target.model;
                 self.claude.run(req, events).await
             }
-            Provider::Gemini | Provider::Codex | Provider::OpenCode => {
+            Provider::Gemini | Provider::Codex => {
                 let limit = req.timeout;
                 let work =
                     self.program(req, target.provider, target.model, events, NODE_ROLE, None);
@@ -207,7 +210,7 @@ impl Engine for AnyEngine {
 }
 
 impl AnyEngine {
-    /// Runs Gemini CLI, Codex CLI or OpenCode. `role` is what the program is told it is.
+    /// Runs Gemini CLI or Codex CLI. `role` is what the program is told it is.
     ///
     /// None of them can be given Noon's tools, so those are named in the prompt: the
     /// program writes a block to ask for one, Noon runs it, and the program goes on
@@ -227,7 +230,6 @@ impl AnyEngine {
         };
         let label = match provider {
             Provider::Gemini => "Gemini CLI",
-            Provider::OpenCode => "OpenCode",
             _ => "Codex CLI",
         };
         let offered = match talk {
@@ -352,6 +354,9 @@ impl AnyEngine {
                         args::note_unknown(answer, &call.name, &found.unknown, &found.valid)
                     }
                 };
+                if text.starts_with("Error:") {
+                    let _ = events.send(ClaudeEvent::ToolFailed);
+                }
                 came.push(words::result_block(&call.name, &text));
             }
             let came = came.join("\n");
@@ -408,30 +413,18 @@ impl AnyEngine {
         };
         let args = match provider {
             Provider::Gemini => gemini_args(req, model, resume.as_deref()),
-            Provider::OpenCode => opencode_args(req, model, resume.as_deref()),
             _ => codex_args(req, model, resume.as_deref(), schema_file.as_deref()),
-        };
-        let env = match provider {
-            Provider::OpenCode => opencode_env(&args),
-            _ => Vec::new(),
         };
         let hide = self.claude.hide_window;
         let (raw, mut heard) = unbounded_channel();
         let run = async move {
             let done = match provider {
                 Provider::Gemini => {
-                    run_program::<Gemini>(program, args, prompt, &req.cwd, hide, &raw, session, env)
+                    run_program::<Gemini>(program, args, prompt, &req.cwd, hide, &raw, session)
                         .await
-                }
-                Provider::OpenCode => {
-                    run_program::<OpenCode>(
-                        program, args, prompt, &req.cwd, hide, &raw, session, env,
-                    )
-                    .await
                 }
                 _ => {
-                    run_program::<Codex>(program, args, prompt, &req.cwd, hide, &raw, session, env)
-                        .await
+                    run_program::<Codex>(program, args, prompt, &req.cwd, hide, &raw, session).await
                 }
             };
             drop(raw);

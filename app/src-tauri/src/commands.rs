@@ -10,13 +10,14 @@ use flow_app::carry;
 use flow_app::chooser::{self, Fallback, Job, Lists, Wishes};
 use flow_app::n8n;
 use flow_app::providers::{
-    catalog_of, chat_for, clean_address, engine_for, models_of, ready_for_plans, running_models,
+    self, catalog_of, chat_for, clean_address, clear_search_key, engine_for, has_search_key,
+    models_of, ready_for_plans, running_models, save_search_key, search_note, search_of, stand_in,
     statuses_now, test_of, with_catalogs, with_local_models, ProviderStatus, Tested,
 };
 use flow_app::recovery::{self, Recovery};
 use flow_app::tools::{
-    find_tools, install_tool, save_tool_env, tool_states, tool_steps, tools_dir, ToolPick,
-    ToolSearch, ToolState,
+    find_tools, install_tool, save_tool_env, tool_states, tool_steps, tools_dir,
+    Progress as Telling, ToolPick, ToolSearch, ToolState,
 };
 use flow_app::{
     about_connector, account, available_skills, changed_flow, claude_settings_file, claude_status,
@@ -29,8 +30,9 @@ use flow_app::{
     Pick, PlanTurn, PlanView, Planner, Readiness, Review, RunRecord, Runs, SavedFlow, Schedule,
     Schedules, Settings, Shelf, Sink, Standby, StartRun, SystemScheduler, Trusted, Unlisted, When,
 };
+use flow_app::{add_found_skill, Candidate, Discovery, Looked, OnHub};
 use flow_app::{choose_token, is_claude_link, is_github_link, publish_gist, Published, TOKEN_PAGE};
-use flow_app::{every_model, find_python, AnyEngine, Saver};
+use flow_app::{every_model, find_python, offered_now, AnyEngine, Saver};
 use flow_app::{find_skills, skill_steps, Need, Reader, Search};
 use flow_app::{pack, read_brought, read_shared, receive, record_written, written_by_mission};
 use flow_app::{reading_choices, reading_model, ModelList, ReadingChoices};
@@ -38,14 +40,14 @@ use flow_app::{sign_in, Profile, Profiles, ProviderAccount, ProviderAccounts, OW
 use flow_app::{Bridge, Conductor, FlowJob, Launch, MissionView, Stop};
 use flow_app::{BuiltFile, Pack, PackChoices, Received};
 use flow_app::{FlowTrigger, NewTrigger, On, Scheduling, Triggers};
-use flow_core::{parse, to_markdown, Flow, McpServer, StepStyle};
+use flow_core::{parse, to_markdown, Flow, McpServer, StepStyle, ToolRef};
 use flow_runner::{
     describe, is_removed_app, split_model, AccountChange, ClaudeCli, Description, Hooked,
     LimitChoice, Provider, Switch,
 };
 use serde::{Deserialize, Serialize};
-use skill_hub::{installed, remove, Installed, RepoHit};
-use tauri::{AppHandle, Emitter, State};
+use skill_hub::{installed, remove, Fetch, Installed, RepoHit};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
@@ -57,6 +59,8 @@ const CREATE_EVENT: &str = "create";
 const CHAT_EVENT: &str = "chat";
 /// What adding a tool is doing, one line at a time.
 const TOOL_EVENT: &str = "tool";
+/// Where Tavily gives a free key for searching the web.
+const TAVILY_PAGE: &str = "https://app.tavily.com";
 const INSTALL_EVENT: &str = "install";
 /// How a flow a model started is going, one snapshot at a time.
 const JOB_EVENT: &str = "job";
@@ -93,17 +97,26 @@ pub fn conductor_for(
         })
     };
     let stop: Stop = Arc::new(move |run: &str| runs.stop(run));
-    let changed = Arc::new(move |job: FlowJob| {
-        if let Some(window) = window.get() {
-            // A closed window is not a reason to stop the flow.
-            let _ = window.emit(JOB_EVENT, job);
+    let changed = Arc::new({
+        let window = window.clone();
+        move |job: FlowJob| {
+            if let Some(window) = window.get() {
+                // A closed window is not a reason to stop the flow.
+                let _ = window.emit(JOB_EVENT, job);
+            }
         }
     });
     let scheduling: Scheduling = {
         let data = data.clone();
         Arc::new(move |new| set_schedule(&data, new).map_err(|e| e.to_string()))
     };
-    Conductor::new(data, launch, stop, changed).scheduling(scheduling)
+    let discovery = Arc::new(AppDiscovery {
+        window,
+        data: data.clone(),
+    });
+    Conductor::new(data, launch, stop, changed)
+        .scheduling(scheduling)
+        .discovering(discovery)
 }
 
 /// How often the watched folders are looked at.
@@ -229,13 +242,85 @@ async fn skill_readers(
 
 /// What looks for skills and programs, and the model that reads what it finds. A reader
 /// that does not answer gives way to the next.
-async fn finder(state: &App) -> Answer<(Fallback<AnyEngine>, String)> {
+async fn finder(state: &App, tell: Option<Telling>) -> Answer<(Fallback<AnyEngine>, String)> {
     let claude = claude_for_run(&state.data);
     let readers = skill_readers(state, &claude, None).await?;
     let first = readers[0].clone();
     let settings = Settings::load(&state.data);
-    let engine = engine_for(&state.data, &settings, claude);
-    Ok((Fallback::new(engine, readers), first))
+    let mut engine = Fallback::new(engine_for(&state.data, &settings, claude), readers);
+    if let Some(tell) = tell {
+        engine = engine.telling(tell);
+    }
+    Ok((engine, first))
+}
+
+/// What a chat looks on GitHub with: the same GitHub and reading model as "Create with AI",
+/// chosen when the search is made, so that it is the one set now.
+struct AppDiscovery {
+    window: Arc<std::sync::OnceLock<AppHandle>>,
+    data: PathBuf,
+}
+
+impl AppDiscovery {
+    async fn on_github(&self, tell: &Telling) -> Answer<OnHub<impl Fetch, Fallback<AnyEngine>>> {
+        let window = self.window.get().ok_or("Noon is still starting")?;
+        let (engine, model) = finder(&window.state::<App>(), Some(tell.clone())).await?;
+        Ok(OnHub {
+            hub: web_hub(),
+            engine,
+            model,
+            user_settings: false,
+            workdir: self.data.clone(),
+            web: search_of(&Keychain),
+        })
+    }
+}
+
+impl Discovery for AppDiscovery {
+    fn skills<'a>(&'a self, needs: &'a [Need], tell: &'a Telling) -> Looked<'a, Search> {
+        Box::pin(async move {
+            match self.on_github(tell).await {
+                Ok(github) => github.skills(needs, tell).await,
+                Err(why) => Search {
+                    problems: vec![why],
+                    ..Default::default()
+                },
+            }
+        })
+    }
+
+    fn programs<'a>(&'a self, needs: &'a [Need], tell: &'a Telling) -> Looked<'a, ToolSearch> {
+        Box::pin(async move {
+            match self.on_github(tell).await {
+                Ok(github) => github.programs(needs, tell).await,
+                Err(why) => ToolSearch {
+                    problems: vec![why],
+                    ..Default::default()
+                },
+            }
+        })
+    }
+
+    fn add_skill<'a>(
+        &'a self,
+        skill: &'a Candidate,
+        folder: &'a Path,
+    ) -> Looked<'a, Result<(), String>> {
+        Box::pin(async move { add_found_skill(&web_hub(), skill, folder).await })
+    }
+
+    fn add_program<'a>(
+        &'a self,
+        tool: &'a ToolRef,
+        tools: &'a Path,
+        tell: Telling,
+    ) -> Looked<'a, Result<(), String>> {
+        Box::pin(async move {
+            install_tool(&web_hub(), tool, tools, true, tell)
+                .await
+                .map(|_| ())
+        })
+    }
 }
 
 /// What reads skills right now, to show beside the model being chatted with. `chosen` is
@@ -365,12 +450,13 @@ pub async fn find_step_skills(
     user_settings: bool,
 ) -> Answer<Search> {
     let folder = PathBuf::from(folder);
-    let (engine, model) = finder(&state).await?;
+    let (engine, model) = finder(&state, None).await?;
     let reader = Reader {
         model,
         engine: &engine,
         user_settings,
         workdir: &folder,
+        web: search_of(&Keychain),
     };
     let steps = skill_steps(&flow.graph);
     Ok(find_skills(&web_hub(), &reader, &needs, &steps, &|_| {}).await)
@@ -387,12 +473,13 @@ pub async fn find_step_tools(
     user_settings: bool,
 ) -> Answer<ToolSearch> {
     let folder = PathBuf::from(folder);
-    let (engine, model) = finder(&state).await?;
+    let (engine, model) = finder(&state, None).await?;
     let reader = Reader {
         model,
         engine: &engine,
         user_settings,
         workdir: &folder,
+        web: search_of(&Keychain),
     };
     let steps = tool_steps(&flow.graph);
     Ok(find_tools(&web_hub(), &reader, &needs, &steps, &|_| {}).await)
@@ -686,10 +773,25 @@ pub fn check_flow(state: State<'_, App>, flow: Flow, folder: String) -> Vec<Stri
     Library::new(&state.data).checked(&flow, &PathBuf::from(folder))
 }
 
-#[tauri::command]
-pub fn describe_flow(state: State<'_, App>, flow: Flow, folder: String) -> Description {
+/// A flow's description, with what the person should know before it runs.
+#[derive(Serialize)]
+pub struct Described {
+    #[serde(flatten)]
+    description: Description,
+    notes: Vec<String>,
+}
+
+// The keychain can be slow to answer, so this stays off the window's thread.
+#[tauri::command(async)]
+pub fn describe_flow(state: State<'_, App>, flow: Flow, folder: String) -> Described {
     let whole = Library::new(&state.data).filled(&flow);
-    describe(&whole, &PathBuf::from(folder))
+    let settings = Settings::load(&state.data);
+    let other = stand_in(&settings, &claude_for_run(&state.data));
+    let notes = search_note(&whole, has_search_key(&Keychain), other.as_deref());
+    Described {
+        description: describe(&whole, &PathBuf::from(folder)),
+        notes: notes.into_iter().collect(),
+    }
 }
 
 #[derive(Deserialize)]
@@ -1182,6 +1284,30 @@ pub fn open_token_page(app: AppHandle) -> Answer<()> {
     app.opener().open_url(TOKEN_PAGE, None::<&str>).map_err(say)
 }
 
+/// Whether a key for searching the web is saved. The key itself never goes to the window.
+// The keychain can be slow to answer, so these two stay off the window's thread.
+#[tauri::command(async)]
+pub fn search_key_state() -> bool {
+    has_search_key(&Keychain)
+}
+
+/// Keeps the Tavily key in the system keychain; an empty one removes it.
+#[tauri::command(async)]
+pub fn search_key_save(key: Option<String>) -> Answer<()> {
+    match key.as_deref().map(str::trim).filter(|key| !key.is_empty()) {
+        Some(key) => save_search_key(&Keychain, key),
+        None => clear_search_key(&Keychain),
+    }
+}
+
+/// Opens the page where Tavily gives a free key.
+#[tauri::command]
+pub fn open_search_key_page(app: AppHandle) -> Answer<()> {
+    app.opener()
+        .open_url(TAVILY_PAGE, None::<&str>)
+        .map_err(say)
+}
+
 /// Opens a page on GitHub, such as the Gist that was just made. Nothing else.
 #[tauri::command]
 pub fn open_github_link(app: AppHandle, url: String) -> Answer<()> {
@@ -1327,6 +1453,7 @@ async fn plan_turn(
         state,
         settings: settings.clone(),
     };
+    state.planner.search_with(search_of(&Keychain));
     state
         .planner
         .turn_with(turn, &engine, &web_hub(), &standby, &progress)
@@ -1407,6 +1534,7 @@ pub async fn create_search_again(
     let progress = move |line: String| {
         let _ = app.emit(CREATE_EVENT, line);
     };
+    state.planner.search_with(search_of(&Keychain));
     state
         .planner
         .search_again(&engine, &web_hub(), reading_model, &progress)
@@ -1575,15 +1703,25 @@ pub async fn chat_send(app: AppHandle, state: State<'_, App>, message: ChatMessa
     if message.restart {
         state.conductor.reset();
     }
+    // What the person has right now, so that a step is not put on a model that is not there.
+    if let Ok(offered) = offered_now(&settings, &claude, &state.models, &state.lists).await {
+        state.conductor.offer(offered);
+    }
+    // And whether a flow that searches the web can, on each of its steps.
+    let other = stand_in(&settings, &claude);
+    state.conductor.searching(has_search_key(&Keychain), other);
     // The tools for working with flows, whoever answers. Claude Code reaches them through the
-    // local connector; Gemini, Codex and OpenCode ask for them in words.
+    // local connector; Gemini and Codex ask for them in words.
     {
         let folder = PathBuf::from(&message.folder);
-        // It asks in the chat before a flow is let do more than the person has allowed.
-        let tools =
-            state
-                .conductor
-                .toolbox_asking(folder, message.hooked.clone(), state.chat.asker());
+        // It asks in the chat before a flow is let do more than the person has allowed, and
+        // says there what a long search or install is doing.
+        let tools = state.conductor.toolbox_telling(
+            folder,
+            message.hooked.clone(),
+            state.chat.asker(),
+            state.chat.teller(),
+        );
         // For Claude Code only, but given whoever is asked first: a Claude model may take over.
         if let Some(bridge) = &state.bridge {
             bridge.serve(tools.clone());
@@ -1683,7 +1821,7 @@ pub fn install_page(app: AppHandle, kind: flow_app::install::Kind) -> Answer<()>
     app.opener().open_url(page, None::<&str>).map_err(say)
 }
 
-/// Opens a terminal with Gemini CLI, Codex CLI or OpenCode in it, to sign in once.
+/// Opens a terminal with Gemini CLI or Codex CLI in it, to sign in once.
 #[tauri::command]
 pub fn install_sign_in(kind: flow_app::install::Kind) -> Answer<()> {
     use flow_app::install::{found, sign_in_terminal, Os};
@@ -1789,6 +1927,15 @@ pub fn open_claude_link(app: AppHandle, url: String) -> Answer<()> {
     app.opener().open_url(url, None::<&str>).map_err(say)
 }
 
+/// The person's yes to a plan written into an answer, where no card asked: its flow is
+/// saved, as it is when a card is approved.
+#[tauri::command(async)]
+pub fn chat_approve_plan(state: State<'_, App>, folder: String, file: String) -> Answer<String> {
+    let tools = state.conductor.toolbox(PathBuf::from(folder), None);
+    let saved = tools.save_plan(&file);
+    saved.unwrap_or_else(|| Err("Flows cannot be saved from here.".into()))
+}
+
 #[tauri::command]
 pub fn chat_answer(state: State<'_, App>, id: String, allow: bool, always: bool) -> bool {
     state.chat.answer(&id, allow, always)
@@ -1877,12 +2024,12 @@ pub struct ProviderAccountsView {
 /// The accounts of every provider that takes a key, with the one in use marked.
 #[tauri::command]
 pub fn provider_accounts_list(state: State<'_, App>) -> Vec<ProviderAccountsView> {
-    let all = ProviderAccounts::new(&state.data);
-    Provider::ALL
+    let books = ProviderAccounts::new(&state.data);
+    providers::all(&Settings::load(&state.data))
         .into_iter()
         .filter(|provider| provider.needs_key())
         .map(|provider| {
-            let book = all.book(&Keychain, provider);
+            let book = books.book(&Keychain, provider);
             ProviderAccountsView {
                 provider: provider.id().into(),
                 active: book.active,

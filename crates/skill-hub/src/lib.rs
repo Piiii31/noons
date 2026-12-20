@@ -21,8 +21,9 @@ pub enum HubError {
     BadSource(String),
     #[error("not found: {0}")]
     NotFound(String),
-    #[error("GitHub's limit for requests is used up; add a GitHub token (GITHUB_TOKEN, or Settings in the app), or wait {0} and try again")]
-    RateLimited(String),
+    /// With the seconds until GitHub answers again.
+    #[error("GitHub asks for a wait before it answers again: try in about {} minute(s)", .0.div_ceil(60).max(1))]
+    RateLimited(u64),
     #[error("could not reach GitHub: {0}")]
     Http(String),
     #[error("GitHub answered something unexpected: {0}")]

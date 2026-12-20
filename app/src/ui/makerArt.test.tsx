@@ -30,10 +30,6 @@ describe("the mark of a model's maker", () => {
     expect(html(<ModelMark model="openrouter:google/gemini-2.5-flash" />)).toContain("<img");
   });
 
-  it("does the same for OpenCode, which names models the same way", () => {
-    expect(html(<ModelMark model="opencode:deepseek/deepseek-chat" />)).toContain("<img");
-  });
-
   it("keeps the provider's own mark where a model has no maker in front of it", () => {
     expect(html(<ModelMark model="ollama:llama3.1:8b" />)).toContain('data-provider="ollama"');
     expect(html(<ModelMark model="openrouter:" />)).toContain('data-provider="openrouter"');

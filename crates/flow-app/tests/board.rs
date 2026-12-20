@@ -272,6 +272,20 @@ async fn a_mission_is_approved_once_and_then_runs_without_asking() {
 }
 
 #[tokio::test]
+async fn a_worker_cannot_be_put_on_a_model_that_is_not_there() {
+    let (bench, _) = bench(Echo::default(), true);
+    bench.conductor.offer(flow_app::Offered::default());
+    bench.ok("propose_mission", proposal(2.0)).await;
+    let mut piece = design();
+    piece["worker"]["nodes"][0]["model"] = json!("groq:llama-3.3-70b");
+
+    let why = bench.call("set_piece", piece).await.unwrap_err();
+
+    assert!(why.contains("groq is not set up"), "{why}");
+    bench.ok("set_piece", design()).await;
+}
+
+#[tokio::test]
 async fn nothing_of_a_mission_happens_before_it_is_approved() {
     let (bench, engine) = bench(Echo::default(), false);
 

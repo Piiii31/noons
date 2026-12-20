@@ -9,17 +9,22 @@
 //! messages to send one after another, with `||` between them; a message that starts with
 //! `plan>`, `auto>`, `ask>` or `edits>` is sent in that mode, and with a `!` (`auto!>`) it is
 //! stopped as soon as it has written its first file.
+//!
+//! With NOON_REAL_SEARCH set, the chat can also look for skills on GitHub. That sends the
+//! search words there, without a token, and programs it finds are never installed.
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use flow_app::providers::chat_for;
+use flow_app::providers::{chat_for, engine_for};
 use flow_app::{
-    Chat, ChatMessage, ChatUpdate, Conductor, Earlier, ModelCost, ProviderNote, Runs, Settings,
+    offered_now, Chat, ChatMessage, ChatUpdate, Conductor, Earlier, ModelCost, ModelList, OnHub,
+    ProviderNote, Runs, Settings,
 };
 use flow_runner::{
-    ChatMode, ClaudeCli, ClaudeEvent, ClaudeRequest, Engine, EngineError, NodeResult,
+    ChatMode, ClaudeCli, ClaudeEvent, ClaudeRequest, Engine, EngineError, NodeResult, Provider,
 };
+use skill_hub::{Cached, Hub, Web};
 use tokio::sync::mpsc::UnboundedSender;
 
 /// Stands for the steps of any flow the model runs, so that they cost nothing.
@@ -51,12 +56,14 @@ fn mode_of(name: &str) -> Option<ChatMode> {
 
 fn costs_nothing(model: &str) -> bool {
     model.starts_with("openrouter:") && (model.ends_with(":free") || model.ends_with("/free"))
-        || model.starts_with("opencode:")
-            && (model.ends_with("-free") || model.ends_with("/big-pickle"))
 }
 
 /// Only what stays inside the folder and fetches nothing is let through.
 fn stays_here(tool: &str, input: &serde_json::Value, folder: &std::path::Path) -> bool {
+    // Setting a program up runs commands of its own.
+    if tool.ends_with("add_program") {
+        return false;
+    }
     if tool.contains("__") || tool == "switch_model" {
         return !tool.contains("schedule") && !tool.contains("trigger");
     }
@@ -109,14 +116,22 @@ async fn a_real_free_model_answers_the_chat() {
         default_model: Some(model.clone()),
         reading_model: Some(model.clone()),
         model_cost: ModelCost::Free,
+        claude_path: Some("no-claude-in-this-test".into()),
+        // Only OpenRouter is asked: a key saved for another service goes to an address where
+        // nothing listens, so it never leaves this computer.
+        provider_addresses: Provider::ALL
+            .into_iter()
+            .filter(|p| p.address().is_some() && *p != Provider::OpenRouter)
+            .map(|p| (p.id().to_string(), "http://127.0.0.1:9/v1".to_string()))
+            .collect(),
         ..Settings::default()
     };
     settings.save(data.path()).unwrap();
-    let claude = ClaudeCli {
+    let claude = || ClaudeCli {
         program: "no-claude-in-this-test".into(),
         hide_window: true,
     };
-    let any = chat_for(data.path(), &settings, claude);
+    let any = chat_for(data.path(), &settings, claude());
 
     let runs = Runs::default();
     let launch = {
@@ -124,9 +139,28 @@ async fn a_real_free_model_answers_the_chat() {
         Arc::new(move |run, sink| runs.start(run, Arc::new(Steps), &data, sink))
     };
     let stop = Arc::new(move |id: &str| runs.stop(id));
-    let conductor = Conductor::new(data.path().to_path_buf(), launch, stop, Arc::new(|_| {}));
+    let mut conductor = Conductor::new(data.path().to_path_buf(), launch, stop, Arc::new(|_| {}));
+    if std::env::var_os("NOON_REAL_SEARCH").is_some() {
+        conductor = conductor.discovering(Arc::new(OnHub {
+            hub: Hub::new(Cached::new(Web::new(None), data.path().join("github"))),
+            engine: engine_for(data.path(), &settings, claude()),
+            model: model.clone(),
+            user_settings: false,
+            workdir: data.path().to_path_buf(),
+            // The person's search key is theirs to spend.
+            web: None,
+        }));
+    }
+    // What the person has right now, as the app tells it before each message.
+    let offered = offered_now(&settings, &claude(), &ModelList::default(), &Arc::default()).await;
+    conductor.offer(offered.unwrap());
     let chat = Chat::default();
-    let tools = conductor.toolbox_asking(folder.path().to_path_buf(), None, chat.asker());
+    let tools = conductor.toolbox_telling(
+        folder.path().to_path_buf(),
+        None,
+        chat.asker(),
+        chat.teller(),
+    );
 
     let (provider, name) = model.split_once(':').unwrap();
     let mut resume: Option<Earlier> = None;
@@ -166,6 +200,9 @@ async fn a_real_free_model_answers_the_chat() {
         };
         let mut said = String::new();
         let mut writing = false;
+        // How far into the message each thing happens: a search that hangs shows where.
+        let begun = std::time::Instant::now();
+        let at = || format!("[{:>4}s]", begun.elapsed().as_secs());
         let turn = chat.send(message, &any, |update| match update {
             ChatUpdate::Text { text } => said.push_str(&text),
             ChatUpdate::Session { id, chat } => {
@@ -177,10 +214,11 @@ async fn a_real_free_model_answers_the_chat() {
             }
             ChatUpdate::Tool { name, summary, .. } => {
                 writing = name == "Write";
-                println!("tool: {name} {summary}");
+                println!("{} tool: {name} {summary}", at());
             }
+            ChatUpdate::Doing { text } => println!("{} doing: {text}", at()),
             ChatUpdate::ToolDone { ok, .. } => {
-                println!("tool done: {ok}");
+                println!("{} tool done: {ok}", at());
                 if stops && writing && ok {
                     println!("stopping: {}", chat.stop());
                 }
@@ -193,7 +231,7 @@ async fn a_real_free_model_answers_the_chat() {
                 chat.answer(&id, allow, false);
             }
             ChatUpdate::Done { error, stopped, .. } => {
-                println!("done: error={error:?} stopped={stopped}")
+                println!("{} done: error={error:?} stopped={stopped}", at())
             }
             _ => {}
         });
@@ -203,9 +241,34 @@ async fn a_real_free_model_answers_the_chat() {
             .unwrap();
         println!("said:\n{said}");
     }
+    // Noon's own agent keeps each conversation, with what every tool answered.
+    println!("\n=== what the tools answered");
+    for entry in walk(&data.path().join("agent")) {
+        if let Ok(text) = std::fs::read_to_string(entry) {
+            tool_answers(&serde_json::from_str(&text).unwrap_or_default());
+        }
+    }
+    println!("\n=== flows and skills");
+    let written = walk(data.path()).into_iter().chain(walk(folder.path()));
+    for entry in written.filter(|path| path.extension().is_some_and(|e| e == "md")) {
+        println!("--- {}", entry.file_name().unwrap().to_string_lossy());
+        println!("{}", std::fs::read_to_string(&entry).unwrap_or_default());
+    }
     println!("\n=== files in the folder");
     for entry in walk(folder.path()) {
         println!("{}", entry.strip_prefix(folder.path()).unwrap().display());
+    }
+}
+
+fn tool_answers(value: &serde_json::Value) {
+    if value["role"] == "tool" {
+        let said: String = value["content"].to_string().chars().take(900).collect();
+        println!("- {said}");
+    }
+    match value {
+        serde_json::Value::Array(items) => items.iter().for_each(tool_answers),
+        serde_json::Value::Object(fields) => fields.values().for_each(tool_answers),
+        _ => {}
     }
 }
 

@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::ModelCost;
-use flow_core::{parse, to_markdown, Flow, Graph, McpServer, Node, NodeKind};
+use flow_core::{parse, to_markdown, Flow, Graph, McpServer, Node, NodeKind, SplitMode};
 use flow_runner::{
     check, describe, Browser, ClaudeEvent, ClaudeRequest, Engine, NodeResult, Session,
 };
@@ -386,11 +386,30 @@ impl Unlisted {
 
 /// Every model a step names, with the step that names it: a step's own, a debater's,
 /// the judge's, and those of the steps inside a loop or a flow.
-fn step_models(flow: &Flow) -> Vec<(String, String)> {
-    fn visit(graph: &Graph, found: &mut Vec<(String, String)>) {
+pub(crate) fn step_models(flow: &Flow) -> Vec<(String, String)> {
+    models_in(&flow.graph)
+}
+
+/// The model each step of these names, when it names one.
+pub(crate) fn models_in(graph: &Graph) -> Vec<(String, String)> {
+    models_run(graph)
+        .into_iter()
+        .filter_map(|(id, model)| Some((id, model?)))
+        .collect()
+}
+
+/// Every model that will run, with its step: the one named, or `None` for the usual one.
+pub(crate) fn models_run(graph: &Graph) -> Vec<(String, Option<String>)> {
+    fn visit(graph: &Graph, found: &mut Vec<(String, Option<String>)>) {
         for Node { id, kind } in &graph.nodes {
-            let named: Vec<&Option<String>> = match kind {
+            let run: Vec<&Option<String>> = match kind {
                 NodeKind::Agent(agent) => vec![&agent.model],
+                // A split that only hands the task to each branch asks no model.
+                NodeKind::Split(split)
+                    if split.mode == SplitMode::Same && split.model.is_none() =>
+                {
+                    Vec::new()
+                }
                 NodeKind::Split(split) => vec![&split.model],
                 NodeKind::Merge(merge) => vec![&merge.model],
                 NodeKind::Debate(debate) => debate
@@ -404,12 +423,7 @@ fn step_models(flow: &Flow) -> Vec<(String, String)> {
                 | NodeKind::Checkpoint(_)
                 | NodeKind::Output(_) => Vec::new(),
             };
-            found.extend(
-                named
-                    .into_iter()
-                    .flatten()
-                    .map(|model| (id.clone(), model.clone())),
-            );
+            found.extend(run.into_iter().map(|model| (id.clone(), model.clone())));
             match kind {
                 NodeKind::Loop(looped) => visit(&looped.body, found),
                 NodeKind::Flow(step) => visit(&step.body, found),
@@ -418,7 +432,7 @@ fn step_models(flow: &Flow) -> Vec<(String, String)> {
         }
     }
     let mut found = Vec::new();
-    visit(&flow.graph, &mut found);
+    visit(graph, &mut found);
     found
 }
 
@@ -466,7 +480,7 @@ fn unlisted(step: &str, model: &str, providers: &[ProviderNote]) -> Option<Unlis
         .iter()
         .find(|note| note.id.eq_ignore_ascii_case(provider))?;
     let name = name.trim();
-    if name.is_empty() || note.catalog.is_empty() || offers(note, name) {
+    if name.is_empty() || note.catalog.is_empty() || offers(&note.id, &note.catalog, name) {
         return None;
     }
     Some(Unlisted {
@@ -478,12 +492,12 @@ fn unlisted(step: &str, model: &str, providers: &[ProviderNote]) -> Option<Unlis
 
 /// Whether the provider offers a model by this name. Some names are a way of asking
 /// for one that is listed: OpenRouter's `:nitro` and `:online`, Ollama's latest tag.
-fn offers(note: &ProviderNote, name: &str) -> bool {
-    let has = |wanted: &str| note.catalog.iter().any(|listed| listed == wanted);
+pub(crate) fn offers(id: &str, catalog: &[String], name: &str) -> bool {
+    let has = |wanted: &str| catalog.iter().any(|listed| listed == wanted);
     if has(name) {
         return true;
     }
-    match note.id.to_ascii_lowercase().as_str() {
+    match id.to_ascii_lowercase().as_str() {
         "openrouter" => {
             const WAYS: [&str; 4] = [":nitro", ":floor", ":online", ":exacto"];
             WAYS.iter()
@@ -496,7 +510,7 @@ fn offers(note: &ProviderNote, name: &str) -> bool {
 }
 
 /// Up to three of the names that are closest to this one, nearest first.
-fn nearest(catalog: &[String], name: &str) -> Vec<String> {
+pub(crate) fn nearest(catalog: &[String], name: &str) -> Vec<String> {
     let wanted = name.to_lowercase();
     let mut scored: Vec<(usize, &String)> = catalog
         .iter()
@@ -961,10 +975,6 @@ fn allowances(request: &ProposeRequest) -> String {
 /// What a provider is good for, in a line, so that a model is chosen for the job.
 fn about_provider(id: &str) -> &'static str {
     match id {
-        "opencode" => {
-            "a coding program with its own sign-in. It works in the folder and uses tools. \
-             Write `opencode:company/model`, or `opencode:` for the model it picks itself"
-        }
         "gemini" => "Google's coding program, with its own sign-in. It works in the folder and uses tools",
         "codex" => "OpenAI's coding program, with its own sign-in. It works in the folder and uses tools",
         "ollama" | "lmstudio" | "local" => {

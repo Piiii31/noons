@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
+import { setServices } from "./flow/providers";
 import { resolveTheme, type Settings } from "./flow/settings";
 import { onSystemTheme, paint, remembered, systemIsDark } from "./theme";
 
@@ -9,6 +10,8 @@ export function useSettings(onError: (error: unknown) => void) {
   const [loaded, setLoaded] = useState(false);
   const latest = useRef(settings);
   latest.current = settings;
+  // Before anything below is drawn, so that each model of a service has its name.
+  setServices(settings.services ?? []);
 
   useEffect(() => {
     api.settingsGet().then((found) => {
@@ -33,7 +36,8 @@ export function useSettings(onError: (error: unknown) => void) {
       const next = { ...latest.current, ...patch };
       latest.current = next;
       setSettings(next);
-      api.settingsSave(next).catch(onError);
+      // Answered when it is on disk, for what reads it from there next.
+      return api.settingsSave(next).catch(onError);
     },
     [onError],
   );

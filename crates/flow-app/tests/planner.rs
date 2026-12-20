@@ -52,6 +52,18 @@ impl Engine for Scripted {
         req: ClaudeRequest,
         _events: UnboundedSender<ClaudeEvent>,
     ) -> Result<NodeResult, EngineError> {
+        // Asked what to search for, before anything is read: not one of the scripted answers.
+        if req
+            .json_schema
+            .as_deref()
+            .is_some_and(|shape| shape.contains("\"queries\""))
+        {
+            return Ok(NodeResult {
+                subtype: "success".into(),
+                structured: Some(json!({ "needs": [] })),
+                ..Default::default()
+            });
+        }
         // A call with no session reads skills.
         let reads_skills = matches!(req.session, Session::None);
         self.asked.lock().unwrap().push(req);
@@ -591,6 +603,24 @@ async fn a_model_at_its_limit_hands_the_plan_to_one_that_costs_nothing_more() {
         said.contains("limit") && said.contains("ollama:qwen3"),
         "{said}"
     );
+}
+
+#[tokio::test]
+async fn a_plan_asked_of_a_model_on_this_computer_does_not_leave_it() {
+    let folder = tempfile::tempdir().unwrap();
+    let engine = scripted(&[BUSY.into()]);
+    let standby = others(&[("sonnet", Pays::Plan), ("openrouter:y:free", Pays::Free)]);
+    let turn = planned_by("ollama:qwen3", "news please", true, folder.path());
+
+    let failed = Planner::default()
+        .turn_with(turn, &engine, &hub(), &standby, &|_| {})
+        .await;
+
+    let Err(CreateError::Claude(why)) = failed else {
+        panic!("{failed:?}");
+    };
+    assert!(why.contains("off this computer"), "{why}");
+    assert_eq!(engine.asked().len(), 1);
 }
 
 #[tokio::test]

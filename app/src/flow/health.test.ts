@@ -95,11 +95,13 @@ describe("checking the setup", () => {
     expect(find({ ...base, providers: [codex] }, "provider:codex")).toMatchObject({ tone: "ok", title: "Codex is ready" });
   });
 
-  it("says GitHub is optional when it is not connected", () => {
+  it("says GitHub is only for publishing", () => {
     expect(find({ ...base, github: false }, "github")).toMatchObject({
       tone: "quiet",
+      about: "Only needed to publish a flow as a link. Finding skills and programs needs no account.",
       fix: { kind: "github", label: "Connect" },
     });
+    expect(find(base, "github")?.about).toBe("You can publish flows as a link.");
   });
 
   it("looks at each connector the open flow uses", () => {

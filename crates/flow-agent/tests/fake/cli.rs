@@ -1,5 +1,5 @@
-//! A stand-in for Gemini CLI, Codex CLI and OpenCode. `exec` as the first argument
-//! means Codex and `run` means OpenCode. It writes what it was given to the file named by FAKE_CLI_LOG, and
+//! A stand-in for Gemini CLI and Codex CLI. `exec` as the first argument means
+//! Codex. It writes what it was given to the file named by FAKE_CLI_LOG, and
 //! answers with the lines those programs print. `app-server` stands for Codex's: it
 //! answers one message at a time until its input ends.
 
@@ -14,23 +14,14 @@ fn main() {
     let _ = std::io::stdin().read_to_string(&mut prompt);
     if let Ok(path) = std::env::var("FAKE_CLI_LOG") {
         let mut given = args.join("\n");
-        if let Ok(config) = std::env::var("OPENCODE_CONFIG_CONTENT") {
-            given.push_str(&format!("\nenv {}", config.replace('\n', " ")));
-        }
         if let Ok(pwd) = std::env::var("PWD") {
             given.push_str(&format!("\npwd {pwd}"));
         }
         let _ = std::fs::write(path, format!("{given}\n---\n{prompt}"));
     }
     let codex = args.first().is_some_and(|a| a == "exec");
-    let opencode = args.first().is_some_and(|a| a == "run");
     let lines: Vec<&str> = if prompt.contains("break it") {
-        if opencode {
-            vec![
-                r#"{"type":"step_start","sessionID":"ses_fake","part":{"type":"step-start"}}"#,
-                r#"{"type":"error","sessionID":"ses_fake","error":{"name":"APIError","data":{"message":"You've hit your usage limit. Try again later."}}}"#,
-            ]
-        } else if codex {
+        if codex {
             vec![
                 r#"{"type":"thread.started","thread_id":"t-1"}"#,
                 r#"{"type":"turn.failed","error":{"message":"You've hit your usage limit. Try again later."}}"#,
@@ -43,13 +34,7 @@ fn main() {
             ]
         }
     } else if prompt.contains("json please") {
-        if opencode {
-            vec![
-                r#"{"type":"step_start","sessionID":"ses_fake","part":{"type":"step-start"}}"#,
-                r#"{"type":"text","sessionID":"ses_fake","part":{"type":"text","text":"{\"ok\": true}"}}"#,
-                r#"{"type":"step_finish","sessionID":"ses_fake","part":{"type":"step-finish","reason":"stop","cost":0,"tokens":{"input":3,"output":2}}}"#,
-            ]
-        } else if codex {
+        if codex {
             vec![
                 r#"{"type":"thread.started","thread_id":"t-1"}"#,
                 r#"{"type":"item.completed","item":{"id":"i","type":"agent_message","text":"{\"ok\": true}"}}"#,
@@ -62,16 +47,6 @@ fn main() {
                 r#"{"type":"result","status":"success","stats":{"input_tokens":3,"output_tokens":2}}"#,
             ]
         }
-    } else if opencode {
-        vec![
-            r#"{"type":"step_start","sessionID":"ses_fake","part":{"type":"step-start"}}"#,
-            r#"{"type":"text","sessionID":"ses_fake","part":{"type":"text","text":"Let me look."}}"#,
-            r#"{"type":"tool_use","sessionID":"ses_fake","part":{"type":"tool","tool":"glob","state":{"status":"completed","input":{"pattern":"*"},"output":"a"}}}"#,
-            r#"{"type":"step_finish","sessionID":"ses_fake","part":{"type":"step-finish","reason":"tool-calls","cost":0.001,"tokens":{"input":8,"output":2}}}"#,
-            r#"{"type":"step_start","sessionID":"ses_fake","part":{"type":"step-start"}}"#,
-            r#"{"type":"text","sessionID":"ses_fake","part":{"type":"text","text":"opencode says hi"}}"#,
-            r#"{"type":"step_finish","sessionID":"ses_fake","part":{"type":"step-finish","reason":"stop","cost":0.001,"tokens":{"input":4,"output":2}}}"#,
-        ]
     } else if codex {
         vec![
             "Reading prompt from stdin...",
@@ -107,7 +82,7 @@ fn main() {
                     let _ = write!(file, "{}\n---\n{prompt}\n=====\n", args.join(" "));
                 }
             }
-            said(codex, opencode, words)
+            said(codex, words)
         }
         None => lines.iter().map(|line| line.to_string()).collect(),
     };
@@ -163,15 +138,9 @@ fn asking(prompt: &str) -> Option<String> {
 }
 
 /// One answer of words, as each program prints it.
-fn said(codex: bool, opencode: bool, words: &str) -> Vec<String> {
+fn said(codex: bool, words: &str) -> Vec<String> {
     let words = serde_json::to_string(words).unwrap_or_default();
-    if opencode {
-        vec![
-            r#"{"type":"step_start","sessionID":"ses_fake","part":{"type":"step-start"}}"#.into(),
-            format!(r#"{{"type":"text","sessionID":"ses_fake","part":{{"type":"text","text":{words}}}}}"#),
-            r#"{"type":"step_finish","sessionID":"ses_fake","part":{"type":"step-finish","reason":"stop","cost":0.001,"tokens":{"input":10,"output":5}}}"#.into(),
-        ]
-    } else if codex {
+    if codex {
         vec![
             r#"{"type":"thread.started","thread_id":"t-1"}"#.into(),
             format!(

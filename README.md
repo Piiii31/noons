@@ -23,8 +23,7 @@
 
 Noon turns a job you would hand to an AI into a **flow**: a few steps you can
 see, change, run again and send to anyone. A flow is one plain `.md` file. It
-runs on Claude Code, Gemini, Codex, OpenCode, a model on your own computer or an
-API key, and it stops spending when you say.
+runs on Claude Code, Gemini, Codex, a model on your own computer or an API key, and it stops spending when you say.
 
 > **Chats are for asking. Flows are for doing the same work again, and trusting it.**
 
@@ -101,7 +100,7 @@ Press F1 in the app for a short guide to the screen you are on.
 
 **Run them on any model**
 
-- **Any model, any step.** Claude Code, Gemini CLI, Codex CLI, OpenCode, Ollama,
+- **Any model, any step.** Claude Code, Gemini CLI, Codex CLI, Ollama,
   LM Studio, or a key for OpenAI, Anthropic, OpenRouter, DeepSeek, Groq or
   Mistral. Give each step the model that suits it, with prices shown.
 - **Free or paid, your choice.** Say once that steps may use only free models,
@@ -135,9 +134,10 @@ Press F1 in the app for a short guide to the screen you are on.
 | | How it signs in | Cost |
 |---|---|---|
 | **Claude Code** | your Claude account, no key | your Claude plan |
-| **Gemini CLI**, **Codex CLI**, **OpenCode** | their own sign-in | their plans |
+| **Gemini CLI**, **Codex CLI** | their own sign-in | their plans |
 | **Ollama**, **LM Studio**, any local server | nothing to sign in to | free, nothing leaves your computer |
 | **OpenAI**, **Anthropic API**, **OpenRouter**, **DeepSeek**, **Groq**, **Mistral** | a key, kept in your system keychain | by the token (OpenRouter has free models) |
+| **Any other service that speaks the OpenAI way**, added by you | its address and a key | what its own list says |
 
 ![The model list of a step: Claude, Gemini, Codex, OpenAI and OpenRouter models with their prices](docs/images/models.png)
 
@@ -185,8 +185,8 @@ Ideas we would like help with. None is promised.
 
 - Using it on macOS and Linux. The installers are built there, but nobody has
   tried them yet.
-- Trying the other-model support against real installs of Gemini CLI, Codex CLI,
-  OpenCode and local servers, and fixing what that shows.
+- Trying the other-model support against real installs of Gemini CLI, Codex CLI
+  and local servers, and fixing what that shows.
 - More example flows.
 
 ## Contributing
@@ -205,7 +205,7 @@ Where the code is:
 |---|---|
 | `app/` | The desktop app: React in `src`, Tauri in `src-tauri` |
 | `crates/flow-core` | The flow file format and its checks |
-| `crates/flow-runner` | Runs a flow on Claude Code, Gemini CLI, Codex CLI or OpenCode |
+| `crates/flow-runner` | Runs a flow on Claude Code, Gemini CLI or Codex CLI |
 | `crates/flow-agent` | Turns an API key or a local model into an agent that can use your computer |
 | `crates/flow-app` | History, schedules and drafting |
 | `crates/skill-hub` | Finds and installs skills |

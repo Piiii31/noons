@@ -1390,3 +1390,30 @@ async fn a_flow_that_was_stopped_goes_on_too() {
     // Cut off in the middle, it goes on where it was.
     assert_eq!(engine.last().session, Session::Resume(first));
 }
+
+#[tokio::test]
+async fn asking_to_run_a_flow_that_searches_says_when_a_step_cannot() {
+    let (bench, _) = bench(Echo::default(), Duration::from_secs(5));
+    bench.save(
+        "look.md",
+        "---\nflowagent: 1\nname: Look\npermissions: [WebSearch]\n---\n```flow\nnodes:\n  - { id: look, type: agent, prompt: go, model: \"ollama:llama3.1:8b\" }\n```\n",
+    );
+    let said = || {
+        let rights = bench.tools.wants("run_flow", &json!({ "name": "Look" }));
+        let said: Vec<String> = rights.into_iter().map(|right| right.says).collect();
+        said.join("; ")
+    };
+    // Nothing is known about a key, so nothing is said of it.
+    assert!(said().contains("search the web"), "{}", said());
+    assert!(!said().contains("Tavily"), "{}", said());
+
+    bench.conductor.searching(false, None);
+    assert!(
+        said().contains("Step look cannot search the web"),
+        "{}",
+        said()
+    );
+
+    bench.conductor.searching(true, None);
+    assert!(!said().contains("Tavily"), "{}", said());
+}

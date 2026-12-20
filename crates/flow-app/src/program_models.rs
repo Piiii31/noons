@@ -2,7 +2,7 @@
 //! these are kept here, from the makers' own pages as read in December 2026:
 //! Google's price list for the Gemini API, limited to what Gemini CLI 0.74 knows,
 //! and OpenAI's pages on Codex models and plans. A model not listed here can still
-//! be typed in. OpenCode prints its own list, so it needs none.
+//! be typed in.
 
 use flow_agent::probe::ModelInfo;
 use flow_runner::Provider;

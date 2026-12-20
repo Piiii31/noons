@@ -38,7 +38,7 @@ export interface CheckInput {
 }
 
 /** Claude Code has a line of its own, so it is not one of the other providers. */
-const known = new Set<string>(PROVIDERS.filter((info) => info.id !== "claude").map((info) => info.id));
+const known = (id: string) => id !== "claude" && PROVIDERS.some((info) => info.id === id);
 
 /** A provider the person has begun to set up, rather than one they never touched. */
 const begun = (status: ProviderStatus) =>
@@ -48,7 +48,7 @@ const begun = (status: ProviderStatus) =>
 export function readyProviders(statuses: ProviderStatus[]): ProviderStatus[] {
   return statuses.filter(
     (status) =>
-      known.has(status.id) &&
+      known(status.id) &&
       begun(status) &&
       readiness(providerInfo(status.id as ProviderId), status).tone === "good",
   );
@@ -156,14 +156,14 @@ export function checkSetup(input: CheckInput): Check[] {
           about: "Noon made this folder for you. You can choose your own.",
           fix: { kind: "folder", label: "Choose a folder" },
         },
-    ...input.providers.filter((one) => known.has(one.id) && begun(one)).map(providerCheck),
+    ...input.providers.filter((one) => known(one.id) && begun(one)).map(providerCheck),
     input.github
-      ? { id: "github", tone: "ok", title: "GitHub is connected", about: "You can publish flows and find skills." }
+      ? { id: "github", tone: "ok", title: "GitHub is connected", about: "You can publish flows as a link." }
       : {
           id: "github",
           tone: "quiet",
           title: "GitHub is not connected",
-          about: "Optional. It lets you publish flows as a link and find skills without waiting.",
+          about: "Only needed to publish a flow as a link. Finding skills and programs needs no account.",
           fix: { kind: "github", label: "Connect" },
         },
     ...input.connectors.map(connectorCheck),

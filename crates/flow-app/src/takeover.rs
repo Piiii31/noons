@@ -12,8 +12,9 @@ use flow_runner::{
     Switch, DEFAULT_WAIT,
 };
 
-use crate::chooser::{self, Candidate, Job, Lists, Pays, Wishes};
+use crate::chooser::{self, stays_here, Candidate, Job, Lists, Pays, Wishes};
 use crate::models::ModelList;
+use crate::offered::Offered;
 use crate::settings::{ModelCost, Settings};
 
 /// How many times one step of a run is moved on before the person, or the clock, is turned to.
@@ -31,6 +32,16 @@ pub async fn every_model(
     models: &ModelList,
     lists: &Arc<Lists>,
 ) -> Result<Vec<Candidate>, String> {
+    Ok(offered_now(settings, claude, models, lists).await?.models)
+}
+
+/// What the person can use right now, for a chat that picks a model for each step.
+pub async fn offered_now(
+    settings: &Settings,
+    claude: &ClaudeCli,
+    models: &ModelList,
+    lists: &Arc<Lists>,
+) -> Result<Offered, String> {
     let ask = settings.claude_program().is_ok() && settings.model_cost != ModelCost::Local;
     let listed = match ask {
         true => models.of(claude).await,
@@ -38,7 +49,10 @@ pub async fn every_model(
     };
     let (settings, lists) = (settings.clone(), lists.clone());
     tokio::task::spawn_blocking(move || {
-        chooser::candidates(&chooser::connected_now(&settings, listed, &lists))
+        Offered::of(
+            &chooser::connected_now(&settings, listed, &lists),
+            &settings,
+        )
     })
     .await
     .map_err(|e| e.to_string())
@@ -110,8 +124,9 @@ fn lock<T>(held: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// A gate that moves a step to another model when its own is at its limit. Only one that costs
-/// nothing more is taken by itself. When there is none, `otherwise` is asked, as it always is
-/// about a spending limit: more money is a person's to allow.
+/// nothing more is taken by itself, and a step on this computer is only moved to another model
+/// on it. When there is none, `otherwise` is asked, as it always is about a spending limit:
+/// more money is a person's to allow.
 pub(crate) fn moving_on(others: Others, otherwise: LimitGate) -> LimitGate {
     let limited: Arc<Mutex<HashMap<String, u64>>> = Arc::default();
     let moved: Arc<Mutex<HashMap<String, usize>>> = Arc::default();
@@ -132,7 +147,11 @@ pub(crate) fn moving_on(others: Others, otherwise: LimitGate) -> LimitGate {
             let so_far = lock(&moved).get(&paused.node).copied().unwrap_or(0);
             if so_far < MOST_SWITCHES {
                 let mut others = others().await;
-                others.retain(|one| one.pays != Pays::PerUse);
+                let here = stays_here(&from);
+                others.retain(|one| match here {
+                    true => one.pays == Pays::Local,
+                    false => one.pays != Pays::PerUse,
+                });
                 let found = next_of(&others, std::slice::from_ref(&from), &lock(&limited), now)
                     .map(|one| one.model.clone());
                 if let Some(model) = found {
@@ -235,6 +254,24 @@ mod tests {
         assert_eq!(model_of(first).as_deref(), Some("sonnet"));
         let second = gate.ask(paused("a", Some("sonnet"), None)).await;
         assert_eq!(model_of(second).as_deref(), Some("openrouter:vendor/free"));
+    }
+
+    #[tokio::test]
+    async fn a_step_on_this_computer_is_not_moved_off_it() {
+        let elsewhere = [
+            ("sonnet", Pays::Plan),
+            ("openrouter:vendor/free", Pays::Free),
+        ];
+        let gate = moving_on(listed(&elsewhere), stops());
+        let choice = gate.ask(paused("a", Some("ollama:qwen3"), None)).await;
+        assert_eq!(choice, LimitChoice::Stop);
+
+        let gate = moving_on(
+            listed(&[("sonnet", Pays::Plan), ("ollama:llama3", Pays::Local)]),
+            stops(),
+        );
+        let choice = gate.ask(paused("a", Some("ollama:qwen3"), None)).await;
+        assert_eq!(model_of(choice).as_deref(), Some("ollama:llama3"));
     }
 
     #[tokio::test]

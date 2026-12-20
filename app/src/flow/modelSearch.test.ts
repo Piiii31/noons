@@ -222,6 +222,12 @@ describe("the short list of a provider's models, for the pickers", () => {
     expect(new Set(list.map((m) => m.id)).size).toBe(3);
   });
 
+  it("opens on something for a list that says nothing about tools or price", () => {
+    const quiet = [model("a/one"), model("a/two"), model("a/no", { tools: false })];
+    expect(ids(featuredModels(quiet, [], 10))).toEqual(["a/one", "a/two"]);
+    expect(ids(featuredModels(quiet, [], 1))).toEqual(["a/one"]);
+  });
+
   it("has nothing for a model the list does not hold, which the caller keeps by name", () => {
     expect(featuredModels(many, ["not/there"], 10).map((m) => m.id)).not.toContain("not/there");
   });
@@ -375,10 +381,10 @@ describe("a program's own models", () => {
   });
 
   it("can be searched, after the servers", () => {
-    const found = searchProviders([status("claude"), status("opencode"), openrouter]);
+    const found = searchProviders([status("claude"), status("codex"), openrouter]);
     expect(found.map((one) => [one.id, one.ready])).toEqual([
       ["openrouter", true],
-      ["opencode", true],
+      ["codex", true],
     ]);
   });
 });

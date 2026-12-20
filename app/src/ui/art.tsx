@@ -2,7 +2,7 @@ import { brandOf } from "../flow/connectors";
 import { tileTone } from "../flow/labels";
 import { family as familyOf, type Family } from "../flow/models";
 import { makerOf } from "../flow/makers";
-import { type ProviderId, splitModel } from "../flow/providers";
+import { isService, type ProviderId, splitModel } from "../flow/providers";
 import { BrandArt, LOGOS, MakerArt, ProviderArt } from "./brand";
 import { Plug } from "./icons";
 
@@ -18,15 +18,16 @@ export function ModelArt({ family }: { family: Family }) {
   );
 }
 
-/** Providers that carry other makers' models and write them as `maker/model`. */
-const CARRIERS: string[] = ["openrouter", "opencode"];
+/** Whether a provider carries other makers' models and writes them as `maker/model`: OpenRouter,
+ *  and any service the person added. */
+const carries = (provider: string) => provider === "openrouter" || isService(provider);
 
 /** The mark of whoever answers a model name: Claude's own, or the provider's. On a
  *  provider that carries other makers' models, the maker of the model (Qwen, Google). */
 export function ModelMark({ model }: { model: string | undefined }) {
   const { provider, model: name } = splitModel(model);
   if (provider === "claude") return <ModelArt family={familyOf(model)} />;
-  const maker = CARRIERS.includes(provider) ? makerOf(name) : null;
+  const maker = carries(provider) ? makerOf(name) : null;
   return maker ? <MakerArt maker={maker} /> : <ProviderArt provider={provider as ProviderId} />;
 }
 

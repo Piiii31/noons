@@ -2,7 +2,7 @@
 //! reading model judge it, and check what it says before a person sees it.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use flow_app::tools::{add_tools, find_tools, tool_steps, ToolSearch};
@@ -20,6 +20,7 @@ const API: &str = "https://api.github.com";
 struct FakeWeb {
     pages: HashMap<String, Vec<u8>>,
     hits: Vec<(&'static str, u64)>,
+    searched: Arc<Mutex<Vec<String>>>,
 }
 
 impl FakeWeb {
@@ -57,6 +58,7 @@ impl FakeWeb {
 impl Fetch for FakeWeb {
     async fn get(&self, url: &str, _max_age: Duration) -> Result<Vec<u8>, HubError> {
         if url.starts_with(&format!("{API}/search/repositories")) {
+            self.searched.lock().unwrap().push(url.to_string());
             let items: Vec<String> = self
                 .hits
                 .iter()
@@ -82,6 +84,8 @@ struct Judge {
     says: HashMap<&'static str, Value>,
     asked: Mutex<Vec<String>>,
     fails: bool,
+    /// What it says when asked what to look for.
+    ideas: Option<Value>,
 }
 
 fn ids(prompt: &str) -> Vec<String> {
@@ -98,6 +102,13 @@ impl Engine for Judge {
         req: ClaudeRequest,
         _events: UnboundedSender<ClaudeEvent>,
     ) -> Result<NodeResult, EngineError> {
+        if req.prompt.contains("\nNeeds:\n") {
+            return Ok(NodeResult {
+                subtype: "success".into(),
+                structured: self.ideas.clone(),
+                ..Default::default()
+            });
+        }
         self.asked.lock().unwrap().push(req.prompt.clone());
         let verdicts: Vec<Value> = ids(&req.prompt)
             .into_iter()
@@ -165,12 +176,17 @@ fn need(search: &str, repos: &[&str]) -> Need {
 }
 
 async fn search(web: FakeWeb, judge: &Judge, needs: &[Need]) -> ToolSearch {
+    read_by("claude-haiku-5-5", web, judge, needs).await
+}
+
+async fn read_by(model: &str, web: FakeWeb, judge: &Judge, needs: &[Need]) -> ToolSearch {
     let folder = std::env::temp_dir();
     let reader = Reader {
         engine: judge,
-        model: "claude-haiku-5-5".into(),
+        model: model.into(),
         user_settings: false,
         workdir: &folder,
+        web: None,
     };
     let steps = tool_steps(&flow().graph);
     find_tools(&Hub::new(web), &reader, needs, &steps, &|_| {}).await
@@ -352,4 +368,106 @@ async fn an_approved_tool_is_written_into_the_flow_and_given_to_its_step() {
         panic!()
     };
     assert_eq!(step.tools.len(), 1);
+}
+
+/// What the model suggests for the one need: a short search and these programs.
+fn ideas(queries: &[&str], tools: Value) -> Option<Value> {
+    Some(json!({ "needs": [{ "step": "find", "queries": queries, "tools": tools }] }))
+}
+
+fn named(name: &str, repo: &str, url: &str, paid: bool) -> Value {
+    json!({ "name": name, "repo": repo, "url": url, "paid": paid, "about": "finds leads" })
+}
+
+#[tokio::test]
+async fn github_is_searched_for_a_few_words_and_not_for_the_sentence() {
+    let mut judge = leads_judge();
+    judge.ideas = ideas(&["lead generation"], json!([]));
+    let web = web();
+    let searched = web.searched.clone();
+
+    let sentence = "search the web for company leads matching a niche";
+    search(web, &judge, &[need(sentence, &[])]).await;
+
+    let searched = searched.lock().unwrap().join(" ");
+    assert!(searched.contains("q=lead%20generation%20"), "{searched}");
+    assert!(!searched.contains("matching"), "{searched}");
+}
+
+#[tokio::test]
+async fn a_program_the_model_names_is_looked_at_though_no_search_finds_it() {
+    let mut judge = Judge::default();
+    judge.says.insert(
+        "n/named",
+        good(
+            "sellbird",
+            &["pip install -r requirements.txt"],
+            "python main.py",
+        ),
+    );
+    judge.ideas = ideas(
+        &["lead generation"],
+        json!([named("Sellbird", "n/named", "", false)]),
+    );
+    let found = search(web(), &judge, &[need("find leads", &[])]).await;
+
+    assert_eq!(found.candidates.len(), 1, "{:?}", found.problems);
+    assert_eq!(found.candidates[0].tool.repo, "n/named");
+}
+
+#[tokio::test]
+async fn what_noon_cannot_set_up_is_told_with_its_address() {
+    let mut judge = Judge::default();
+    // It fits, but it wants an account, so it is not one to install.
+    judge.says.insert(
+        "a/leads",
+        json!({ "fits": true, "quality": "weak", "why": "needs an account", "name": "lead-finder" }),
+    );
+    judge.ideas = ideas(
+        &["lead generation"],
+        json!([named("Apollo", "", "https://apollo.io", true)]),
+    );
+
+    let found = search(web(), &judge, &[need("find leads", &[])]).await;
+
+    assert!(found.candidates.is_empty());
+    let told: Vec<(&str, &str, bool)> = found
+        .others
+        .iter()
+        .map(|one| (one.name.as_str(), one.url.as_str(), one.paid))
+        .collect();
+    assert!(
+        told.contains(&("Apollo", "https://apollo.io", true)),
+        "{told:?}"
+    );
+    assert!(
+        told.contains(&("lead-finder", "https://github.com/a/leads", false)),
+        "{told:?}"
+    );
+    // Something was found, so it is not said that nothing was.
+    assert!(found.problems.is_empty(), "{:?}", found.problems);
+    // Claude searches the web itself.
+    assert!(!found.unsearched);
+}
+
+#[tokio::test]
+async fn with_nothing_to_search_the_web_with_that_is_said() {
+    let needs = [need("find leads", &[])];
+    let found = read_by("groq:llama", web(), &leads_judge(), &needs).await;
+    assert!(found.unsearched);
+    assert_eq!(found.candidates.len(), 1, "{:?}", found.problems);
+}
+
+#[tokio::test]
+async fn a_name_that_is_no_repository_is_passed_over_quietly() {
+    let mut judge = leads_judge();
+    judge.ideas = ideas(
+        &["lead generation"],
+        json!([named("Ghost", "no/such-repo", "", false)]),
+    );
+
+    let found = search(web(), &judge, &[need("find leads", &[])]).await;
+
+    assert_eq!(found.candidates.len(), 1);
+    assert!(found.problems.is_empty(), "{:?}", found.problems);
 }

@@ -40,6 +40,8 @@ export interface Description {
   browser: string[];
   /** Programs from GitHub the flow carries. */
   tools: ToolInfo[];
+  /** What a run would do without, such as a web search with no key. */
+  notes?: string[];
 }
 
 /** One line of a tool's setup, and what the app thinks of it. */
@@ -367,7 +369,7 @@ export interface ProviderStatus {
   reach: "program" | "server";
   /** For a program: whether it was found. */
   installed: boolean | null;
-  /** For Gemini, Codex and OpenCode: whether a sign-in file or key looks to be there. */
+  /** For Gemini and Codex: whether a sign-in file or key looks to be there. */
   signedIn: boolean | null;
   needsKey: boolean;
   hasKey: boolean;
@@ -380,7 +382,7 @@ export interface ProviderStatus {
 export type { ModelInfo };
 
 /** A program Noon can put on this computer for the person. */
-export type InstallKind = "claude" | "node" | "gemini" | "codex" | "opencode" | "ollama";
+export type InstallKind = "claude" | "node" | "gemini" | "codex" | "ollama";
 
 /** What installing one would do, shown before it is done. */
 export interface InstallPlan {
@@ -667,6 +669,12 @@ export const api = {
   publishFlow: (flow: Flow, folder: string, isPublic: boolean) =>
     invoke<Published>("github_publish", { flow, folder, public: isPublic }),
   openTokenPage: () => invoke<void>("open_token_page"),
+  /** Whether a Tavily key for searching the web is saved. The key never comes back. */
+  searchKeySaved: () => invoke<boolean>("search_key_state"),
+  searchKeySave: (key: string | null) => invoke<void>("search_key_save", { key }),
+  openSearchKeyPage: () => invoke<void>("open_search_key_page"),
+  /** Saves the flow of an approved plan that no card asked about. */
+  chatApprovePlan: (folder: string, file: string) => invoke<string>("chat_approve_plan", { folder, file }),
   openGithubLink: (url: string) => invoke<void>("open_github_link", { url }),
   searchSkills: (query: string) =>
     invoke<{ repos: RepoHit[]; official: string[] }>("search_skills", { query }),
@@ -744,7 +752,7 @@ export const api = {
   installStop: () => invoke<boolean>("install_stop"),
   /** Opens the program's own download page, for one that cannot be installed from here. */
   installPage: (kind: InstallKind) => invoke<void>("install_page", { kind }),
-  /** Opens a terminal with Gemini CLI, Codex CLI or OpenCode in it, to sign in once. */
+  /** Opens a terminal with Gemini CLI or Codex CLI in it, to sign in once. */
   installSignIn: (kind: InstallKind) => invoke<void>("install_sign_in", { kind }),
   onInstallLine: (handle: (progress: { kind: InstallKind; line: string }) => void) =>
     listen<{ kind: InstallKind; line: string }>("install", (event) => handle(event.payload)),

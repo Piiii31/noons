@@ -870,3 +870,74 @@ async fn going_on_in_a_conversation_that_is_gone_says_so() {
     );
     assert!(fake.requests().is_empty());
 }
+
+/// A list a service gives, with what each model costs.
+fn service_list() -> Reply {
+    Reply::Status(
+        200,
+        json!({"data": [
+            {"id": "a/cheap", "pricing": {"input": 0.5, "output": 2.0}, "context_length": 4000},
+            {"id": "a/gift", "pricing": {"input": 0, "output": 0}}
+        ]})
+        .to_string(),
+        None,
+    )
+}
+
+fn added() -> Provider {
+    Provider::from_id("custom.inferway").unwrap()
+}
+
+#[tokio::test]
+async fn a_model_of_an_added_service_costs_what_the_service_lists() {
+    let fake = serve(vec![service_list(), says("Done"), says("Again")]);
+    let engine = engine(&fake, added());
+    let dir = tempfile::tempdir().unwrap();
+    let ask = || request("custom.inferway:a/cheap", "Hi", dir.path());
+
+    let (result, _) = run(&engine, ask()).await;
+    let result = result.unwrap();
+    assert_eq!(result.text, "Done", "{result:?}");
+    // 10 read at $0.50 and 5 written at $2.00 a million.
+    assert!(
+        (result.cost_usd - 0.000015).abs() < 1e-12,
+        "{}",
+        result.cost_usd
+    );
+    // The list was asked for once, and is remembered.
+    let (again, _) = run(&engine, ask()).await;
+    assert_eq!(again.unwrap().text, "Again");
+    assert_eq!(fake.requests().len(), 3);
+    assert_eq!(fake.requests()[1]["model"], "a/cheap");
+}
+
+#[tokio::test]
+async fn a_model_whose_service_gives_no_price_is_counted_high() {
+    let fake = serve(vec![
+        Reply::Status(200, json!({"data": [{"id": "a/b"}]}).to_string(), None),
+        says("Done"),
+    ]);
+    let dir = tempfile::tempdir().unwrap();
+    let (result, _) = run(
+        &engine(&fake, added()),
+        request("custom.inferway:a/b", "Hi", dir.path()),
+    )
+    .await;
+    // $5 and $15 a million, so that a spending limit still holds.
+    let cost = result.unwrap().cost_usd;
+    assert!((cost - 0.000125).abs() < 1e-12, "{cost}");
+}
+
+#[tokio::test]
+async fn a_service_that_is_not_added_here_is_said_by_name() {
+    let engine = AgentEngine::new(Arc::new(|_| Some("test-key".to_string())));
+    let dir = tempfile::tempdir().unwrap();
+    let (result, _) = run(&engine, request("custom.elsewhere:a/b", "Hi", dir.path())).await;
+    let result = result.unwrap();
+    assert!(result.is_error);
+    assert!(
+        result.text.contains("a service called elsewhere") && result.text.contains("Settings"),
+        "{}",
+        result.text
+    );
+}

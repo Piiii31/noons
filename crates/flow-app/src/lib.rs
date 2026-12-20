@@ -12,6 +12,7 @@ mod conductor_http;
 mod connectors;
 mod create;
 mod data;
+mod discover;
 mod document;
 mod earlier;
 mod favorites;
@@ -27,6 +28,7 @@ mod links;
 mod mission;
 mod models;
 pub mod n8n;
+mod offered;
 mod pack;
 mod planner;
 mod profiles;
@@ -41,6 +43,7 @@ mod run;
 mod runs;
 pub mod saver;
 mod schedule;
+mod scout;
 mod settings;
 mod shelf;
 mod skills;
@@ -73,11 +76,14 @@ pub use create::{
     CreateError, CreateOptions, Need, Proposal, ProposeRequest, ProviderNote, Unlisted,
 };
 pub use data::data_dir;
+pub use discover::{add_found_skill, Discovery, Looked, OnHub};
 pub use document::{pin_skills, problems, read_flow, read_shared, write_flow};
 pub use favorites::{id_for, Favorite, Favorites};
 pub use files::{editable, inside, list_folder, make_folder, Entry, FileError};
 pub use finder::{add_skills, find_skills, skill_steps, Candidate, Pick, Reader, Search};
 pub use flow_agent::AnyEngine;
+/// What the web is searched with, when the person has a key for it.
+pub use flow_agent::Search as WebSearch;
 pub use github::{
     account, gist_file_name, is_github_link, publish_gist, Account, Api, GitHub, Published, Reply,
     TOKEN_PAGE,
@@ -91,6 +97,7 @@ pub use learned::{record_written, written_by_mission};
 pub use library::{Library, SavedFlow};
 pub use links::is_claude_link;
 pub use models::{reading_choices, reading_model, ModelList, ReadingChoices};
+pub use offered::Offered;
 pub use pack::{pack, read_brought, receive, BuiltFile, Pack, PackChoices, Received, Written};
 pub use planner::{Approved, PlanTurn, PlanView, Planner};
 pub use profiles::{Profile, ProfileError, Profiles, OWN_ACCOUNT};
@@ -103,7 +110,8 @@ pub use run::{
 pub use runs::{Runs, Sink, StartRun, Update};
 pub use saver::{find_python, python_candidates, Saver, SaverError, SAVER_PIN};
 pub use schedule::{NewSchedule, Schedule, ScheduleError, Schedules, When};
-pub use settings::{ModelCost, Settings, Spacing, TextSize, Theme};
+pub use scout::Elsewhere;
+pub use settings::{AddedService, ModelCost, Settings, Spacing, TextSize, Theme};
 pub use shelf::Shelf;
 pub use skills::available_skills;
 pub use store::{install_reviewed, list_repo, review, ListedSkill, Listing, Review, ReviewedSkill};
@@ -111,7 +119,7 @@ pub use system::{
     cron_line, crontab_with, crontab_without, launch_agent, task_xml, Job, Scheduler,
     SystemScheduler,
 };
-pub use takeover::{every_model, others_now, Others};
+pub use takeover::{every_model, offered_now, others_now, Others};
 pub use templates::{templates, Template};
 pub use token::{choose_token, clean_token, set_token, stored_token};
 pub use triggers::{FlowTrigger, NewTrigger, On, Start, TriggerError, Triggers, Watch};

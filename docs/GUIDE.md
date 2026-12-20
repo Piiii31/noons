@@ -32,8 +32,7 @@ list (a model that works, a working folder, your first run, and GitHub if you
 want it), four ways to start, your favorite flows, recent runs and templates.
 
 The first time, Home also shows a **Connect a model** card with every model you
-can use: Claude Code, Gemini, Codex and OpenCode (programs with their own
-sign-in), Ollama, LM Studio or another server on this computer, or a key for
+can use: Claude Code, Gemini and Codex (programs with their own sign-in), Ollama, LM Studio or another server on this computer, or a key for
 OpenAI, the Anthropic API, OpenRouter, DeepSeek, Groq or Mistral. Press one and
 it opens its own steps: install it, sign in, or paste a key, then **Test**.
 You do not need Claude Code. The card goes away once a model works and you have
@@ -66,11 +65,12 @@ In the app you can:
   text under your own speech settings;
 - build a flow from ready-made steps (writing or reviewing code, searching the
   web, working with files, working in parallel, asking for your approval), or
-  describe what you want, on the empty canvas or through **Create with
-  Claude**: pick the connectors it may use, and Claude plans the steps, picks a
-  model and how much each thinks, splits separate work into steps that run side
-  by side, and looks for skills on GitHub. It is told the connectors' names,
-  never their settings or keys. Nothing is installed or run until you approve;
+  describe what you want, on the empty canvas or through **Create with AI**.
+  Both open a new chat in Plan mode: whichever model answers plans the steps,
+  picks a model for each from the ones you have, splits separate work into steps
+  that run side by side, and looks for skills and ready-made programs on GitHub
+  and the web when the job needs one. You see the plan first. Press **Approve and go ahead**
+  and it saves the flow and carries on;
 - let a step use **helper agents** for many small jobs at once. It costs more.
   They show under the step while it runs, with what each is doing, and you can
   read each one's task and answer afterwards;
@@ -142,11 +142,14 @@ In the app you can:
 
 **One chat can build and look after several flows.** On **New**, a job with
 several parts becomes several flows and one that calls them. Before writing one,
-Noon looks at the flows you already have. Ask for a fix and it changes the flow
+Noon looks at the flows you already have. A step is only ever put on a model you
+have: asked to save any other, Noon refuses and names the closest ones. While a
+search or an install runs, the chat says what it is doing. Ask for a fix and it changes the flow
 that does that job, under the same name, keeps the version before in a `.old`
-folder beside it, and leaves the others alone. When a step needs a skill or a
-connector you do not have, it offers to look, shows you what it found, and adds
-it only after your yes. It can also set a flow to run on its own: at set times,
+folder beside it, and leaves the others alone. When a step needs a skill, a program or
+a connector you do not have, it offers to look, shows you what it found (the
+files, or the commands its setup runs), and adds it only after your yes. The
+first search in a chat asks too, because the search words go to GitHub and the web. It can also set a flow to run on its own: at set times,
 after another flow ends well (which hands on its result), or when a new file
 arrives in a folder (which hands over the file, while Noon is open). It asks you
 first every time. Such a run cannot stop to ask you anything, and you remove it
@@ -172,8 +175,8 @@ use by key (OpenAI, the Anthropic API, OpenRouter, DeepSeek, Groq, Mistral) can
 have several accounts too, in the part of Accounts called Other companies: name
 an account, paste its key, and mark the one steps run with. When one of them
 reaches a limit, the box that opens lets you carry on with another account of
-that company. Gemini, Codex and OpenCode sign in inside their own programs, so
-each keeps one account.
+that company. Gemini and Codex sign in inside their own programs, so each keeps
+one account.
 At the bottom of the menu, round logos show what Noon can work with: Claude Code
 first, then a logo for every other company or program that is set up and works.
 A green ring means it works; one that needs you is dimmed with a dashed ring.
@@ -227,9 +230,24 @@ A name with no prefix is Claude, so every older flow works as before.
 |---|---|---|
 | `gemini:` | Google's Gemini CLI | the CLI, installed, with a Google AI Studio key |
 | `codex:` | OpenAI's Codex CLI | the CLI, installed and signed in |
-| `opencode:` | [OpenCode](https://opencode.ai), which names a company and a model, as in `opencode:anthropic/claude-sonnet-4-5` | the CLI, installed and signed in |
 | `ollama:`, `lmstudio:`, `local:` | A server on your computer (or your network) | the server running; no key |
 | `openai:`, `anthropic:`, `openrouter:`, `deepseek:`, `groq:`, `mistral:` | The provider's API | an API key |
+| `custom.<name>:` | A service you added | its address and an API key |
+
+**Add any other service.** Many services offer many models behind one key, the
+way OpenRouter does, and Noon does not need to know them in advance. On
+**Settings > Other models**, press **Add a service** and give it a name, its
+address (its documentation shows it, often ending in `/v1`) and your key. Any
+service that speaks the OpenAI way works, and you can add as many as you like.
+Noon reads the model list, prices and sizes from the service itself, and marks a
+model free only when the list says it costs nothing. A free daily allowance that
+is not in the list shows as paid. Where a list gives no price, the model is
+counted at a high one, so your spending limits still hold. A flow that uses one
+says `custom.<name>:model`, so someone you share it with adds a service of the
+same name, or picks another model.
+
+Noon no longer works with OpenCode. A flow that names an `opencode:` model says so
+before it runs, and you pick another; a saved choice of one in Settings is let go.
 
 Set them up in the app, on **Settings > Other models** (the window a model is
 chosen in has **Add other models…**, which goes there). Each provider is a tile with
@@ -259,6 +277,18 @@ permissions as Claude steps do: a tool the step does not allow is refused and
 shown as a warning. Local models cost nothing; for the others it counts tokens
 against a price list, and the spending limits above apply.
 
+Claude, Gemini and Codex search the web on their own. For these
+servers and API providers, save a free [Tavily](https://tavily.com) key under
+**Settings > Other models**. It is kept in your computer's password store.
+Noon uses the same key when it looks for skills and programs, so that it can
+also tell you of paid services, and of programs GitHub's own search misses.
+Without the key, Claude searches the web itself when it is the model that reads
+them; with another model the web is not searched, and Noon says so. A search
+stops after about five minutes and keeps what it has read, so a slow model for
+searching skills, chosen in Settings, gives less than a quick one. A
+step still needs the `WebSearch` permission, and before a run Noon tells you
+which steps will work without searching if the key is missing.
+
 Models are not equally good at tools, and small and free ones are often poor at
 them, so the loop helps them. A number or a list that a model wrote as text is
 read as what it was meant to be, and a call that leaves out what a tool needs, or
@@ -271,7 +301,7 @@ model chip under the box, which opens the window every model is chosen in. A
 model Noon runs itself reads and searches the folder by itself, asks you
 before it changes a file, runs a command or opens a page, keeps a list of its own
 steps, can hand a wide search to a helper that only looks, and can load your skills
-when a job needs one. Gemini CLI, Codex CLI and OpenCode are only let to read by
+when a job needs one. Gemini CLI and Codex CLI are only let to read by
 themselves, since they cannot ask you from there. To write a file, run a command or
 work with your flows they ask Noon in words, and Noon does it under the same rules as
 for any model. Remote Control stays with Claude.
@@ -313,13 +343,13 @@ key in the chat. In **Plan** mode a model proposes its plan on a card with
 **Auto**, which for a model Noon runs itself means Noon's own list of
 safe things (reads and edits inside the folder, a few safe commands), and anything
 that deletes, sends, installs or reaches outside the folder still asks. For Gemini
-CLI, Codex CLI and OpenCode the plan card becomes a flow you can read first.
+CLI and Codex CLI the plan card becomes a flow you can read first.
 
 **Choosing a model is the same everywhere.** The model lists, in a step, in the
 chat and when you ask for a new flow, show the models of the providers you have
 set up, with their maker's mark. For OpenRouter they come from its own list, free
 ones and ones that can use tools first, each with a line such as "Free · Tools ·
-262k"; Gemini CLI, Codex and OpenCode list their free and paid ones too.
+262k"; Gemini CLI and Codex list their free and paid ones too.
 **Filter by price and maker…** narrows them down. Makers that have a
 logo in the app show it; the rest get a letter tile in a colour of their own, since
 the app does not download logos. When you ask for a new flow you choose the model
@@ -334,7 +364,7 @@ is chosen on the Skills screen, on the skill card in the chat, or in Settings.
 
 **What a model reads and writes** is said under its name, such as "Reads text and
 images · Writes text", where its maker or its provider's list says: OpenRouter,
-Mistral, Ollama and OpenCode say it, and Claude, Gemini and Codex are kept by
+Mistral and Ollama say it, and Claude, Gemini and Codex are kept by
 Noon from the makers' pages. Where nothing says, nothing is claimed. Type
 "images" in the search box to see the ones that can look at pictures. Mention a
 picture (`@screenshot.png`) to a model that reads only text and the chat warns you
@@ -350,7 +380,7 @@ yet.)
 
 A program that is missing can be installed from its tile: the window shows the
 exact command, runs it, and shows what it prints. It only does that for a short
-list of programs (Claude Code, Node.js, Gemini CLI, Codex CLI, OpenCode, Ollama).
+list of programs (Claude Code, Node.js, Gemini CLI, Codex CLI, Ollama).
 
 Keys are kept in your system's password store and are never sent to the app's
 window or written to a log. A key in an environment variable (`OPENAI_API_KEY`,
@@ -358,7 +388,7 @@ window or written to a log. A key in an environment variable (`OPENAI_API_KEY`,
 `MISTRAL_API_KEY`) is used when none is saved. A server that needs a key is only
 reached over `https`, except on your own computer.
 
-Not yet tried for real: Gemini CLI, Codex CLI and OpenCode (written from their
+Not yet tried for real: Gemini CLI and Codex CLI (written from their
 documentation and tested against stand-in programs), the installers (only on
 Windows, and never run for real in tests), any provider's live service (tested
 against a fake server, so a real OpenRouter key was never used here), the Remote
@@ -465,10 +495,13 @@ is safe, so read skills from people you do not know.
 Every install records the commit it came from. `remove` and `--force` only
 touch skills Noon installed.
 
-GitHub allows a limited number of anonymous requests. To raise the limit, set
-`GITHUB_TOKEN`, or save a token in the app under Settings. A saved token is kept
-in your system keychain, and the command line uses it too. On Linux that needs a
-secret service such as GNOME Keyring.
+Finding and installing need no GitHub account or token: these are public
+repositories. GitHub allows a limited number of requests without one, so when it
+asks for a wait Noon waits a little or reads the repository another way, and
+says so if it cannot. A token is only needed to publish a flow. One you have
+saved under Settings, or set as `GITHUB_TOKEN`, is still used. A saved token is
+kept in your system keychain, and the command line uses it too. On Linux that
+needs a secret service such as GNOME Keyring.
 
 ## A flow file
 

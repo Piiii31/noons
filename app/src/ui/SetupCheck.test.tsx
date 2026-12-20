@@ -48,8 +48,6 @@ describe("the New page", () => {
         folder="C:\\Users\\me\\FlowAgent"
         folderChosen={true}
         onPickFolder={() => {}}
-        githubReady={true}
-        onConnectGithub={() => {}}
         onOpenFile={() => {}}
         onCreate={() => {}}
         onCheck={() => {}}

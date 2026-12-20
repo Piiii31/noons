@@ -31,8 +31,13 @@ use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
 
 use crate::connectors::{fill_connectors, ready_connectors};
+use crate::create::{models_in, step_models};
+use crate::discover::{
+    needs_of, program_added, program_card, programs_said, skill_card, skills_said, Discovery,
+};
 use crate::document::{problems, read_flow, write_flow};
 use crate::earlier::{alike, alike_flows, listed, listed_flows, named, Earlier, ALIKE, MOST_FOUND};
+use crate::finder::Candidate;
 use crate::history::{History, RunStatus};
 use crate::learned::{
     keep_progress, progress_of, record_written, section, sum, with_section, Attempt,
@@ -41,11 +46,14 @@ use crate::library::{calls_of, Library, SavedFlow};
 use crate::mission::{
     check_id, check_words, made_from, Call, Done, Mission, Piece, Planned, Progress, Proposal,
 };
+use crate::offered::Offered;
+use crate::providers::search_note;
 use crate::rights::{rights_of, said};
 use crate::roles::{fill_roles, works_offline};
 use crate::runs::{Sink, StartRun, Update};
 use crate::schedule::{same_name, NewSchedule, Schedule, Schedules, When};
 use crate::settings::Settings;
+use crate::tools::{tools_dir, Progress as Telling, ToolCandidate};
 use crate::triggers::{NewTrigger, On, Triggers};
 
 /// How many flows run at once for one manager.
@@ -244,6 +252,14 @@ struct State {
     failures: BTreeMap<String, u32>,
     /// The files of the earlier missions that find_work has shown in this chat.
     seen: BTreeSet<PathBuf>,
+    /// What was found on GitHub in this chat, by the id it was listed with.
+    found_skills: BTreeMap<String, Candidate>,
+    found_programs: BTreeMap<String, ToolCandidate>,
+    /// What the person can use right now, when the app has said.
+    offered: Option<Offered>,
+    /// Whether there is a key for searching the web, and the model that runs Claude's steps
+    /// without Claude Code. `None` until the app has said.
+    search: Option<(bool, Option<String>)>,
 }
 
 struct Inner {
@@ -252,6 +268,8 @@ struct Inner {
     stop: Stop,
     changed: Changed,
     scheduling: Option<Scheduling>,
+    /// GitHub and its reading model, where skills and programs can be looked for.
+    discovery: Option<Arc<dyn Discovery>>,
     state: Mutex<State>,
     /// Held while a mission's file is read and written again, so that no change is lost.
     files: Mutex<()>,
@@ -275,6 +293,7 @@ impl Conductor {
                 stop,
                 changed,
                 scheduling: None,
+                discovery: None,
                 state: Mutex::new(State {
                     jobs: Vec::new(),
                     spent: 0.0,
@@ -284,6 +303,10 @@ impl Conductor {
                     mission: None,
                     failures: BTreeMap::new(),
                     seen: BTreeSet::new(),
+                    found_skills: BTreeMap::new(),
+                    found_programs: BTreeMap::new(),
+                    offered: None,
+                    search: None,
                 }),
                 files: Mutex::new(()),
                 over: watch::channel(0).0,
@@ -299,11 +322,41 @@ impl Conductor {
         self
     }
 
+    /// Lets the model look for skills and programs on GitHub, and add what the person says
+    /// yes to.
+    pub fn discovering(mut self, discovery: Arc<dyn Discovery>) -> Self {
+        let inner = Arc::get_mut(&mut self.inner).expect("not shared yet");
+        inner.discovery = Some(discovery);
+        self
+    }
+
     /// For tests: how long a call may wait for a flow.
     pub fn waiting_at_most(mut self, time: Duration) -> Self {
         let inner = Arc::get_mut(&mut self.inner).expect("not shared yet");
         inner.wait_most = time;
         self
+    }
+
+    /// What the person can use right now: the models a step may name, and what is asked
+    /// about when one is picked. Said again whenever it may have changed.
+    pub fn offer(&self, offered: Offered) {
+        self.lock().offered = Some(offered);
+    }
+
+    /// Whether Noon's own agent has a key to search the web with, so that a run can say
+    /// beforehand which of its steps will do without.
+    pub fn searching(&self, has_key: bool, stand_in: Option<String>) {
+        self.lock().search = Some((has_key, stand_in));
+    }
+
+    /// What the person agrees to when they run a flow whose steps cannot search.
+    fn without_search(&self, flow: &Flow) -> Option<Right> {
+        let (has_key, stand_in) = self.lock().search.clone()?;
+        let says = search_note(flow, has_key, stand_in.as_deref())?;
+        Some(Right {
+            key: format!("no-search:{}", flow.meta.name.to_lowercase()),
+            says,
+        })
     }
 
     /// The tools, for a conversation in this folder. The flows it starts use the token
@@ -316,6 +369,7 @@ impl Conductor {
             folder,
             hooked,
             asker: None,
+            teller: None,
         })
     }
 
@@ -333,6 +387,25 @@ impl Conductor {
             folder,
             hooked,
             asker: Some(asker),
+            teller: None,
+        })
+    }
+
+    /// The same, saying into the chat what a tool that takes a while is doing.
+    pub fn toolbox_telling(
+        &self,
+        folder: PathBuf,
+        hooked: Option<Hooked>,
+        asker: Asker,
+        teller: Telling,
+    ) -> Arc<dyn Toolbox> {
+        self.lock().failures.clear();
+        Arc::new(Hands {
+            conductor: self.clone(),
+            folder,
+            hooked,
+            asker: Some(asker),
+            teller: Some(teller),
         })
     }
 
@@ -370,6 +443,8 @@ impl Conductor {
         state.mission = None;
         state.failures.clear();
         state.seen.clear();
+        state.found_skills.clear();
+        state.found_programs.clear();
         state.jobs.retain(|t| !t.job.state.is_over());
     }
 
@@ -1372,6 +1447,8 @@ struct Hands {
     folder: PathBuf,
     hooked: Option<Hooked>,
     asker: Option<Asker>,
+    /// Where a long job says what it is doing.
+    teller: Option<Telling>,
 }
 
 impl std::fmt::Debug for Hands {
@@ -1617,6 +1694,7 @@ impl Hands {
                 list.join("\n- ")
             ));
         }
+        self.models_there(&flow)?;
         // A name that is taken is only replaced when that was asked for.
         match self.saved_as(&flow.meta.name) {
             Some(saved)
@@ -1631,6 +1709,31 @@ impl Hands {
             None => self.not_a_copy(&flow)?,
         }
         Ok((flow, whole))
+    }
+
+    /// Refuses a step put on a model the person does not have, unless the saved flow of this
+    /// name had that step on it already.
+    fn models_there(&self, flow: &Flow) -> Result<(), String> {
+        let had = self
+            .saved_as(&flow.meta.name)
+            .and_then(|saved| read_flow(Path::new(&saved.path)).ok())
+            .map(|old| step_models(&old))
+            .unwrap_or_default();
+        let wrong: Vec<String> = step_models(flow)
+            .into_iter()
+            .filter(|named| !had.contains(named))
+            .filter_map(|(step, model)| {
+                let why = self.not_offered(&model)?;
+                Some(format!("step {step}: {why}"))
+            })
+            .collect();
+        match wrong.is_empty() {
+            true => Ok(()),
+            false => Err(format!(
+                "the flow was not saved, because the person does not have some of its models:\n- {}\nCall list_models to see what is there",
+                wrong.join("\n- ")
+            )),
+        }
     }
 
     fn write(&self, input: &Value) -> ToolAnswer {
@@ -1738,6 +1841,102 @@ impl Hands {
         let mut rights = rights_of(whole);
         rights.retain(|r| !had.contains(&r.key));
         self.conductor.unallowed(rights)
+    }
+
+    fn not_offered(&self, model: &str) -> Option<String> {
+        let state = self.conductor.lock();
+        state.offered.as_ref()?.problem(model)
+    }
+
+    fn list_models(&self, input: &Value) -> ToolAnswer {
+        let state = self.conductor.lock();
+        let offered = state.offered.as_ref();
+        let offered = offered.ok_or("the list of models cannot be had from here")?;
+        let (job, search) = (text_of(input, "job"), text_of(input, "search"));
+        Ok(offered.said(job.as_deref(), search.as_deref()))
+    }
+
+    fn discovery(&self) -> Result<Arc<dyn Discovery>, String> {
+        let found = self.conductor.inner.discovery.clone();
+        found.ok_or_else(|| "GitHub cannot be searched from here".into())
+    }
+
+    /// What is done only with the person's yes, which someone has had to give by now.
+    fn only_allowed(&self, tool: &str, input: &Value) -> Result<(), String> {
+        match self.wants(tool, input).first() {
+            None => Ok(()),
+            Some(right) => Err(format!(
+                "the person has not allowed this: it would {}. It was not done",
+                right.says
+            )),
+        }
+    }
+
+    fn found_skill(&self, input: &Value) -> Result<Candidate, String> {
+        let id = text_of(input, "id").ok_or("`id` is needed: as find_skills listed it")?;
+        let found = self.conductor.lock().found_skills.get(&id).cloned();
+        found.ok_or_else(|| {
+            format!("nothing found has the id `{id}`. Look with find_skills first, and give an id as it lists it")
+        })
+    }
+
+    fn found_program(&self, input: &Value) -> Result<ToolCandidate, String> {
+        let id = text_of(input, "id").ok_or("`id` is needed: as find_programs listed it")?;
+        let found = self.conductor.lock().found_programs.get(&id).cloned();
+        found.ok_or_else(|| {
+            format!("nothing found has the id `{id}`. Look with find_programs first, and give an id as it lists it")
+        })
+    }
+
+    async fn find_skills(&self, input: &Value) -> ToolAnswer {
+        let needs = needs_of(input)?;
+        self.only_allowed("find_skills", input)?;
+        let search = self.discovery()?.skills(&needs, &self.telling()).await;
+        let mut state = self.conductor.lock();
+        for skill in &search.candidates {
+            state.found_skills.insert(skill.id.clone(), skill.clone());
+        }
+        drop(state);
+        Ok(skills_said(&self.folder, &needs, &search))
+    }
+
+    async fn find_programs(&self, input: &Value) -> ToolAnswer {
+        let needs = needs_of(input)?;
+        self.only_allowed("find_programs", input)?;
+        let search = self.discovery()?.programs(&needs, &self.telling()).await;
+        let mut state = self.conductor.lock();
+        for found in &search.candidates {
+            state.found_programs.insert(found.id.clone(), found.clone());
+        }
+        drop(state);
+        let tools = tools_dir(&self.conductor.inner.data);
+        Ok(programs_said(&tools, &needs, &search))
+    }
+
+    async fn add_skill(&self, input: &Value) -> ToolAnswer {
+        let skill = self.found_skill(input)?;
+        self.only_allowed("add_skill", input)?;
+        (self.telling())(format!("Downloading the skill {}", skill.name));
+        self.discovery()?.add_skill(&skill, &self.folder).await?;
+        Ok(format!(
+            "Added the skill {name}. A step follows it with `skills: [{name}]`.",
+            name = skill.name
+        ))
+    }
+
+    async fn add_program(&self, input: &Value) -> ToolAnswer {
+        let found = self.found_program(input)?;
+        self.only_allowed("add_program", input)?;
+        let tools = tools_dir(&self.conductor.inner.data);
+        self.discovery()?
+            .add_program(&found.tool, &tools, self.telling())
+            .await?;
+        Ok(program_added(&found.tool))
+    }
+
+    /// Where a long job says what it is doing.
+    fn telling(&self) -> Telling {
+        self.teller.clone().unwrap_or_else(|| Arc::new(|_| {}))
     }
 
     /// Asks the person about a call that wants more than they have allowed, when this can ask.
@@ -2278,6 +2477,18 @@ impl Hands {
             let worker: Worker = serde_json::from_value(worker.clone()).map_err(|e| {
                 format!("`worker` is not a flow's description, inputs, nodes and edges: {e}")
             })?;
+            let graph = Graph {
+                nodes: worker.nodes.clone(),
+                edges: worker.edges.clone(),
+            };
+            if let Some((step, why)) = models_in(&graph)
+                .into_iter()
+                .find_map(|(step, model)| Some((step, self.not_offered(&model)?)))
+            {
+                return Err(format!(
+                    "step {step}: {why}. Call list_models to see what is there"
+                ));
+            }
             mission.workers.insert(flow.clone(), worker);
         } else if !mission.workers.contains_key(&flow) {
             self.conductor.library().find(&flow).map_err(|e| {
@@ -2764,6 +2975,52 @@ impl Toolbox for Hands {
             &["name"],
             false,
         ));
+        if self.conductor.inner.discovery.is_some() {
+            let needs = json!({
+                "needs": { "type": "array", "items": { "type": "string" }, "description": "Each thing a step must be able to do, in a few English words, such as \"read pdf files\"" },
+            });
+            let id = |what: &str| json!({ "id": { "type": "string", "description": format!("The id of the {what}, as the search listed it") } });
+            tools.push(spec(
+                "find_skills",
+                "Looks for skills a step could follow: those installed on this computer first, then GitHub and the web. Look only when the job needs something that is not installed; the search words go to GitHub and the web, and the person is asked the first time. Nothing is installed.",
+                needs.clone(),
+                &["needs"],
+                true,
+            ));
+            tools.push(spec(
+                "find_programs",
+                "Looks for a ready-made program that does the job of a step, so that nobody builds it again: those installed on this computer first, then GitHub and the web, where paid services are told of too. Look only when a step needs more than a model and its tools can do. Nothing is installed.",
+                needs,
+                &["needs"],
+                true,
+            ));
+            tools.push(spec(
+                "add_skill",
+                "Adds a skill that find_skills listed to this folder, so that steps can name it in `skills`. The person sees where it is from and its files, and says yes first.",
+                id("skill"),
+                &["id"],
+                false,
+            ));
+            tools.push(spec(
+                "add_program",
+                "Installs a program that find_programs listed. The person sees what its setup runs on their computer, and says yes first. The answer says what to write into the flow.",
+                id("program"),
+                &["id"],
+                false,
+            ));
+        }
+        if self.conductor.lock().offered.is_some() {
+            tools.push(spec(
+                "list_models",
+                "Lists the models the person has, the best first for a job: what each costs, whether it uses tools and how much it reads. Call it before you name a model in a step.",
+                json!({
+                    "job": { "type": "string", "enum": ["tools", "simple"], "description": "`tools`: the step works with files, commands or the web. `simple`: it only reads and writes text" },
+                    "search": { "type": "string", "description": "Optional: words of a model's name" },
+                }),
+                &[],
+                true,
+            ));
+        }
         tools
     }
 
@@ -2771,7 +3028,11 @@ impl Toolbox for Hands {
         match name {
             "run_flow" | "start_flow" => text_of(input, "name")
                 .and_then(|name| self.conductor.whole(&name).ok())
-                .map(|flow| self.conductor.unallowed(rights_of(&flow)))
+                .map(|flow| {
+                    let mut rights = rights_of(&flow);
+                    rights.extend(self.conductor.without_search(&flow));
+                    self.conductor.unallowed(rights)
+                })
                 .unwrap_or_default(),
             "propose_mission" => self
                 .proposed(input)
@@ -2788,6 +3049,30 @@ impl Toolbox for Hands {
             "add_trigger" => self
                 .planned_trigger(input)
                 .map(|(_, rights)| self.conductor.unallowed(rights))
+                .unwrap_or_default(),
+            "find_skills" | "find_programs" => self.conductor.unallowed(vec![Right {
+                key: "search-github".into(),
+                says:
+                    "send your search words to GitHub and the web, to look for skills and programs"
+                        .into(),
+            }]),
+            "add_skill" => self
+                .found_skill(input)
+                .map(|skill| {
+                    self.conductor.unallowed(vec![Right {
+                        key: format!("add-skill:{}@{}", skill.id, skill.sha),
+                        says: skill_card(&skill),
+                    }])
+                })
+                .unwrap_or_default(),
+            "add_program" => self
+                .found_program(input)
+                .map(|found| {
+                    self.conductor.unallowed(vec![Right {
+                        key: format!("add-program:{}@{}", found.id, found.tool.git_ref),
+                        says: program_card(&found),
+                    }])
+                })
                 .unwrap_or_default(),
             "write_flow" if input["overwrite"].as_bool() == Some(true) => {
                 let library = self.conductor.library();
@@ -2811,6 +3096,10 @@ impl Toolbox for Hands {
             "add_trigger" => self.planned_trigger(input).err(),
             "propose_mission" => self.proposed(input).err(),
             "continue_mission" => self.kept(input).err(),
+            "find_skills" | "find_programs" => needs_of(input).err(),
+            "add_skill" => self.found_skill(input).err(),
+            "add_program" => self.found_program(input).err(),
+            "run_flow" | "start_flow" => text_of(input, "model").and_then(|m| self.not_offered(&m)),
             _ => None,
         }
     }
@@ -2852,6 +3141,11 @@ impl Toolbox for Hands {
                 "write_flow" => self.write(&input),
                 "schedule_flow" => self.schedule(&input),
                 "add_trigger" => self.add_trigger(&input),
+                "find_skills" => self.find_skills(&input).await,
+                "find_programs" => self.find_programs(&input).await,
+                "add_skill" => self.add_skill(&input).await,
+                "add_program" => self.add_program(&input).await,
+                "list_models" => self.list_models(&input),
                 "start_flow" => {
                     let job = self.start(&input)?;
                     Ok(format!(

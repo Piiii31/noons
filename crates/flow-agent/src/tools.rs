@@ -30,7 +30,53 @@ const LONGEST_COMMAND_TIME: Duration = Duration::from_secs(600);
 const SKIP: [&str; 3] = [".git", "node_modules", "target"];
 
 /// The built-in tools there are, in the order they are offered.
-pub const BUILT_IN: [&str; 7] = ["Read", "Write", "Edit", "Glob", "Grep", "Bash", "WebFetch"];
+pub const BUILT_IN: [&str; 8] = [
+    "Read",
+    "Write",
+    "Edit",
+    "Glob",
+    "Grep",
+    "Bash",
+    "WebFetch",
+    "WebSearch",
+];
+
+/// The service that searches the web for Noon's own agent, with the person's key.
+#[derive(Clone)]
+pub struct Search {
+    pub key: String,
+    pub address: String,
+}
+
+/// Where Tavily answers.
+const TAVILY: &str = "https://api.tavily.com";
+/// How many pages one search gives back, and how much of each.
+const MOST_RESULTS: usize = 6;
+const MOST_OF_RESULT: usize = 1_200;
+
+impl Search {
+    pub fn new(key: String) -> Self {
+        Search {
+            key,
+            address: TAVILY.into(),
+        }
+    }
+
+    /// The pages the search service has for `query`, as text, or why it has none.
+    /// It waits for the service, so it is not for a thread that must not wait.
+    pub fn ask(&self, query: &str) -> Result<String, String> {
+        asked(self, query)
+    }
+}
+
+// The key is never shown, not even while finding a fault.
+impl std::fmt::Debug for Search {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Search")
+            .field("address", &self.address)
+            .finish_non_exhaustive()
+    }
+}
 
 fn tool(name: &str, about: &str, properties: Value, required: &[&str]) -> Value {
     json!({
@@ -210,6 +256,12 @@ fn definition(name: &str) -> Value {
             }),
             &["command"],
         ),
+        "WebSearch" => tool(
+            "WebSearch",
+            "Searches the web and answers with the best pages: their names, addresses and a piece of each. Read a page in full with WebFetch.",
+            json!({ "query": { "type": "string", "description": "What to look for, in a few words" } }),
+            &["query"],
+        ),
         _ => tool(
             "WebFetch",
             "Fetches a web page and answers with its text.",
@@ -235,6 +287,18 @@ pub async fn run(rules: &Rules, name: &str, input: &Value) -> String {
     let name = name.to_string();
     match name.as_str() {
         "Bash" => bash(&rules, &input).await,
+        "WebSearch" => {
+            let query = input["query"].as_str().unwrap_or_default().to_string();
+            match rules.search() {
+                None => "Error: no search key is saved".into(),
+                Some(search) => {
+                    let search = search.clone();
+                    tokio::task::spawn_blocking(move || web_search(&search, &query))
+                        .await
+                        .unwrap_or_else(|e| format!("Error: {e}"))
+                }
+            }
+        }
         "WebFetch" => {
             let url = input["url"].as_str().unwrap_or_default().to_string();
             tokio::task::spawn_blocking(move || web_fetch(&url))
@@ -616,6 +680,66 @@ fn kill_tree(pid: u32) {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
+}
+
+fn web_search(search: &Search, query: &str) -> String {
+    asked(search, query).unwrap_or_else(|why| format!("Error: {why}"))
+}
+
+fn asked(search: &Search, query: &str) -> Result<String, String> {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .timeout_global(Some(Duration::from_secs(30)))
+        .user_agent("flowagent")
+        .build()
+        .into();
+    let asked = json!({ "query": query, "max_results": MOST_RESULTS, "search_depth": "basic" });
+    let sent = agent
+        .post(format!("{}/search", search.address))
+        .header("Authorization", format!("Bearer {}", search.key))
+        .header("Content-Type", "application/json")
+        .send(asked.to_string());
+    let mut response = match sent {
+        Ok(response) => response,
+        Err(e) => return Err(format!("the search did not answer: {e}")),
+    };
+    let status = response.status().as_u16();
+    if !(200..300).contains(&status) {
+        let why = match status {
+            401 | 403 => "the search key was not accepted",
+            429 | 432 | 433 => "the search key has no searches left for now",
+            _ => "the search did not work",
+        };
+        return Err(format!("{why} (the service answered {status})"));
+    }
+    let body = response
+        .body_mut()
+        .with_config()
+        .limit(1_000_000)
+        .read_to_string();
+    let found: Value = match body.map(|body| serde_json::from_str(&body)) {
+        Ok(Ok(found)) => found,
+        _ => return Err("the search answered something that could not be read".into()),
+    };
+    let pages: Vec<String> = found["results"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(MOST_RESULTS)
+        .map(|page| {
+            let text = |key: &str| page[key].as_str().unwrap_or_default().trim().to_string();
+            format!(
+                "{}\n{}\n{}",
+                text("title"),
+                text("url"),
+                clip(&text("content"), MOST_OF_RESULT)
+            )
+        })
+        .collect();
+    Ok(match pages.is_empty() {
+        true => "Nothing was found.".into(),
+        false => clip(&pages.join("\n\n"), MOST_OUTPUT),
+    })
 }
 
 fn web_fetch(url: &str) -> String {

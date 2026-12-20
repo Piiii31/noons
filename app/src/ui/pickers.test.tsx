@@ -27,11 +27,11 @@ describe("the models a step can be given", () => {
   });
 
   it("offers a program's own choice of model by its name, not as an empty one", () => {
-    const options = modelOptions(undefined, "", { opencode: ["", "anthropic/claude-sonnet-4-5"] });
-    const own = options.find((option) => option.value === "opencode:");
-    expect(own?.label).toBe("OpenCode's own default");
-    expect(own?.group).toBe("OpenCode");
-    expect(options.some((option) => option.value === "opencode:anthropic/claude-sonnet-4-5")).toBe(true);
+    const options = modelOptions(undefined, "", { gemini: ["", "gemini-2.5-pro"] });
+    const own = options.find((option) => option.value === "gemini:");
+    expect(own?.label).toBe("Gemini's own default");
+    expect(own?.group).toBe("Gemini");
+    expect(options.some((option) => option.value === "gemini:gemini-2.5-pro")).toBe(true);
   });
 
   it("says each model's cost in words, so a paid one is not chosen by mistake", () => {

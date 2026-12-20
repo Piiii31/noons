@@ -250,6 +250,22 @@ describe("a model that is paid by use, asked before it takes over", () => {
       ...patch,
     });
 
+  test("says when going on would send the chat off this computer", () => {
+    const html = draw(
+      swap({ input: { from: "qwen3", model: "sonnet", name: "Sonnet", why: "gone", leaves: true, paid: false } }),
+    );
+    expect(html).toContain("Go on with a model outside this computer?");
+    expect(html).toContain("sends this chat off your computer");
+    expect(html).not.toContain("charged");
+    expect(html).not.toContain("paid by use");
+  });
+
+  test("says both when it leaves this computer and is charged", () => {
+    const html = draw(swap({ input: { from: "qwen3", name: "GPT", why: "limit", leaves: true, paid: true } }));
+    expect(html).toContain("sends this chat off your computer");
+    expect(html).toContain("Each use of GPT is charged");
+  });
+
   test("says why, what it costs, and has two clear ways to answer", () => {
     const html = draw(swap());
     expect(html).toContain("Go on with a model that is paid by use?");

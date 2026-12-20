@@ -7,7 +7,7 @@ export type SetupId = "model" | "folder" | "run" | "github";
 export interface SetupInput {
   /** `null` while Claude Code is being checked. */
   claude: ClaudeStatus | null;
-  /** Whether a model from another provider (Gemini, Codex, OpenCode, a key, a local one) is ready. */
+  /** Whether a model from another provider (Gemini, Codex, a key, a local one) is ready. */
   otherModel?: boolean;
   /** Whether a working folder was chosen, rather than the one made for them. */
   folderChosen: boolean;
@@ -59,7 +59,7 @@ function modelStep(claude: SetupInput["claude"], otherModel = false): SetupStep 
   return step(
     false,
     "Connect a model",
-    `${WHY[claude.state]} Choose Claude Code, Gemini, Codex, OpenCode, a model on this computer or a key. There are free ways to start.`,
+    `${WHY[claude.state]} Choose Claude Code, Gemini, Codex, a model on this computer or a key. There are free ways to start.`,
     "Choose a model",
   );
 }
