@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { askWords, flowTool, type ChatItem } from "../flow/chat";
-import { draftWords, followUpWords, hasWork, workSummary, type Draft, type Noun } from "../flow/draft";
+import { draftWords, flowFileIn, followUpWords, hasWork, workSummary, type Draft, type Noun } from "../flow/draft";
 import { Answer } from "./Answer";
 import { Changes, useReplaced } from "./draft/Changes";
 import { Suggested } from "./draft/Suggested";
@@ -24,8 +24,13 @@ const words = (value: unknown) => (typeof value === "string" ? value : "");
 const piecesOf = (ask: Ask) =>
   Array.isArray(ask.input.pieces) ? (ask.input.pieces as Record<string, unknown>[]) : [];
 
+/** The flow a plan carries, and the words around it. */
+const plannedFlow = (ask: Ask) => (ask.tool === "ExitPlanMode" ? flowFileIn(words(ask.input.plan)) : null);
+
 /** The flow a question is about, when it is about one that can be drawn. */
 function sourceOf(ask: Ask): Source {
+  const planned = plannedFlow(ask);
+  if (planned) return { file: planned.file };
   const flow = flowTool(ask.tool);
   if (flow === "write_flow") return { file: words(ask.input.markdown) };
   if (flow === "propose_mission" && piecesOf(ask).length > 0) return { mission: ask.input };
@@ -107,6 +112,21 @@ function Detail({ ask, drawn }: { ask: Ask; drawn: Drawn }) {
   );
   const path = text("file_path") || text("notebook_path");
 
+  const planned = plannedFlow(ask);
+  if (planned) {
+    return (
+      <div className="ask-mission">
+        {planned.before && <Answer text={planned.before} />}
+        <Suggested
+          {...drawn}
+          noun="step"
+          wordsLabel="Read the whole file"
+          words={block(planned.file, "The flow file that will be saved")}
+        />
+        {planned.after && <Answer text={planned.after} />}
+      </div>
+    );
+  }
   if (ask.tool === "ExitPlanMode") {
     return (
       <div className="ask-text" tabIndex={0} aria-label="The plan">
@@ -249,7 +269,8 @@ export function PermissionCard(props: {
   const { before, draft } = suggestion;
   const noun: Noun = mission ? "piece" : "step";
   // A flow written over a saved one is read beside it while the question waits.
-  const overwrites = flowTool(ask.tool) === "write_flow" && ask.input.overwrite === true;
+  const planned = plan && plannedFlow(ask) !== null;
+  const overwrites = (flowTool(ask.tool) === "write_flow" && ask.input.overwrite === true) || planned;
   const replaced = useReplaced(overwrites && !ask.answer && before ? before.meta.name : null);
   /** Whether the person has changed or said something that is not sent. */
   const unsent = !ask.answer && !!props.onRevise && !!before && !!draft && hasWork(before, draft);
@@ -320,6 +341,7 @@ export function PermissionCard(props: {
       )}
       {plan && (
         <p className="hint">
+          {planned ? "Approving saves this flow in the folder. " : ""}
           {goesOn ? `${goesOn} ` : ""}To change the plan, press Change the plan and write what to change in the box
           below.
         </p>

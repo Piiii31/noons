@@ -3,11 +3,14 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use flow_app::chooser::{Candidate, Pays};
 use flow_app::n8n::{brief, read_text, Draft, Goal};
 use flow_app::tools::ToolPick;
-use flow_app::{CreateError, CreateOptions, Pick, PlanTurn, Planner};
+use flow_app::{CreateError, CreateOptions, Pick, PlanTurn, Planner, Standby};
 use flow_core::NodeKind;
-use flow_runner::{ClaudeEvent, ClaudeRequest, Engine, EngineError, NodeResult, Session};
+use flow_runner::{
+    split_model, ClaudeEvent, ClaudeRequest, Engine, EngineError, NodeResult, Session,
+};
 use serde_json::json;
 use skill_hub::Hub;
 use tokio::sync::mpsc::UnboundedSender;
@@ -55,6 +58,15 @@ impl Engine for Scripted {
         let text = self.answers.lock().unwrap().pop().expect("an answer");
         if text == "hang" {
             std::future::pending::<()>().await;
+        }
+        // `error:…` is a model that could not answer.
+        if let Some(why) = text.strip_prefix("error:") {
+            return Ok(NodeResult {
+                subtype: "error_during_execution".into(),
+                is_error: true,
+                text: why.into(),
+                ..Default::default()
+            });
         }
         let cost_usd = match reads_skills {
             true => 0.05,
@@ -513,4 +525,178 @@ async fn a_mix_claude_cannot_plan_leaves_the_plan_there_was() {
         .await
         .unwrap();
     assert_eq!(approved.flow.meta.name, "News");
+}
+
+/// The models that could take over, in this order.
+struct Others(Vec<Candidate>);
+
+fn others(models: &[(&str, Pays)]) -> Others {
+    Others(
+        models
+            .iter()
+            .map(|(model, pays)| Candidate {
+                model: model.to_string(),
+                provider: split_model(Some(model)).provider,
+                name: model.to_string(),
+                pays: *pays,
+                tools: Some(true),
+                context: None,
+                price: None,
+            })
+            .collect(),
+    )
+}
+
+impl Standby for Others {
+    async fn others(&self) -> Vec<Candidate> {
+        self.0.clone()
+    }
+
+    async fn shorter(&self, _model: &str, _text: &str) -> Option<String> {
+        None
+    }
+}
+
+const BUSY: &str = "error:openrouter rate limit reached (429). Try again later.";
+
+fn planned_by(model: &str, message: &str, restart: bool, folder: &Path) -> PlanTurn {
+    let mut turn = turn(message, restart, folder);
+    turn.options.model = model.into();
+    turn
+}
+
+#[tokio::test]
+async fn a_model_at_its_limit_hands_the_plan_to_one_that_costs_nothing_more() {
+    let folder = tempfile::tempdir().unwrap();
+    let engine = scripted(&[BUSY.into(), plan("one"), picks(&[])]);
+    let standby = others(&[
+        ("openai:gpt-5", Pays::PerUse),
+        ("ollama:qwen3", Pays::Local),
+    ]);
+    let said = Mutex::new(Vec::new());
+
+    let turn = planned_by("openrouter:x:free", "news please", true, folder.path());
+    let progress = |line: String| said.lock().unwrap().push(line);
+    let view = Planner::default()
+        .turn_with(turn, &engine, &hub(), &standby, &progress)
+        .await
+        .unwrap();
+
+    assert_eq!(view.summary, "one");
+    let asked = engine.asked();
+    assert_eq!(asked[1].model.as_deref(), Some("ollama:qwen3"));
+    assert!(matches!(asked[1].session, Session::New(_)));
+    let said = said.lock().unwrap().join("\n");
+    assert!(
+        said.contains("limit") && said.contains("ollama:qwen3"),
+        "{said}"
+    );
+}
+
+#[tokio::test]
+async fn a_model_paid_by_use_does_not_take_over_a_plan_on_its_own() {
+    let folder = tempfile::tempdir().unwrap();
+    let engine = scripted(&[BUSY.into()]);
+    let standby = others(&[("openai:gpt-5", Pays::PerUse)]);
+    let turn = planned_by("openrouter:x:free", "news please", true, folder.path());
+
+    let failed = Planner::default()
+        .turn_with(turn, &engine, &hub(), &standby, &|_| {})
+        .await;
+
+    let Err(CreateError::Claude(why)) = failed else {
+        panic!("{failed:?}");
+    };
+    assert!(why.contains("429") && why.contains("charged"), "{why}");
+    assert_eq!(engine.asked().len(), 1);
+}
+
+#[tokio::test]
+async fn the_model_that_takes_over_a_change_is_shown_the_plan() {
+    let folder = tempfile::tempdir().unwrap();
+    let engine = scripted(&[
+        plan("one"),
+        picks(&[]),
+        BUSY.into(),
+        plan("two"),
+        picks(&[]),
+    ]);
+    let standby = others(&[("ollama:qwen3", Pays::Local)]);
+    let planner = Planner::default();
+    let hub = hub();
+    let first = planned_by("openrouter:x:free", "news please", true, folder.path());
+    planner.turn(first, &engine, &hub, &|_| {}).await.unwrap();
+
+    let change = planned_by("openrouter:x:free", "make it shorter", false, folder.path());
+    let view = planner
+        .turn_with(change, &engine, &hub, &standby, &|_| {})
+        .await
+        .unwrap();
+
+    assert_eq!(view.summary, "two");
+    let asked = engine.asked();
+    let prompt = &asked[3].prompt;
+    assert!(prompt.contains("name: News"), "{prompt}");
+    assert!(prompt.contains("make it shorter"), "{prompt}");
+    assert!(matches!(asked[3].session, Session::New(_)));
+}
+
+#[tokio::test]
+async fn searching_again_looks_for_the_skills_without_planning_again() {
+    let folder = tempfile::tempdir().unwrap();
+    let engine = scripted(&[plan("one"), picks(&[("a", NEWS)])]);
+    let planner = Planner::default();
+    let mut limited = web();
+    limited.limited = true;
+    let first = planner
+        .turn(
+            turn("news please", true, folder.path()),
+            &engine,
+            &Hub::new(limited),
+            &|_| {},
+        )
+        .await
+        .unwrap();
+    assert!(first.search_failed);
+    assert!(
+        first
+            .problems
+            .iter()
+            .any(|p| p.starts_with("Looking for skills:")),
+        "{:?}",
+        first.problems
+    );
+
+    let again = planner
+        .search_again(
+            &engine,
+            &Hub::new(web()),
+            "claude-sonnet-5-5".into(),
+            &|_| {},
+        )
+        .await
+        .unwrap();
+
+    assert!(!again.search_failed, "{:?}", again.problems);
+    assert_eq!(again.summary, "one");
+    assert_eq!(again.picks.len(), 1);
+    // Planned once: the only other call was the reader's, on the model asked for.
+    let asked = engine.asked();
+    assert_eq!(asked.len(), 2);
+    assert_eq!(asked[1].model.as_deref(), Some("claude-sonnet-5-5"));
+    // What was found this time is what can be approved.
+    planner
+        .approve(&Hub::new(web()), &again.picks, false)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn there_is_nothing_to_search_again_before_a_plan() {
+    let engine = scripted(&[]);
+    let said = Planner::default()
+        .search_again(&engine, &Hub::new(web()), "haiku".into(), &|_| {})
+        .await
+        .unwrap_err();
+    assert!(matches!(said, CreateError::NoPlan), "{said}");
 }

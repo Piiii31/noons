@@ -105,6 +105,15 @@ impl Converse for Fake {
             let names = found.map(|e| e.unwrap().file_name().into_string().unwrap());
             self.ours.lock().unwrap().extend(names);
         }
+        // Noon's own agent says it in a result, not as an error of the program.
+        if req.message == "forgot" && matches!(req.session, Session::Resume(_)) {
+            return Ok(NodeResult {
+                subtype: "error_during_execution".into(),
+                is_error: true,
+                text: "No conversation found with session ID: x".into(),
+                ..Default::default()
+            });
+        }
         if req.message == "lost" && matches!(req.session, Session::Resume(_)) {
             return Err(EngineError::NoResult {
                 code: Some(1),
@@ -117,6 +126,7 @@ impl Converse for Fake {
             let (tool, input) = match kind {
                 "flow" => ("mcp__noon__run_flow", json!({ "name": what })),
                 "save" => ("mcp__noon__write_flow", json!({ "markdown": what })),
+                "plan" => ("ExitPlanMode", json!({ "plan": what })),
                 "mission" => ("mcp__noon__propose_mission", json!({ "name": what })),
                 "write" => (
                     "Write",
@@ -213,6 +223,15 @@ impl Converse for Fake {
         }
         Ok(())
     }
+}
+
+/// A message without the line that says the mode, which every message has.
+fn besides_mode(message: &str) -> String {
+    let parts: Vec<&str> = message
+        .split("\n\n---\n\n")
+        .filter(|part| !part.starts_with("Noon's mode now:"))
+        .collect();
+    parts.join("\n\n---\n\n")
 }
 
 fn message(folder: &Path, text: &str) -> ChatMessage {
@@ -515,10 +534,80 @@ async fn the_folders_notes_are_given_once_at_the_start() {
     let requests = claude.requests.lock().unwrap();
     assert!(requests[0].message.contains("Indent with tabs."));
     assert!(requests[0].message.ends_with("hi"));
-    assert_eq!(
-        requests[1].message, "again",
+    assert!(
+        !requests[1].message.contains("Indent with tabs."),
         "the conversation has them already"
     );
+    assert!(requests[1].message.ends_with("again"));
+}
+
+#[tokio::test]
+async fn every_message_says_the_mode_it_is_sent_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let (chat, claude) = (Chat::default(), Fake::default());
+
+    for (text, mode) in [("plan it", ChatMode::Plan), ("do it", ChatMode::Auto)] {
+        let mut said = message(dir.path(), text);
+        said.mode = mode;
+        turn(&chat, &claude, said, NO).await;
+    }
+
+    let requests = claude.requests.lock().unwrap();
+    assert!(
+        requests[0].message.contains("Noon's mode now: Plan."),
+        "{}",
+        requests[0].message
+    );
+    // What was said of an earlier mode no longer holds.
+    assert!(
+        requests[1]
+            .message
+            .contains("Noon's mode now: Auto. Plan mode is off."),
+        "{}",
+        requests[1].message
+    );
+    assert!(!requests[1].message.contains("mode now: Plan"));
+    assert!(requests[1].message.ends_with("do it"));
+}
+
+#[tokio::test]
+async fn the_mode_is_named_as_the_menu_names_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (chat, claude) = (Chat::default(), Fake::default());
+
+    // A model that says "switch to Manual" has to name something the person can find.
+    for (mode, name) in [(ChatMode::Ask, "Manual"), (ChatMode::Edits, "Accept edits")] {
+        let mut said = message(dir.path(), "do it");
+        said.mode = mode;
+        turn(&chat, &claude, said, NO).await;
+        let requests = claude.requests.lock().unwrap();
+        let sent = &requests.last().unwrap().message;
+        assert!(
+            sent.contains(&format!("Noon's mode now: {name}. Plan mode is off.")),
+            "{sent}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_program_whose_own_tools_only_read_is_told_that_is_not_plan_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    for (model, mode, told) in [
+        ("opencode:opencode/big-pickle", ChatMode::Ask, true),
+        ("codex:gpt-5-codex", ChatMode::Edits, true),
+        ("gemini:gemini-2.5-pro", ChatMode::Auto, true),
+        ("gemini:gemini-2.5-pro", ChatMode::Plan, false),
+        ("ollama:llama3", ChatMode::Ask, false),
+        ("opus", ChatMode::Ask, false),
+    ] {
+        let (chat, claude) = (Chat::default(), Fake::default());
+        let mut said = message(dir.path(), "hi");
+        (said.model, said.mode) = (Some(model.into()), mode);
+        turn(&chat, &claude, said, NO).await;
+        let requests = claude.requests.lock().unwrap();
+        let has = requests[0].message.contains("which is not plan mode");
+        assert_eq!(has, told, "{model} {mode:?}: {}", requests[0].message);
+    }
 }
 
 const OPEN: &str = "---\nflowagent: 1\nname: Morning news\nbudget_usd: 7.5\n---\n# Morning news\n\n```flow\nnodes:\n  - { id: gather, type: agent, prompt: gather the news }\nedges: []\n```\n";
@@ -594,7 +683,7 @@ async fn the_open_flow_is_told_once_and_again_when_it_changes() {
     assert!(said(1).contains("`gather`"), "{}", said(1));
     assert!(!said(1).contains("Morning news"), "{}", said(1));
     assert!(said(2).contains("gather good news"), "{}", said(2));
-    assert_eq!(said(3), "same");
+    assert_eq!(besides_mode(said(3)), "same");
 }
 
 #[tokio::test]
@@ -627,7 +716,7 @@ async fn a_model_with_no_skill_tool_gets_the_guide_in_the_message_once() {
     assert!(!said(0).contains("load the skill"), "{}", said(0));
     assert!(said(0).contains("name: Morning news"));
     assert!(said(0).ends_with("what is this?"));
-    assert_eq!(said(1), "and?");
+    assert_eq!(besides_mode(said(1)), "and?");
 }
 
 #[tokio::test]
@@ -657,7 +746,7 @@ async fn every_model_is_told_what_flowagent_is_at_the_start_and_not_again() {
         );
         assert!(said(0).contains("name: Morning news"), "{model}");
         assert!(said(0).ends_with("what is this?"), "{model}");
-        assert_eq!(said(1), "and?", "{model}");
+        assert_eq!(besides_mode(said(1)), "and?", "{model}");
     }
 }
 
@@ -1309,7 +1398,7 @@ async fn whoever_has_the_flow_tools_is_told_which_skills_a_step_may_use() {
             "{model}: {}",
             said(0)
         );
-        assert_eq!(said(1), "and?", "{model}");
+        assert_eq!(besides_mode(said(1)), "and?", "{model}");
     }
 }
 
@@ -1448,7 +1537,7 @@ async fn a_new_chat_is_told_which_connectors_are_ready_and_which_to_ask_for() {
     );
     assert!(first.contains("notion"), "{first}");
     assert!(!first.contains("- notion"), "{first}");
-    assert_eq!(requests[1].message, "and again");
+    assert_eq!(besides_mode(&requests[1].message), "and again");
 }
 
 #[tokio::test]
@@ -1468,7 +1557,7 @@ async fn a_chat_with_flow_tools_is_told_what_is_saved_in_the_folder() {
     let first = requests[0].message.as_str();
     assert!(first.contains("Flows saved in this folder"), "{first}");
     assert!(first.contains("- Bakery page: Writes the page"), "{first}");
-    assert_eq!(requests[1].message, "and again");
+    assert_eq!(besides_mode(&requests[1].message), "and again");
 }
 
 #[tokio::test]
@@ -1971,4 +2060,196 @@ async fn the_flows_a_chat_wrote_or_ran_are_the_ones_it_can_share() {
     let names: Vec<&str> = found.iter().map(|one| one.name.as_str()).collect();
     assert_eq!(names, ["Made", "Ran", "Plan"]);
     assert!(chat.flows("no such chat", &library, dir.path()).is_empty());
+}
+
+#[tokio::test]
+async fn after_a_stop_a_model_of_another_maker_is_given_what_was_said() {
+    let dir = tempfile::tempdir().unwrap();
+    let (chat, claude) = (Chat::default(), Fake::default());
+
+    turn(&chat, &claude, message(dir.path(), "hang"), NO).await;
+    let next = with_model(dir.path(), "go on", "ollama:qwen3");
+    turn(&chat, &claude, next, NO).await;
+
+    // Claude's session is no use to another maker's model: it begins its own.
+    assert!(
+        matches!(claude.sessions()[1], Session::New(_)),
+        "{:?}",
+        claude.sessions()
+    );
+    let carried = told(&claude, 1);
+    assert!(carried.contains("hang"), "{carried}");
+}
+
+#[tokio::test]
+async fn a_conversation_noon_no_longer_has_is_started_again_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let (chat, claude) = (Chat::default(), Fake::default());
+
+    turn(&chat, &claude, message(dir.path(), "hi"), NO).await;
+    let updates = turn(&chat, &claude, message(dir.path(), "forgot"), NO).await;
+
+    assert_eq!(done(&updates).1, None);
+    assert!(matches!(claude.sessions().last(), Some(Session::New(_))));
+}
+
+/// A toolbox that notes the planned flows it is given to keep. A flow that says `broken`
+/// cannot be saved, and `the same` is one it has already.
+#[derive(Debug, Default)]
+struct Keeping {
+    kept: Mutex<Vec<String>>,
+}
+
+impl Toolbox for Keeping {
+    fn tools(&self) -> Vec<ToolSpec> {
+        Vec::new()
+    }
+
+    fn refuses(&self, name: &str, input: &serde_json::Value) -> Option<String> {
+        let text = input["markdown"].as_str().unwrap_or_default();
+        (name == "write_flow" && text.contains("broken")).then(|| "the flow is not valid".into())
+    }
+
+    fn changes_nothing(&self, name: &str, input: &serde_json::Value) -> bool {
+        name == "write_flow" && input["markdown"] == "the same"
+    }
+
+    fn save_plan(&self, markdown: &str) -> Option<ToolAnswer> {
+        self.kept.lock().unwrap().push(markdown.to_string());
+        Some(Ok("Saved".into()))
+    }
+
+    fn call<'a>(
+        &'a self,
+        _name: &'a str,
+        _input: serde_json::Value,
+    ) -> Pin<Box<dyn Future<Output = ToolAnswer> + Send + 'a>> {
+        Box::pin(async { Err("not used".into()) })
+    }
+}
+
+const PLANNED: &str = "---\nflowagent: 1\nname: Report\n---\n# Report\n\n```flow\nnodes:\n  - { id: a, type: agent, prompt: write }\nedges: []\n```";
+
+fn planning(folder: &Path, plan: &str, tools: &Arc<Keeping>) -> ChatMessage {
+    ChatMessage {
+        toolbox: Some(tools.clone()),
+        mode: ChatMode::Plan,
+        ..message(folder, &format!("plan:{plan}"))
+    }
+}
+
+#[tokio::test]
+async fn the_flow_in_a_plan_is_saved_only_when_the_plan_is_approved() {
+    let dir = tempfile::tempdir().unwrap();
+    let (chat, claude) = (Chat::default(), Fake::default());
+    let tools = Arc::new(Keeping::default());
+    let plan = format!("I will write a report.\n\n{PLANNED}\n\nThat is the plan.");
+
+    turn(&chat, &claude, planning(dir.path(), &plan, &tools), NO).await;
+    assert!(tools.kept.lock().unwrap().is_empty());
+
+    turn(&chat, &claude, planning(dir.path(), &plan, &tools), YES).await;
+    // The flow alone, without the words around it.
+    assert_eq!(*tools.kept.lock().unwrap(), [PLANNED]);
+}
+
+#[tokio::test]
+async fn a_plan_with_a_flow_that_cannot_be_saved_goes_back_without_asking() {
+    let dir = tempfile::tempdir().unwrap();
+    let (chat, claude) = (Chat::default(), Fake::default());
+    let tools = Arc::new(Keeping::default());
+    let plan = PLANNED.replace("prompt: write", "prompt: broken");
+
+    let seen = turn(&chat, &claude, planning(dir.path(), &plan, &tools), YES).await;
+
+    assert!(!seen.iter().any(|u| matches!(u, ChatUpdate::Ask { .. })));
+    let replies = claude.replies.lock().unwrap();
+    let [Reply::Deny(why)] = replies.as_slice() else {
+        panic!("{replies:?}");
+    };
+    assert!(why.contains("the flow is not valid"), "{why}");
+}
+
+#[tokio::test]
+async fn what_the_person_changed_in_a_planned_flow_goes_back_to_the_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let (chat, claude) = (Chat::default(), Fake::default());
+    let tools = Arc::new(Keeping::default());
+
+    let ask = planning(dir.path(), PLANNED, &tools);
+    assert!(sent_back(&chat, &claude, ask, "`a` now reads: Shorter").await);
+    {
+        let replies = claude.replies.lock().unwrap();
+        let [Reply::Revise(words)] = replies.as_slice() else {
+            panic!("{replies:?}");
+        };
+        assert!(words.contains("`a` now reads: Shorter"), "{words}");
+        assert!(words.contains("ExitPlanMode"), "{words}");
+    }
+    assert!(tools.kept.lock().unwrap().is_empty());
+
+    // A plan in words alone has no picture to change.
+    let ask = planning(dir.path(), "Just look around.", &tools);
+    assert!(!sent_back(&chat, &claude, ask, "shorter").await);
+}
+
+#[tokio::test]
+async fn writing_a_flow_that_changes_nothing_asks_nobody() {
+    let dir = tempfile::tempdir().unwrap();
+    let (chat, claude) = (Chat::default(), Fake::default());
+    let ask = ChatMessage {
+        toolbox: Some(Arc::new(Keeping::default())),
+        ..message(dir.path(), "save:the same")
+    };
+
+    let seen = turn(&chat, &claude, ask, NO).await;
+
+    assert!(!seen.iter().any(|u| matches!(u, ChatUpdate::Ask { .. })));
+    assert_eq!(*claude.replies.lock().unwrap(), [Reply::Allow]);
+}
+
+#[tokio::test]
+async fn in_plan_mode_a_model_with_flow_tools_is_told_to_plan_as_a_flow() {
+    let dir = tempfile::tempdir().unwrap();
+    let (chat, claude) = (Chat::default(), Fake::default());
+    let tools = Arc::new(Keeping::default());
+    let said = |claude: &Fake| {
+        claude
+            .requests
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .message
+            .clone()
+    };
+
+    turn(&chat, &claude, planning(dir.path(), "x", &tools), NO).await;
+    assert!(
+        said(&claude).contains("make the plan a flow"),
+        "{}",
+        said(&claude)
+    );
+
+    // Only while planning, and only where there are flows to plan with.
+    let asking = ChatMessage {
+        toolbox: Some(tools.clone()),
+        ..message(dir.path(), "hello")
+    };
+    turn(&chat, &claude, asking, NO).await;
+    assert!(
+        !said(&claude).contains("make the plan a flow"),
+        "{}",
+        said(&claude)
+    );
+    let bare = ChatMessage {
+        mode: ChatMode::Plan,
+        ..message(dir.path(), "hello")
+    };
+    turn(&chat, &claude, bare, NO).await;
+    assert!(
+        !said(&claude).contains("make the plan a flow"),
+        "{}",
+        said(&claude)
+    );
 }

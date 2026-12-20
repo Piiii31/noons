@@ -341,6 +341,9 @@ impl AnyChat {
     /// only let to read, whatever the person has allowed. What changes a file or runs a
     /// command, and Noon's flow tools, it asks Noon for in words, under the same rules as
     /// every other model.
+    ///
+    /// OpenCode can be held to reading without being told that it is planning, which the
+    /// other two cannot: theirs is the planning mode, or a sandbox they are told of.
     async fn program(
         &self,
         req: ChatRequest,
@@ -354,7 +357,10 @@ impl AnyChat {
             effort: req.effort.clone(),
             cwd: req.cwd.clone(),
             session: req.session.clone(),
-            mode: StepMode::Plan,
+            mode: match provider {
+                Provider::OpenCode if req.mode != ChatMode::Plan => StepMode::Safe,
+                _ => StepMode::Plan,
+            },
             restricted: true,
             ..Default::default()
         };

@@ -10,16 +10,22 @@ export type Which = "all" | "succeeded" | "failed" | "cancelled" | "scheduled";
  * because it kept its conversation: it carries on in it, even when no step before it
  * finished. Otherwise a failed or stopped run goes on after the steps it can keep.
  */
-export function continueAt(run: RunRecord): { step: string; limit: boolean } | null {
+export function continueAt(run: RunRecord): { step: string; limit: boolean; keeps: number } | null {
   if (run.status === "succeeded" || run.status === "running") return null;
+  const keeps = run.nodes.filter((node) => node.status === "done" && node.fingerprint).length;
   const cut = run.nodes.find((node) => node.status !== "done" && node.limit);
-  if (cut) return { step: cut.id, limit: true };
+  if (cut) return { step: cut.id, limit: true, keeps };
   if (run.status !== "failed" && run.status !== "cancelled") return null;
-  const step = resumeFrom(
-    run.nodes.map(({ id, status, fingerprint }) => ({ id, status, keepable: !!fingerprint })),
-  );
-  return step ? { step, limit: false } : null;
+  const step =
+    resumeFrom(run.nodes.map(({ id, status, fingerprint }) => ({ id, status, keepable: !!fingerprint }))) ??
+    // Cut off before anything finished: its conversation is still there to go on in.
+    run.nodes.find((node) => node.status !== "done" && node.session)?.id;
+  return step ? { step, limit: false, keeps } : null;
 }
+
+/** What the button that goes on with a run says. */
+export const resumeLabel = (keeps: number) =>
+  keeps ? `Resume (keeps ${keeps} finished step${keeps === 1 ? "" : "s"})` : "Resume";
 
 const STARTED: Partial<Record<RunRecord["trigger"], string>> = {
   scheduled: "scheduled",

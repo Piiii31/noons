@@ -228,6 +228,7 @@ fn main() -> ExitCode {
             commands::create_propose,
             commands::n8n_plan,
             commands::create_cancel,
+            commands::create_search_again,
             commands::create_approve,
             commands::connector_read,
             commands::connector_find,

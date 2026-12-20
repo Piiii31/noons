@@ -13,7 +13,14 @@ fn main() {
     let mut prompt = String::new();
     let _ = std::io::stdin().read_to_string(&mut prompt);
     if let Ok(path) = std::env::var("FAKE_CLI_LOG") {
-        let _ = std::fs::write(path, format!("{}\n---\n{prompt}", args.join("\n")));
+        let mut given = args.join("\n");
+        if let Ok(config) = std::env::var("OPENCODE_CONFIG_CONTENT") {
+            given.push_str(&format!("\nenv {}", config.replace('\n', " ")));
+        }
+        if let Ok(pwd) = std::env::var("PWD") {
+            given.push_str(&format!("\npwd {pwd}"));
+        }
+        let _ = std::fs::write(path, format!("{given}\n---\n{prompt}"));
     }
     let codex = args.first().is_some_and(|a| a == "exec");
     let opencode = args.first().is_some_and(|a| a == "run");

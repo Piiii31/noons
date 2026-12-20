@@ -3,6 +3,16 @@
 
 export type JobState = "running" | "paused" | "succeeded" | "failed" | "stopped";
 
+/** A step of a flow that waits for the person: a checkpoint, or a plan to check. */
+export interface JobAsk {
+  node: string;
+  message: string;
+  /** What the next step receives, which the person may change. */
+  input: string;
+  /** `input` is the step's own plan. */
+  plan: boolean;
+}
+
 export interface FlowJob {
   /** The run's id. */
   id: string;
@@ -22,6 +32,8 @@ export interface FlowJob {
   started: number;
   /** The piece of the mission this is, when it is one. */
   piece?: string;
+  /** The steps waiting for the person, oldest first. */
+  asks?: JobAsk[];
 }
 
 export const JOB_STATE: Record<JobState, string> = {

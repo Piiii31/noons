@@ -2,7 +2,7 @@ import { useCallback, useContext, useEffect, useMemo, useState, type FormEvent }
 import { api, type RunRecord } from "../api";
 import { ago, money, shortTokens } from "../flow/form";
 import { helperWords } from "../flow/helpers";
-import { continueAt, filterRuns, isLocked, runCounts, runLabel, toggled, type Which, startedBy } from "../flow/runs";
+import { continueAt, filterRuns, isLocked, resumeLabel, runCounts, runLabel, toggled, type Which, startedBy } from "../flow/runs";
 import { Dialog } from "../ui/Dialog";
 import { Developer } from "../ui/developer";
 import { Given } from "../ui/Given";
@@ -412,11 +412,7 @@ export function Details({
               <button
                 type="button"
                 className="btn btn-small btn-primary"
-                title={
-                  next.limit
-                    ? "Goes on where the limit stopped it. Nothing that was done is done again."
-                    : undefined
-                }
+                title={`Goes on from ${next.step}. Finished steps that have not changed are not done again.`}
                 onClick={() =>
                   onRunAgain(run, run.inputs, {
                     run: run.id,
@@ -426,7 +422,7 @@ export function Details({
                   })
                 }
               >
-                {next.limit ? "Continue" : "Run again from"} {next.step}
+                {resumeLabel(next.keeps)}
               </button>
             )}
             <button
@@ -434,7 +430,7 @@ export function Details({
               className="btn btn-small"
               onClick={() => onRunAgain(run, run.inputs)}
             >
-              Run again
+              {next ? "Start over" : "Run again"}
             </button>
           </>
         ) : (

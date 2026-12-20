@@ -67,11 +67,12 @@ export function TokenSaver({ on, onChange }: { on: boolean; onChange: (on: boole
       {asking === "on" && (
         <Dialog
           title="Turn on the token saver?"
-          onClose={busy ? undefined : () => setAsking(null)}
+          // What is being fetched goes on when this is closed.
+          onClose={() => setAsking(null)}
           actions={
             <>
-              <button type="button" className="btn" disabled={busy} onClick={() => setAsking(null)}>
-                Cancel
+              <button type="button" className="btn" onClick={() => setAsking(null)}>
+                {busy ? "Close" : "Cancel"}
               </button>
               <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void turnOn()}>
                 {busy ? "Getting it ready…" : "Turn on"}

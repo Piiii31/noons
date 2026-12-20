@@ -2,7 +2,7 @@ import { Tabs } from "@base-ui/react/tabs";
 import { useContext, useEffect, useRef, useState } from "react";
 import { api, type RunRecord } from "../api";
 import { ago, fileName, money, readable, shortTokens } from "../flow/form";
-import { startedBy } from "../flow/runs";
+import { resumeLabel, startedBy } from "../flow/runs";
 import { meterOf } from "../flow/spending";
 import { continueStep, errorDetails, explain, finalSteps, progress, type Fix } from "../flow/result";
 import type { LogLine, NodeRun, RunState } from "../flow/runState";
@@ -331,18 +331,14 @@ function Result(props: Props & { run: RunState }) {
             <button
               type="button"
               className="btn btn-small btn-primary"
-              title={
-                next.limit
-                  ? "Goes on where the limit stopped it. Nothing that was done is done again."
-                  : undefined
-              }
+              title={`Goes on from ${next.step}. Finished steps that have not changed are not done again.`}
               onClick={() => props.onResume(next.step)}
             >
-              {next.limit ? "Continue" : "Run again from"} {next.step}
+              {resumeLabel(next.keeps)}
             </button>
           )}
           <button type="button" className="btn btn-small" onClick={onRunAgain}>
-            Run again
+            {next ? "Start over" : "Run again"}
           </button>
           <button type="button" className="btn btn-small" onClick={onShare}>
             Share flow

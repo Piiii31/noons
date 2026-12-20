@@ -51,3 +51,16 @@ describe("a run can be returned to", () => {
     expect(html).toContain("from before flows were kept with runs");
   });
 });
+
+describe("a run that stopped part way", () => {
+  const nodes = [
+    { id: "a", status: "done", fingerprint: "x", warnings: [], output: "", runs: 1, cost_usd: 0, error: null },
+    { id: "b", status: "failed", warnings: [], output: "", runs: 1, cost_usd: 0, error: "no" },
+  ] as unknown as RunRecord["nodes"];
+
+  it("is resumed, keeping what it finished, or started over", () => {
+    const html = page({ status: "failed", text: "the flow", nodes });
+    expect(html).toContain("Resume (keeps 1 finished step)");
+    expect(html).toContain("Start over");
+  });
+});

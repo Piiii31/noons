@@ -27,7 +27,7 @@ use crate::permit::{Rules, Verdict};
 use crate::pictures;
 use crate::price::Prices;
 use crate::probe::{explain_model, tools_refused, ModelInfo};
-use crate::repair::{repair_json, written_calls};
+use crate::repair::{known_name, repair_json, written_calls};
 use crate::skills;
 use crate::tools::{self, BUILT_IN};
 use crate::wire::{self, Ask, Call, Turn, Usage, WireError};
@@ -40,6 +40,14 @@ pub(crate) const MOST_TURNS: u32 = 100;
 const MOST_SILENT: u32 = 2;
 const SAID_NOTHING: &str = "Your reply was empty. Go on with the job: call a tool, or say in \
 words what you did and what is left.";
+/// How often in a row an answer that hit the length limit is gone on with.
+const MOST_CUT: u32 = 3;
+const ANSWER_CUT: &str = "Your answer was cut off because it reached the length limit. Go on \
+from exactly where it stopped, without repeating any of it.";
+const CALL_CUT: &str = "Your answer was cut off in the middle of a tool call, so that call was \
+not run. Write it again. If it is long, do the work in smaller pieces.";
+/// How often a call written as text that names no tool of ours is asked for again.
+const MOST_UNREAD: u32 = 2;
 /// Characters a token is counted as, when the server does not say.
 pub(crate) const CHARS_PER_TOKEN: usize = 4;
 /// What is left of an old tool result.
@@ -266,10 +274,16 @@ impl AgentEngine {
         let told = self.system(&req, &setup, &known, &problems, talk);
         let system = json!({ "role": "system", "content": told });
         let mut messages = match (&req.session, &self.memory, &session) {
-            (Session::Resume(_), Some(memory), Some(id)) => memory.load(id),
-            _ => None,
-        }
-        .unwrap_or_default();
+            (Session::Resume(_), Some(memory), Some(id)) => match memory.load(id) {
+                Some(messages) => messages,
+                // Going on with no task to go on with would be worse than saying so.
+                None => {
+                    let text = format!("No conversation found with session ID: {id}");
+                    return Ok(failed("error_during_execution", text));
+                }
+            },
+            _ => Vec::new(),
+        };
         // The instructions are this turn's: the person may have changed the mode since.
         match messages
             .first_mut()
@@ -283,7 +297,27 @@ impl AgentEngine {
         if !along.is_empty() {
             said["images"] = Value::Array(along);
         }
+        // A request that was never answered, stopped or failed, is still the last thing
+        // there. The two go as one: some servers refuse two of the person's in a row.
+        if let Some(before) =
+            messages.pop_if(|last| last["role"] == "user" && last["content"].is_string())
+        {
+            let text = before["content"].as_str().unwrap_or_default();
+            // Sent again as it was: said once. A whole message, not only the same last words.
+            let again = format!("\n\n{}", req.prompt);
+            said["content"] = match text == req.prompt || text.ends_with(&again) {
+                true => text.into(),
+                false => format!("{text}\n\n{}", req.prompt).into(),
+            };
+            if said["images"].is_null() && !before["images"].is_null() {
+                said["images"] = before["images"].clone();
+            }
+        }
         messages.push(said);
+        // Kept before the model is asked, so that a stop or an error does not lose it.
+        if let (Some(id), Some(memory)) = (&session, &self.memory) {
+            memory.save(id, &messages);
+        }
         if let Some(id) = &session {
             let _ = events.send(ClaudeEvent::Init {
                 session_id: id.clone(),
@@ -296,6 +330,9 @@ impl AgentEngine {
         let mut denials = Vec::new();
         let mut mended = false;
         let mut silent = 0;
+        let (mut cuts, mut unread) = (0, 0);
+        // The parts so far of an answer that is being gone on with.
+        let mut so_far = String::new();
         // Whether the server takes tools. Many free models do not.
         let mut native_tools = true;
         for _ in 0..max_turns {
@@ -374,10 +411,41 @@ impl AgentEngine {
                 ));
             }
 
+            let mut turn = turn;
+            let cut = turn.finish.as_deref() == Some("length");
+            // A call the limit cut in half is not run: it would write half a file.
+            let halved = cut && drop_cut_call(&mut turn);
             let (calls, words) = calls_of(turn, &known);
             if calls.is_empty() {
+                if (halved || (cut && !words.trim().is_empty())) && cuts < MOST_CUT {
+                    cuts += 1;
+                    if !words.trim().is_empty() {
+                        messages.push(json!({ "role": "assistant", "content": words }));
+                    }
+                    let told = if halved {
+                        so_far.clear();
+                        CALL_CUT
+                    } else {
+                        so_far.push_str(&words);
+                        ANSWER_CUT
+                    };
+                    messages.push(json!({ "role": "user", "content": told }));
+                    continue;
+                }
+                // A call written as text that could not be read: the model is told what
+                // there is, or its turn would end with nothing done.
+                let tried = words.contains("<tool_call>") || words.contains("<function=");
+                if tried && !known.is_empty() && unread < MOST_UNREAD {
+                    unread += 1;
+                    messages.push(json!({ "role": "assistant", "content": words }));
+                    messages.push(json!({
+                        "role": "user",
+                        "content": format!("That tool call was not run: there is no such tool, or it is not written as shown. The tools are: {}.", known.join(", "))
+                    }));
+                    continue;
+                }
                 // No words and no call is no answer: free models send that now and then.
-                if words.trim().is_empty() && req.json_schema.is_none() {
+                if words.trim().is_empty() && so_far.is_empty() && req.json_schema.is_none() {
                     if silent < MOST_SILENT {
                         silent += 1;
                         messages.push(json!({ "role": "user", "content": SAID_NOTHING }));
@@ -394,6 +462,7 @@ impl AgentEngine {
                 }
                 // A step that must answer in a shape gets one chance to fix it.
                 if let Some(schema) = &req.json_schema {
+                    let words = format!("{so_far}{words}");
                     match repair_json(&words) {
                         Some(value) if value.is_object() || value.is_array() => {
                             let mut done = finished(words, total, cost, denials);
@@ -421,10 +490,13 @@ impl AgentEngine {
                     }
                 }
                 self.keep(&session, &messages, &words);
+                let words = format!("{so_far}{words}");
                 return Ok(finished(words, total, cost, denials));
             }
 
             silent = 0;
+            cuts = 0;
+            so_far.clear();
             messages.push(assistant_message(&words, &calls));
             // The pictures the model read, sent once every call has its answer.
             let mut looked = Vec::new();
@@ -447,8 +519,17 @@ impl AgentEngine {
                             cost += price;
                             report
                         } else {
-                            self.use_tool(&rules, &pool, call, &input, &events, &mut denials, talk)
-                                .await
+                            self.use_tool(
+                                &rules,
+                                &pool,
+                                &known,
+                                call,
+                                &input,
+                                &events,
+                                &mut denials,
+                                talk,
+                            )
+                            .await
                         };
                         if call.name == "Read" {
                             let read = pictures::named(&rules, &input);
@@ -479,6 +560,9 @@ impl AgentEngine {
                         call_in_words(&mut messages, &definitions);
                     }
                 }
+            }
+            if halved {
+                messages.push(json!({ "role": "user", "content": CALL_CUT }));
             }
             if !looked.is_empty() {
                 messages.push(json!({
@@ -515,6 +599,7 @@ impl AgentEngine {
         &self,
         rules: &Rules,
         pool: &Pool,
+        known: &[String],
         call: &Call,
         input: &Value,
         events: &UnboundedSender<ClaudeEvent>,
@@ -560,7 +645,11 @@ impl AgentEngine {
             return pool.call(server, tool, input.clone()).await;
         }
         if !BUILT_IN.contains(&call.name.as_str()) {
-            return format!("Error: there is no tool called {}.", call.name);
+            return format!(
+                "Error: there is no tool called {}. The tools are: {}.",
+                call.name,
+                known.join(", ")
+            );
         }
         use_built_in(rules, &call.name, input, events, denials, talk).await
     }
@@ -885,12 +974,44 @@ fn calls_of(turn: Turn, known: &[String]) -> (Vec<Call>, String) {
             words = rest;
         }
     }
+    let names: Vec<&str> = known.iter().map(String::as_str).collect();
     for (at, call) in calls.iter_mut().enumerate() {
+        if let Some(name) = known_name(&call.name, &names) {
+            call.name = name.into();
+        }
         if call.id.is_empty() {
             call.id = format!("call_{}_{at}", now());
         }
     }
     (calls, words)
+}
+
+/// Takes out of a cut-off answer the call that the limit cut in half.
+fn drop_cut_call(turn: &mut Turn) -> bool {
+    let whole = |call: &Call| serde_json::from_str::<Value>(&call.arguments).is_ok();
+    if turn.calls.last().is_some_and(|call| !whole(call)) {
+        turn.calls.pop();
+        return true;
+    }
+    // A call written as text has no end where the answer was cut.
+    let unclosed = [
+        ("<tool_call>", "</tool_call>"),
+        ("<function=", "</function>"),
+        ("[TOOL_CALLS]", "}]"),
+    ]
+    .iter()
+    .filter_map(|(opens, closes)| {
+        let at = turn.text.rfind(opens)?;
+        (!turn.text[at..].contains(closes)).then_some(at)
+    })
+    .min();
+    match unclosed {
+        Some(at) => {
+            turn.text.truncate(at);
+            true
+        }
+        None => false,
+    }
 }
 
 fn finished(text: String, usage: Usage, cost: f64, denials: Vec<String>) -> NodeResult {

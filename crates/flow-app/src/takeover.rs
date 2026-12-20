@@ -17,7 +17,7 @@ use crate::models::ModelList;
 use crate::settings::{ModelCost, Settings};
 
 /// How many times one step of a run is moved on before the person, or the clock, is turned to.
-const MOST_SWITCHES: usize = 3;
+pub(crate) const MOST_SWITCHES: usize = 3;
 
 /// The models that could take over now, the best first. Gathering them asks servers and starts
 /// programs, so it is done when one is needed and not before.

@@ -17,8 +17,8 @@ use crate::agent::{
 use crate::args;
 use crate::chat::{rights, Talk};
 use crate::cli::{
-    codex_args, find_program, gemini_args, opencode_args, run_program, their_session, Codex,
-    Gemini, OpenCode,
+    codex_args, find_program, gemini_args, opencode_args, opencode_env, run_program, their_session,
+    Codex, Gemini, OpenCode,
 };
 use crate::mcp::Pool;
 use crate::permit::Rules;
@@ -260,6 +260,14 @@ impl AnyEngine {
         }
         // A conversation that goes on where it was already has the list.
         let has_list = their_session(&req, self.agent.memory.as_ref()).is_some();
+        // A program that never began this conversation would be told "go on" with no
+        // task: whoever asked begins it again, with what was said.
+        if let Session::Resume(id) = &req.session {
+            if self.agent.memory.is_some() && !has_list {
+                let text = format!("No conversation found with session ID: {id}");
+                return Ok((failed(text), 0));
+            }
+        }
         if !definitions.is_empty() && !has_list {
             let why = match offered {
                 Offered::Chat(..) => WHY_IN_A_CHAT,
@@ -403,20 +411,27 @@ impl AnyEngine {
             Provider::OpenCode => opencode_args(req, model, resume.as_deref()),
             _ => codex_args(req, model, resume.as_deref(), schema_file.as_deref()),
         };
+        let env = match provider {
+            Provider::OpenCode => opencode_env(&args),
+            _ => Vec::new(),
+        };
         let hide = self.claude.hide_window;
         let (raw, mut heard) = unbounded_channel();
         let run = async move {
             let done = match provider {
                 Provider::Gemini => {
-                    run_program::<Gemini>(program, args, prompt, &req.cwd, hide, &raw, session)
+                    run_program::<Gemini>(program, args, prompt, &req.cwd, hide, &raw, session, env)
                         .await
                 }
                 Provider::OpenCode => {
-                    run_program::<OpenCode>(program, args, prompt, &req.cwd, hide, &raw, session)
-                        .await
+                    run_program::<OpenCode>(
+                        program, args, prompt, &req.cwd, hide, &raw, session, env,
+                    )
+                    .await
                 }
                 _ => {
-                    run_program::<Codex>(program, args, prompt, &req.cwd, hide, &raw, session).await
+                    run_program::<Codex>(program, args, prompt, &req.cwd, hide, &raw, session, env)
+                        .await
                 }
             };
             drop(raw);

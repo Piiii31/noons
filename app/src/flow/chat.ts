@@ -86,7 +86,8 @@ export type ChatItem =
       type: "ask";
       answer: "allowed" | "denied" | "revised" | "unanswered" | "elsewhere" | null;
     })
-  | { type: "note"; tone: "bad" | "quiet"; text: string };
+  /** `again` marks a turn that failed, which can be tried again. */
+  | { type: "note"; tone: "bad" | "quiet"; text: string; again?: boolean };
 
 /** A message written while Claude was busy. `about` says which flow goes with it. */
 export interface Queued {
@@ -171,7 +172,7 @@ export function chatReducer(chat: Chat, action: ChatAction): Chat {
       return {
         ...chat,
         busy: false,
-        items: [...chat.items, { type: "note", tone: "bad", text: action.error }],
+        items: [...chat.items, { type: "note", tone: "bad", text: action.error, again: true }],
       };
     case "answered": {
       const answer = action.revised ? ("revised" as const) : action.allowed ? ("allowed" as const) : ("denied" as const);
@@ -280,7 +281,7 @@ function hear(chat: Chat, update: ChatUpdate): Chat {
         if (item.type === "tool" && item.state === "running") return { ...item, state: "failed" };
         return item;
       });
-      if (update.error) items.push({ type: "note", tone: "bad", text: update.error });
+      if (update.error) items.push({ type: "note", tone: "bad", text: update.error, again: true });
       if (update.stopped) items.push({ type: "note", tone: "quiet", text: "Stopped." });
       return { ...chat, items, busy: false, cost: chat.cost + update.costUsd };
     }

@@ -166,10 +166,7 @@ fn whole_call(text: &str, known: &[&str]) -> Option<Written> {
 /// `<function=Name><parameter=key>value</parameter></function>`.
 fn tagged_call(text: &str, known: &[&str]) -> Option<Written> {
     let (name, mut body) = text.trim().strip_prefix(FUNCTION)?.split_once('>')?;
-    let name = name.trim();
-    if !known.contains(&name) {
-        return None;
-    }
+    let name = known_name(name.trim(), known)?;
     let mut arguments = serde_json::Map::new();
     while let Some((_, after)) = body.split_once("<parameter=") {
         let (key, after) = after.split_once('>')?;
@@ -207,11 +204,15 @@ fn without_tagged(text: &str, known: &[&str], calls: &mut Vec<Written>) -> Strin
     kept
 }
 
+/// The tool that was meant: models often write `bash` for `Bash`.
+pub(crate) fn known_name<'a>(name: &str, known: &[&'a str]) -> Option<&'a str> {
+    let same = known.iter().find(|one| **one == name);
+    same.or_else(|| known.iter().find(|one| one.eq_ignore_ascii_case(name)))
+        .copied()
+}
+
 fn call_of(value: &Value, known: &[&str]) -> Option<Written> {
-    let name = value["name"].as_str()?;
-    if !known.contains(&name) {
-        return None;
-    }
+    let name = known_name(value["name"].as_str()?, known)?;
     let arguments = match (&value["arguments"], &value["parameters"]) {
         (Value::String(text), _) => repair_json(text)?,
         (Value::Null, Value::Null) => Value::Object(Default::default()),

@@ -35,6 +35,10 @@ interface Props {
   pasted?: boolean;
   /** Says something more about a flow that was suggested. */
   onFollowUp?: (words: string) => void;
+  /** Sends the last message again, when its turn failed. */
+  onRetry?: () => void;
+  /** Opens the window the model is chosen in. */
+  onModel?: () => void;
 }
 
 const TOOL_STATE = { running: "running", ok: "done", failed: "not done" };
@@ -53,8 +57,12 @@ export function Transcript({
   onKeep,
   pasted,
   onFollowUp,
+  onRetry,
+  onModel,
 }: Props) {
   const { items, busy } = talk.chat;
+  const latest = items.at(-1);
+  const failed = !busy && latest?.type === "note" && latest.again === true;
   const log = useRef<HTMLDivElement>(null);
   const said = useRef<HTMLDivElement>(null);
   /** Follows what arrives, unless the person has scrolled back to read. */
@@ -81,6 +89,8 @@ export function Transcript({
   }, []);
 
   const stopJob = (job: FlowJob) => void api.jobStop(job.id);
+  const answerJob = (job: FlowJob, node: string, answer: string | null) =>
+    api.answerCheckpoint(job.id, node, answer);
   const finished = canKeep(items.flatMap((item) => (item.type === "job" ? [item.job] : [])));
 
   /** The flow the last message was about, for the answers that follow it. */
@@ -151,7 +161,7 @@ export function Transcript({
           </div>
         );
       case "job":
-        return <JobCard key={item.job.id} job={item.job} onOpen={onOpenFlow} onStop={stopJob} />;
+        return <JobCard key={item.job.id} job={item.job} onOpen={onOpenFlow} onStop={stopJob} onAnswer={answerJob} />;
       case "ask":
         return (
           <PermissionCard
@@ -196,6 +206,18 @@ export function Transcript({
       <div ref={said} className="agent-said">
         {!items.length && welcome}
         {items.map(draw)}
+        {failed && onRetry && (
+          <div className="agent-again">
+            <button type="button" className="btn btn-small" onClick={onRetry}>
+              Try again
+            </button>
+            {onModel && (
+              <button type="button" className="btn btn-small btn-quiet" onClick={onModel}>
+                Choose another model
+              </button>
+            )}
+          </div>
+        )}
         {onKeep && finished && !busy && (
           <div className="job-keep">
             <button type="button" className="btn" onClick={onKeep}>

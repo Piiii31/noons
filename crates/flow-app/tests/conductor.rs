@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use flow_app::{Conductor, FlowJob, JobState, Library, Runs};
-use flow_runner::{ClaudeEvent, ClaudeRequest, Engine, EngineError, NodeResult, Toolbox};
+use flow_runner::{ClaudeEvent, ClaudeRequest, Engine, EngineError, NodeResult, Session, Toolbox};
 use serde_json::{json, Value};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::Semaphore;
@@ -52,6 +52,7 @@ struct Bench {
     data: tempfile::TempDir,
     folder: tempfile::TempDir,
     conductor: Conductor,
+    runs: Runs,
     tools: Arc<dyn Toolbox>,
     seen: Arc<Mutex<Vec<FlowJob>>>,
 }
@@ -92,6 +93,7 @@ fn bench<E: Engine + 'static>(engine: E, wait: Duration) -> (Bench, Arc<E>) {
             data,
             folder,
             conductor,
+            runs,
             tools,
             seen,
         },
@@ -135,7 +137,7 @@ async fn the_list_says_what_each_flow_asks_for_uses_and_calls() {
     assert_eq!(list[0]["description"], "Does One");
     assert_eq!(list[0]["inputs"][0]["name"], "topic");
     assert_eq!(list[0]["inputs"][0]["required"], true);
-    assert_eq!(list[0]["runs_from_here"], true);
+    assert_eq!(list[0]["stops_to_ask"], false);
     assert_eq!(list[0]["ends_with_output_step"], true);
 }
 
@@ -209,25 +211,72 @@ async fn a_flow_that_is_not_there_or_a_wrong_input_is_told_in_words() {
     assert!(!none.is_empty());
 }
 
+const ASKS: &str = "nodes:\n  - { id: a, type: agent, prompt: go }\n  - { id: c, type: checkpoint, message: Send it? }\n  - { id: b, type: agent, prompt: \"then {{c.output}}\" }\nedges:\n  - a -> c\n  - c -> b";
+
+/// The job once it has a question for the person.
+async fn waiting_for_a_person(bench: &Bench, id: &str) -> FlowJob {
+    for _ in 0..500 {
+        let job = bench.conductor.jobs().into_iter().find(|j| j.id == id);
+        if let Some(job) = job.filter(|j| !j.asks.is_empty()) {
+            return job;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("nothing was asked");
+}
+
 #[tokio::test]
-async fn a_flow_that_stops_for_a_person_is_not_run_from_here() {
+async fn a_flow_that_stops_for_a_person_asks_on_its_job_and_goes_on_with_the_answer() {
     let (bench, _) = bench(Echo::default(), Duration::from_secs(5));
-    bench.save(
-        "ask.md",
-        &file(
-            "Ask",
-            "",
-            "nodes:\n  - { id: a, type: agent, prompt: go }\n  - { id: c, type: checkpoint }\nedges:\n  - a -> c",
-        ),
-    );
-    let said = bench
-        .call("run_flow", json!({"name": "Ask"}))
-        .await
-        .unwrap_err();
-    assert!(said.contains("checkpoint"), "{said}");
+    bench.save("ask.md", &file("Ask", "", ASKS));
     let list: Value =
         serde_json::from_str(&bench.call("list_flows", json!({})).await.unwrap()).unwrap();
-    assert_eq!(list[0]["runs_from_here"], false);
+    assert_eq!(list[0]["stops_to_ask"], true);
+
+    let started = bench
+        .call("start_flow", json!({"name": "Ask"}))
+        .await
+        .unwrap();
+    let id = json_of(&started)["job"].as_str().unwrap().to_string();
+
+    let job = waiting_for_a_person(&bench, &id).await;
+    assert_eq!(job.state, JobState::Paused);
+    let ask = &job.asks[0];
+    assert_eq!(
+        (ask.node.as_str(), ask.message.as_str(), ask.input.as_str()),
+        ("c", "Send it?", "out:go")
+    );
+
+    assert!(bench
+        .runs
+        .answer(&id, "c", Some("the words as changed".into())));
+    let done = json_of(&bench.call("wait_flow", json!({"job": id})).await.unwrap());
+    assert_eq!(done["state"], "succeeded", "{done}");
+    assert_eq!(done["result"], "out:then the words as changed");
+    assert!(bench.conductor.jobs()[0].asks.is_empty());
+}
+
+#[tokio::test]
+async fn saying_no_at_a_checkpoint_stops_what_comes_after_it() {
+    let (bench, engine) = bench(Echo::default(), Duration::from_secs(5));
+    bench.save("ask.md", &file("Ask", "", ASKS));
+    let started = bench
+        .call("start_flow", json!({"name": "Ask"}))
+        .await
+        .unwrap();
+    let id = json_of(&started)["job"].as_str().unwrap().to_string();
+    waiting_for_a_person(&bench, &id).await;
+
+    assert!(bench.runs.answer(&id, "c", None));
+    let done = json_of(&bench.call("wait_flow", json!({"job": id})).await.unwrap());
+
+    assert_eq!(done["state"], "failed", "{done}");
+    assert!(
+        done["error"].as_str().unwrap().contains("rejected"),
+        "{done}"
+    );
+    assert!(bench.conductor.jobs()[0].asks.is_empty());
+    drop(engine);
 }
 
 #[tokio::test]
@@ -793,6 +842,30 @@ fn a_flow_that_cannot_be_saved_is_refused_before_the_person_is_asked() {
     assert_eq!(bench.tools.refuses("write_flow", &replace), None);
 }
 
+#[tokio::test]
+async fn the_flow_of_an_approved_plan_is_saved_and_need_not_be_written_again() {
+    let (bench, _) = bench(Echo::default(), Duration::from_secs(5));
+    let text = file("Fresh", TOPIC, ONE);
+    let written = json!({"markdown": text});
+    assert!(!bench.tools.changes_nothing("write_flow", &written));
+
+    let said = bench.tools.save_plan(&text).unwrap().unwrap();
+    assert!(said.contains("fresh.md"), "{said}");
+
+    // The model writes it out again, not knowing: nothing happens, and nobody is asked.
+    assert!(bench.tools.changes_nothing("write_flow", &written));
+    assert_eq!(bench.tools.refuses("write_flow", &written), None);
+    let said = bench.call("write_flow", written).await.unwrap();
+    assert!(said.contains("saved already"), "{said}");
+    let kept = std::fs::read_dir(bench.folder.path().join("flows")).unwrap();
+    assert_eq!(kept.count(), 1);
+
+    // A flow that does something else under the same name is still a change.
+    let other = json!({"markdown": file("Fresh", TOPIC, &ONE.replace("hello", "bye"))});
+    assert!(!bench.tools.changes_nothing("write_flow", &other));
+    assert!(bench.tools.refuses("write_flow", &other).is_some());
+}
+
 const MAILS: &str = "nodes:\n  - { id: send, type: agent, prompt: go, mcp: [gmail] }";
 
 #[tokio::test]
@@ -1193,4 +1266,127 @@ async fn overwriting_a_flow_renews_what_starts_by_itself() {
     assert!(said.contains("uses the new version"), "{said}");
     let set = flow_app::Triggers::new(bench.data.path()).list();
     assert!(set[0].text.contains("two lines"), "{}", set[0].text);
+}
+
+/// Remembers what it was asked. The first time a task holds `breaks` it fails, or
+/// never answers when `hangs` is set.
+struct Flaky {
+    breaks: &'static str,
+    hangs: bool,
+    broken: Mutex<bool>,
+    asked: Mutex<Vec<ClaudeRequest>>,
+}
+
+impl Flaky {
+    fn new(breaks: &'static str, hangs: bool) -> Self {
+        Flaky {
+            breaks,
+            hangs,
+            broken: Mutex::new(false),
+            asked: Mutex::default(),
+        }
+    }
+
+    /// How often the step that says `hello` was asked for.
+    fn count(&self, word: &str) -> usize {
+        let asked = self.asked.lock().unwrap();
+        asked.iter().filter(|r| r.prompt.contains(word)).count()
+    }
+
+    fn last(&self) -> ClaudeRequest {
+        self.asked.lock().unwrap().last().cloned().unwrap()
+    }
+}
+
+impl Engine for Flaky {
+    async fn run(
+        &self,
+        req: ClaudeRequest,
+        _events: UnboundedSender<ClaudeEvent>,
+    ) -> Result<NodeResult, EngineError> {
+        self.asked.lock().unwrap().push(req.clone());
+        let breaks = req.prompt.contains(self.breaks)
+            && !std::mem::replace(&mut *self.broken.lock().unwrap(), true);
+        if breaks && self.hangs {
+            std::future::pending::<()>().await;
+        }
+        Ok(NodeResult {
+            subtype: match breaks {
+                true => "error_during_execution",
+                false => "success",
+            }
+            .into(),
+            is_error: breaks,
+            text: match breaks {
+                true => "it broke".into(),
+                false => format!("out:{}", req.prompt),
+            },
+            ..Default::default()
+        })
+    }
+}
+
+const TWO: &str = "nodes:\n  - { id: a, type: agent, prompt: \"hello {{inputs.topic}}\" }\n  - { id: b, type: agent, prompt: then check it }\n  - { id: shown, type: output }\nedges:\n  - a -> b\n  - b -> shown";
+
+#[tokio::test]
+async fn a_flow_that_failed_goes_on_from_where_it_stopped() {
+    let (bench, engine) = bench(Flaky::new("check", false), Duration::from_secs(10));
+    bench.save("two.md", &file("Two", TOPIC, TWO));
+    let input = json!({"name": "Two", "inputs": {"topic": "solar"}});
+    let first = bench.call("run_flow", input.clone()).await.unwrap();
+    assert_eq!(json_of(&first)["state"], "failed", "{first}");
+
+    let again = bench.call("run_flow", input.clone()).await.unwrap();
+
+    assert_eq!(json_of(&again)["state"], "succeeded", "{again}");
+    assert_eq!(engine.count("hello"), 1, "a finished step was done again");
+    assert!(again.contains("kept") && again.contains("\"a\""), "{again}");
+    // The step that failed goes on in its own conversation.
+    assert!(matches!(engine.last().session, Session::Resume(_)));
+    // Once it has gone well, the same flow is run afresh.
+    bench.call("run_flow", input).await.unwrap();
+    assert_eq!(engine.count("hello"), 2);
+}
+
+#[tokio::test]
+async fn a_flow_is_started_over_when_that_is_asked_or_its_inputs_differ() {
+    let (bench, engine) = bench(Flaky::new("check", false), Duration::from_secs(10));
+    bench.save("two.md", &file("Two", TOPIC, TWO));
+    let input = |topic: &str| json!({"name": "Two", "inputs": {"topic": topic}});
+    bench.call("run_flow", input("solar")).await.unwrap();
+
+    bench.call("run_flow", input("wind")).await.unwrap();
+    assert_eq!(engine.count("hello"), 2, "other inputs are another job");
+
+    let mut fresh = input("solar");
+    fresh["fresh"] = json!(true);
+    let said = bench.call("run_flow", fresh).await.unwrap();
+    assert_eq!(engine.count("hello"), 3);
+    assert!(!said.contains("kept"), "{said}");
+}
+
+#[tokio::test]
+async fn a_flow_that_was_stopped_goes_on_too() {
+    let (bench, engine) = bench(Flaky::new("check", true), Duration::from_secs(10));
+    bench.save("two.md", &file("Two", TOPIC, TWO));
+    let input = json!({"name": "Two", "inputs": {"topic": "solar"}});
+    let started = bench.call("start_flow", input.clone()).await.unwrap();
+    let job = json_of(&started)["job"].as_str().unwrap().to_string();
+    while engine.count("check") == 0 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let Session::New(first) = engine.last().session else {
+        panic!("{:?}", engine.last().session);
+    };
+    bench
+        .call("stop_flow", json!({ "job": job }))
+        .await
+        .unwrap();
+
+    let again = bench.call("run_flow", input).await.unwrap();
+
+    assert_eq!(json_of(&again)["state"], "succeeded", "{again}");
+    assert_eq!(engine.count("hello"), 1, "{again}");
+    // Cut off in the middle, it goes on where it was.
+    assert_eq!(engine.last().session, Session::Resume(first));
 }

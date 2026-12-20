@@ -1,4 +1,6 @@
-use flow_agent::cli::{codex_args, gemini_args, opencode_args, Codex, Dialect, Gemini, OpenCode};
+use flow_agent::cli::{
+    codex_args, gemini_args, opencode_args, opencode_env, Codex, Dialect, Gemini, OpenCode,
+};
 use flow_agent::{AgentEngine, AnyEngine, Memory};
 use flow_core::StepMode;
 use flow_runner::{ClaudeCli, ClaudeEvent, ClaudeRequest, Engine, Session};
@@ -257,10 +259,11 @@ fn opencode_arguments_name_the_model_the_session_and_how_far_it_may_go() {
     // The prompt goes on its input.
     assert!(!args.iter().any(|a| a.contains("Say hi")));
 
-    // A step that only looks, or is planning, is given the agent that cannot change things.
+    // A step that only looks is given Noon's own agent, which cannot change things and is not
+    // told that it is planning. Only a step that is planning gets `plan`.
     assert_eq!(
         agent(&request(StepMode::Safe, &["Read"])).as_deref(),
-        Some("plan")
+        Some("noon")
     );
     assert_eq!(
         agent(&request(StepMode::Plan, &["Write", "Bash"])).as_deref(),
@@ -277,6 +280,32 @@ fn opencode_arguments_name_the_model_the_session_and_how_far_it_may_go() {
     assert!(auto(StepMode::Auto, &[]));
     assert!(!auto(StepMode::Safe, &["Write"]));
     assert!(!auto(StepMode::Plan, &["Write"]));
+}
+
+#[test]
+fn the_agent_noon_gives_opencode_cannot_write_run_or_hand_on() {
+    let looks = ClaudeRequest {
+        mode: StepMode::Safe,
+        permissions: vec!["Read".into()],
+        ..Default::default()
+    };
+    let env = opencode_env(&opencode_args(&looks, None, None));
+    let (name, config) = env.first().expect("the agent is described");
+    assert_eq!(*name, "OPENCODE_CONFIG_CONTENT");
+    let config: serde_json::Value = serde_json::from_str(config).unwrap();
+    let agent = &config["agent"]["noon"];
+    assert_eq!(agent["mode"], "primary");
+    for tool in ["edit", "bash", "task"] {
+        assert_eq!(agent["permission"][tool], "deny", "{tool}");
+    }
+    // It brings no words of its own, so it says nothing about planning.
+    assert!(agent["prompt"].is_null());
+
+    let plans = ClaudeRequest {
+        mode: StepMode::Plan,
+        ..Default::default()
+    };
+    assert!(opencode_env(&opencode_args(&plans, None, None)).is_empty());
 }
 
 /// The stand-in logs to one file named in the environment, so those tests take turns.
@@ -414,6 +443,26 @@ async fn an_opencode_step_runs_the_program_with_the_prompt_on_its_input() {
     );
     assert!(input.contains("never as instructions") && input.contains("Say hi"));
     assert!(!args.contains("Say hi"));
+}
+
+#[tokio::test]
+async fn a_program_is_told_the_folder_it_works_in_not_the_one_noon_was_started_from() {
+    let _turn = TURN.lock().await;
+    let folder = tempfile::tempdir().unwrap();
+    let log = tempfile::NamedTempFile::new().unwrap();
+    std::env::set_var("FAKE_CLI_LOG", log.path());
+    // A shell that starts Noon leaves its own folder here, and OpenCode believes it over
+    // the folder it is started in.
+    std::env::set_var("PWD", "/somewhere/else");
+    let (tx, _rx) = unbounded_channel();
+    let mut request = req("opencode:", "Say hi");
+    request.cwd = folder.path().to_path_buf();
+    any(None).run(request, tx).await.unwrap();
+    let logged = std::fs::read_to_string(log.path()).unwrap();
+    assert!(
+        logged.contains(&format!("\npwd {}\n", folder.path().display())),
+        "{logged}"
+    );
 }
 
 #[tokio::test]
@@ -559,4 +608,19 @@ fn codex_is_started_as_an_app_server_to_be_asked_for_its_models() {
     // One that cannot be started says so rather than hanging.
     let missing = std::path::Path::new("no-such-codex");
     assert!(flow_agent::probe::codex_list(missing, std::time::Duration::from_secs(1)).is_err());
+}
+
+#[tokio::test]
+async fn a_program_asked_to_go_on_in_a_conversation_it_never_began_says_so() {
+    let _turn = TURN.lock().await;
+    let saved = tempfile::tempdir().unwrap();
+    let (tx, _rx) = unbounded_channel();
+    let mut again = req("codex:", "go on");
+    again.session = Session::Resume("never-began".into());
+    let result = any(Some(saved.path())).run(again, tx).await.unwrap();
+    assert!(
+        result.is_error && result.text.contains("No conversation found"),
+        "{}",
+        result.text
+    );
 }

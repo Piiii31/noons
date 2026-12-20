@@ -143,6 +143,8 @@ export interface PlanView {
   picks: Pick[];
   tools: ToolCandidate[];
   problems: string[];
+  /** The search for skills or programs fell short, so it is worth another try. */
+  search_failed: boolean;
   cost_usd: number;
 }
 
@@ -244,6 +246,8 @@ export interface RunRecord {
     kept?: boolean;
     /** Set on a finished step a later run can keep. */
     fingerprint?: string;
+    /** The conversation kept for the step, when it has one. */
+    session?: string;
     /** Set on a step that was stopped by a limit; the run can go on from there. */
     limit?: { resets_at: number | null; reason: string };
   }[];
@@ -701,6 +705,8 @@ export const api = {
     connectors: McpServer[];
   }) => invoke<PlanView>("n8n_plan", { request }),
   createCancel: () => invoke<boolean>("create_cancel"),
+  /** Looks for the plan's skills and programs again, leaving the plan as it is. */
+  createSearchAgain: (model: string | null) => invoke<PlanView>("create_search_again", { model }),
   /** The window names skills by id only; Rust knows where they come from. */
   createApprove: (
     picks: { step: string; id: string }[],

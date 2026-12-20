@@ -2,20 +2,26 @@
 //! be changed, stopped and approved. The screen names skills by id only; where
 //! they come from, at which commit, and where they go is kept here.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
 use flow_core::{Flow, McpServer, ToolRef};
-use flow_runner::{describe, Description, Engine};
+use flow_runner::{describe, unix_now, Description, Engine, NodeResult};
 use serde::Serialize;
 use skill_hub::{Fetch, Hub};
 use tokio::sync::oneshot;
 
+use crate::carry::{trouble, Trouble};
+use crate::chat::{Nobody, Standby};
+use crate::chooser::Pays;
 use crate::create::{
-    propose, takes_skills, Conversation, CreateError, CreateOptions, ProposeRequest, ProviderNote,
+    propose, shown_file, takes_skills, Conversation, CreateError, CreateOptions, Need, Proposal,
+    ProposeRequest, ProviderNote,
 };
 use crate::finder::{add_skills, find_skills, skill_steps, Candidate, Pick, Reader};
 use crate::skills::available_skills;
+use crate::takeover::{next_of, normal, MOST_SWITCHES};
 use crate::tools::{add_tools, find_tools, tool_steps, ToolCandidate, ToolPick};
 
 /// One thing the person asks for.
@@ -50,6 +56,8 @@ pub struct PlanView {
     pub tools: Vec<ToolCandidate>,
     /// What could not be searched or chosen.
     pub problems: Vec<String>,
+    /// The search itself fell short, so it is worth another try.
+    pub search_failed: bool,
     /// What this plan has cost so far.
     pub cost_usd: f64,
 }
@@ -61,9 +69,20 @@ pub struct Approved {
     pub notes: Vec<String>,
 }
 
+/// What a plan says of itself and asks to have looked for, so it can be looked for again.
+#[derive(Clone)]
+struct Asked {
+    summary: String,
+    skills: Vec<Need>,
+    tools: Vec<Need>,
+    warnings: Vec<String>,
+    user_settings: bool,
+}
+
 #[derive(Clone)]
 struct Plan {
     conversation: Conversation,
+    asked: Asked,
     flow: Flow,
     /// Everything found, so only these can be installed.
     found: Vec<Candidate>,
@@ -94,6 +113,19 @@ impl Planner {
         hub: &Hub<F>,
         progress: &(dyn Fn(String) + Send + Sync),
     ) -> Result<PlanView, CreateError> {
+        self.turn_with(turn, engine, hub, &Nobody, progress).await
+    }
+
+    /// The same, with others to plan it when the model chosen cannot: one at its
+    /// limit or out of reach hands on to one that costs nothing more, as in a chat.
+    pub async fn turn_with<E: Engine, F: Fetch, S: Standby>(
+        &self,
+        turn: PlanTurn,
+        engine: &E,
+        hub: &Hub<F>,
+        standby: &S,
+        progress: &(dyn Fn(String) + Send + Sync),
+    ) -> Result<PlanView, CreateError> {
         let (stop, stopped) = oneshot::channel();
         let before = {
             let mut state = self.lock();
@@ -103,7 +135,37 @@ impl Planner {
         };
         // Dropping the work ends the call to Claude, which ends its process.
         tokio::select! {
-            done = self.work(turn, before, engine, hub, progress) => done,
+            done = self.work(turn, before, engine, hub, standby, progress) => done,
+            _ = stopped => Err(CreateError::Stopped),
+        }
+    }
+
+    /// Looks for the plan's skills and programs again, on the model given to read them.
+    /// The plan itself stays as it is.
+    pub async fn search_again<E: Engine, F: Fetch>(
+        &self,
+        engine: &E,
+        hub: &Hub<F>,
+        reading_model: String,
+        progress: &(dyn Fn(String) + Send + Sync),
+    ) -> Result<PlanView, CreateError> {
+        let (stop, stopped) = oneshot::channel();
+        let plan = {
+            let mut state = self.lock();
+            let plan = state.plan.clone().ok_or(CreateError::NoPlan)?;
+            state.stop = Some(stop);
+            plan
+        };
+        let Plan {
+            conversation,
+            asked,
+            flow,
+            folder,
+            cost_usd,
+            ..
+        } = plan;
+        tokio::select! {
+            done = self.look(conversation, asked, flow, folder, cost_usd, engine, hub, reading_model, progress) => Ok(done),
             _ = stopped => Err(CreateError::Stopped),
         }
     }
@@ -114,16 +176,17 @@ impl Planner {
         stop.is_some_and(|stop| stop.send(()).is_ok())
     }
 
-    async fn work<E: Engine, F: Fetch>(
+    async fn work<E: Engine, F: Fetch, S: Standby>(
         &self,
         turn: PlanTurn,
         before: Option<Plan>,
         engine: &E,
         hub: &Hub<F>,
+        standby: &S,
         progress: &(dyn Fn(String) + Send + Sync),
     ) -> Result<PlanView, CreateError> {
         let reading_model = turn.reading_model;
-        let request = ProposeRequest {
+        let mut request = ProposeRequest {
             message: turn.message,
             conversation: before.as_ref().map(|plan| plan.conversation.clone()),
             options: turn.options,
@@ -133,53 +196,99 @@ impl Planner {
             providers: turn.providers,
             workdir: turn.folder,
         };
-        let proposal = propose(&request, engine, progress).await?;
-        let (options, folder) = (request.options, request.workdir);
+        let proposal = propose_on(&mut request, before.as_ref(), engine, standby, progress).await?;
+        let asked = Asked {
+            summary: proposal.summary,
+            skills: proposal.needs,
+            tools: proposal.tools,
+            warnings: proposal.warnings,
+            user_settings: request.options.user_settings,
+        };
+        let spent = before.map_or(0.0, |plan| plan.cost_usd) + proposal.cost_usd;
+        Ok(self
+            .look(
+                proposal.conversation,
+                asked,
+                proposal.flow,
+                request.workdir,
+                spent,
+                engine,
+                hub,
+                reading_model,
+                progress,
+            )
+            .await)
+    }
 
+    /// Looks for what a plan asks for, keeps it with the plan, and says what there is to read.
+    /// `spent` is what the plan has cost so far.
+    #[allow(clippy::too_many_arguments)]
+    async fn look<E: Engine, F: Fetch>(
+        &self,
+        conversation: Conversation,
+        asked: Asked,
+        flow: Flow,
+        folder: PathBuf,
+        spent: f64,
+        engine: &E,
+        hub: &Hub<F>,
+        reading_model: String,
+        progress: &(dyn Fn(String) + Send + Sync),
+    ) -> PlanView {
         let reader = Reader {
             engine,
             model: reading_model,
-            user_settings: options.user_settings,
+            user_settings: asked.user_settings,
             workdir: &folder,
         };
-        let steps = skill_steps(&proposal.flow.graph);
+        let steps = skill_steps(&flow.graph);
         // A plan without skills is still worth having.
-        let search = find_skills(hub, &reader, &proposal.needs, &steps, progress).await;
-        // Programs are looked for only where Claude asked, which costs nothing else.
-        let tools = match proposal.tools.is_empty() {
+        let search = find_skills(hub, &reader, &asked.skills, &steps, progress).await;
+        // Programs are looked for only where the model asked, which costs nothing else.
+        let tools = match asked.tools.is_empty() {
             true => Default::default(),
             false => {
-                let steps = tool_steps(&proposal.flow.graph);
-                find_tools(hub, &reader, &proposal.tools, &steps, progress).await
+                let steps = tool_steps(&flow.graph);
+                find_tools(hub, &reader, &asked.tools, &steps, progress).await
             }
         };
-        let cost_usd = before.map_or(0.0, |plan| plan.cost_usd)
-            + proposal.cost_usd
-            + search.cost_usd
-            + tools.cost_usd;
+        let cost_usd = spent + search.cost_usd + tools.cost_usd;
         // What is wrong with the plan itself comes first, then what could not be searched.
-        let mut problems = proposal.warnings;
-        problems.extend(search.problems);
-        problems.extend(tools.problems);
+        let mut problems = asked.warnings.clone();
+        let fell_short = !search.problems.is_empty() || !tools.problems.is_empty();
+        problems.extend(
+            search
+                .problems
+                .into_iter()
+                .map(|why| format!("Looking for skills: {why}")),
+        );
+        problems.extend(
+            tools
+                .problems
+                .into_iter()
+                .map(|why| format!("Looking for programs: {why}")),
+        );
         let view = PlanView {
-            summary: proposal.summary,
-            description: describe(&proposal.flow, &folder),
+            summary: asked.summary.clone(),
+            description: describe(&flow, &folder),
             skills: search.candidates.clone(),
             picks: search.picks,
             tools: tools.candidates.clone(),
             problems,
+            search_failed: fell_short,
             cost_usd,
-            flow: proposal.flow.clone(),
+            flow: flow.clone(),
         };
         self.lock().plan = Some(Plan {
-            conversation: proposal.conversation,
-            flow: proposal.flow,
+            conversation,
+            asked,
+            flow,
             found: search.candidates,
             found_tools: tools.candidates,
             folder,
             cost_usd,
         });
-        Ok(view)
+        view
     }
 
     /// Installs the ticked skills and hands over the flow.
@@ -257,5 +366,62 @@ impl Planner {
 
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// Plans with the model asked for, and with another that costs nothing more when that one
+/// cannot answer. A model paid by use is not switched to here: there is nobody to ask.
+async fn propose_on<E: Engine, S: Standby>(
+    request: &mut ProposeRequest,
+    before: Option<&Plan>,
+    engine: &E,
+    standby: &S,
+    progress: &(dyn Fn(String) + Send + Sync),
+) -> Result<Proposal, CreateError> {
+    let change = request.message.clone();
+    let mut tried = vec![normal(Some(&request.options.model))];
+    loop {
+        let said = match propose(request, engine, progress).await {
+            Err(CreateError::Claude(said)) => said,
+            other => return other,
+        };
+        let failed = NodeResult {
+            subtype: "error_during_execution".into(),
+            is_error: true,
+            text: said.clone(),
+            ..Default::default()
+        };
+        let why = match trouble(&Ok(failed)) {
+            Some((why @ (Trouble::Limit | Trouble::Gone), _)) if tried.len() <= MOST_SWITCHES => {
+                why
+            }
+            _ => return Err(CreateError::Claude(said)),
+        };
+        let mut others = standby.others().await;
+        let paid = others.iter().any(|one| one.pays == Pays::PerUse);
+        others.retain(|one| one.pays != Pays::PerUse);
+        let Some(next) = next_of(&others, &tried, &HashMap::new(), unix_now()) else {
+            let more = match paid {
+                true => " Another model could plan this, but each use of it is charged: choose it above and plan again.",
+                false => "",
+            };
+            return Err(CreateError::Claude(format!("{said}{more}")));
+        };
+        let from = &request.options.model;
+        progress(match why {
+            Trouble::Limit => format!("{from} is at its limit. Going on with {}.", next.name),
+            _ => format!("{from} did not answer. Going on with {}.", next.name),
+        });
+        tried.push(normal(Some(&next.model)));
+        request.options.model.clone_from(&next.model);
+        // Another model begins a conversation of its own, so a change takes the plan along.
+        request.conversation = None;
+        if let Some(plan) = before {
+            if let Some(file) = shown_file(&plan.flow) {
+                request.message = format!(
+                    "The flow planned so far:\n\n```markdown\n{file}\n```\n\nThe person asks for this change:\n{change}"
+                );
+            }
+        }
     }
 }

@@ -554,7 +554,17 @@ async fn an_old_conversation_that_is_gone_starts_the_step_again() {
     )
     .await;
     let calls = ran.engine.seen();
-    assert_eq!(calls[1].prompt, "write the report");
+    // It may have done some of it already, so it is told to look first.
+    assert!(
+        calls[1].prompt.starts_with("write the report"),
+        "{}",
+        calls[1].prompt
+    );
+    assert!(
+        calls[1].prompt.contains("Look at what is there"),
+        "{}",
+        calls[1].prompt
+    );
     assert!(matches!(calls[1].session, Session::New(_)));
     assert_eq!(ran.report.outputs["a"], "from scratch");
 }

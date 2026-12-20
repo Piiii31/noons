@@ -853,7 +853,7 @@ async fn gemini_codex_and_opencode_answer_in_the_chat_and_only_read_by_themselve
         (
             "opencode:anthropic/claude-sonnet-4-5",
             "opencode says hi",
-            vec![vec!["--agent", "plan"], vec!["--format", "json"]],
+            vec![vec!["--format", "json"]],
         ),
     ] {
         // However much the person allowed, the program is only let to look.
@@ -886,6 +886,23 @@ async fn gemini_codex_and_opencode_answer_in_the_chat_and_only_read_by_themselve
                 "{model} {mode:?}: {args:?}"
             );
             assert!(!args.contains(&"--auto"), "{model} {mode:?}: {args:?}");
+            // OpenCode is told it is planning only when the person chose Plan. Else it gets
+            // Noon's agent, which cannot write either.
+            if model.starts_with("opencode:") {
+                let agent = if mode == ChatMode::Plan {
+                    "plan"
+                } else {
+                    "noon"
+                };
+                assert!(
+                    args.windows(2).any(|w| w == ["--agent", agent]),
+                    "{mode:?}: {args:?}"
+                );
+                let denied = args
+                    .iter()
+                    .any(|a| a.starts_with("env ") && a.contains("\"edit\":\"deny\""));
+                assert_eq!(denied, mode != ChatMode::Plan, "{mode:?}: {args:?}");
+            }
             // A chat, not a step nobody can answer.
             assert!(input.contains("Say hi"), "{input}");
             assert!(!input.contains("Nobody can answer"), "{input}");

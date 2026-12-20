@@ -58,8 +58,8 @@ pub use claude_status::{
     claude_status, claude_status_as, parse_auth_status, sign_in, ClaudeStatus,
 };
 pub use conductor::{
-    Asker, Changed, Conductor, FlowJob, JobState, Launch, MissionView, PieceState, PieceView,
-    Scheduling, Stop, DEFAULT_CAP_USD, MOST_AT_ONCE, WAIT_MOST,
+    Asker, Changed, Conductor, FlowJob, JobAsk, JobState, Launch, MissionView, PieceState,
+    PieceView, Scheduling, Stop, DEFAULT_CAP_USD, MOST_AT_ONCE, WAIT_MOST,
 };
 pub use conductor_http::{bridged, Bridge};
 pub use connectors::{

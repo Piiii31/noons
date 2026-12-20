@@ -423,10 +423,28 @@ fn may_change(req: &ClaudeRequest) -> bool {
     })
 }
 
+/// An agent Noon describes to OpenCode: it reads and searches, and cannot write, run a
+/// command or hand work to another agent. It is not `plan`, which tells the model that the
+/// person has plan mode on, so that the model then refuses to do anything at all.
+const OPENCODE_AGENT: &str = "noon";
+const OPENCODE_CONFIG: &str = r#"{"agent":{"noon":{"mode":"primary","permission":{"edit":"deny","bash":"deny","task":"deny"}}}}"#;
+
+/// What OpenCode needs in its environment to know the agent `args` name.
+pub fn opencode_env(args: &[String]) -> Vec<(&'static str, String)> {
+    let ours = args
+        .windows(2)
+        .any(|w| w[0] == "--agent" && w[1] == OPENCODE_AGENT);
+    match ours {
+        true => vec![("OPENCODE_CONFIG_CONTENT", OPENCODE_CONFIG.to_string())],
+        false => Vec::new(),
+    }
+}
+
 /// The arguments for OpenCode. It cannot ask the person from a step, so what it
-/// may do is decided here: a step that only looks, or that is planning, gets its
-/// `plan` agent, which cannot change things, and only an auto step is told to go
-/// ahead without asking. The prompt goes on its input.
+/// may do is decided here: a step that only looks gets Noon's own agent, which
+/// cannot change things, one that is planning gets OpenCode's `plan` agent, and
+/// only an auto step is told to go ahead without asking. The prompt goes on its
+/// input.
 pub fn opencode_args(
     req: &ClaudeRequest,
     model: Option<&str>,
@@ -442,7 +460,9 @@ pub fn opencode_args(
     match req.mode {
         StepMode::Auto => args.push("--auto".into()),
         StepMode::Plan => args.extend(["--agent".into(), "plan".into()]),
-        StepMode::Safe if !may_change(req) => args.extend(["--agent".into(), "plan".into()]),
+        StepMode::Safe if !may_change(req) => {
+            args.extend(["--agent".into(), OPENCODE_AGENT.into()])
+        }
         StepMode::Safe => {}
     }
     args
@@ -463,6 +483,7 @@ pub fn find_program(provider: Provider) -> Result<PathBuf, String> {
 }
 
 /// Runs a program of this kind for one step.
+#[allow(clippy::too_many_arguments)]
 pub async fn run_program<D: Dialect>(
     program: &Path,
     args: Vec<String>,
@@ -471,10 +492,12 @@ pub async fn run_program<D: Dialect>(
     hide_window: bool,
     events: &UnboundedSender<ClaudeEvent>,
     session: Option<(&Memory, &str)>,
+    env: Vec<(&'static str, String)>,
 ) -> Result<NodeResult, EngineError> {
     let mut command = Command::new(program);
     command
         .args(args)
+        .envs(env)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -487,7 +510,10 @@ pub async fn run_program<D: Dialect>(
     #[cfg(not(windows))]
     let _ = hide_window;
     if !cwd.as_os_str().is_empty() {
-        command.current_dir(cwd);
+        // OpenCode believes PWD over the folder it is started in, so say the same in both,
+        // as a shell would. Without it, Noon started from a terminal leaves that
+        // terminal's folder there.
+        command.current_dir(cwd).env("PWD", cwd);
     }
     let mut child = command.spawn()?;
     let (Some(mut stdin), Some(stdout), Some(mut stderr)) =

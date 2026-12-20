@@ -51,3 +51,29 @@ describe("the card of a flow a model started", () => {
     expect(html).not.toContain("<img");
   });
 });
+
+describe("a flow that waits for the person", () => {
+  const waiting = (plan: boolean) =>
+    job({
+      state: "paused",
+      step: "ok waits for a person",
+      asks: [{ node: "ok", message: "Send it to the team?", input: "Dear all, here it is.", plan }],
+    });
+  const shown = (j: FlowJob) => renderToStaticMarkup(<JobCard job={j} onAnswer={vi.fn()} />);
+
+  test("shows the question, what comes next, and two answers", () => {
+    const html = shown(waiting(false));
+    expect(html).toContain("Send it to the team?");
+    expect(html).toContain("Dear all, here it is.");
+    expect(html).toContain("Approve");
+    expect(html).toContain("Reject");
+  });
+
+  test("a plan to check is said as one", () => {
+    expect(shown(waiting(true))).toContain("Nothing has been changed yet");
+  });
+
+  test("asks nothing once it is over", () => {
+    expect(shown({ ...waiting(false), state: "stopped" })).not.toContain("Approve");
+  });
+});

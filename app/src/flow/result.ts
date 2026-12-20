@@ -98,18 +98,22 @@ export function endNotice(
 export function continueStep(
   run: RunState,
   steps: { id: string; type: string }[],
-): { step: string; limit: boolean } | null {
+): { step: string; limit: boolean; keeps: number } | null {
   if (run.status !== "failed" && run.status !== "cancelled") return null;
+  const keeps = steps.filter(({ id, type }) => type !== "checkpoint" && run.nodes[id]?.status === "done").length;
   const cut = steps.find(({ id }) => run.nodes[id]?.limited && run.nodes[id]?.status !== "done");
-  if (cut) return { step: cut.id, limit: true };
-  const step = resumeFrom(
-    steps.map(({ id, type }) => ({
-      id,
-      status: run.nodes[id]?.status,
-      keepable: type !== "checkpoint",
-    })),
-  );
-  return step ? { step, limit: false } : null;
+  if (cut) return { step: cut.id, limit: true, keeps };
+  const step =
+    resumeFrom(
+      steps.map(({ id, type }) => ({
+        id,
+        status: run.nodes[id]?.status,
+        keepable: type !== "checkpoint",
+      })),
+    ) ??
+    // Stopped before anything finished: the step it was on goes on where it was.
+    steps.find(({ id }) => run.nodes[id]?.status === "stopped")?.id;
+  return step ? { step, limit: false, keeps } : null;
 }
 
 /**

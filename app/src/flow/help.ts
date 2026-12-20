@@ -227,7 +227,7 @@ export const TOPICS: Topic[] = [
     name: "When something goes wrong",
     place: { view: "settings", name: "Settings" },
     items: [
-      q("A step failed. Do I pay for everything again?", "No. Press Run again from on Results or on Runs. Finished steps that have not changed are kept, not paid for again."),
+      q("A step failed. Do I pay for everything again?", "No. Press Resume on Results or on Runs, also after Noon was closed. Finished steps that have not changed are kept, not paid for again, and a step that was cut off goes on where it was. In a chat, ask it to run the flow again."),
       q("How do I find out what is not set up?", "On the New page, press Check my setup. It lists Claude Code, your folder, other models, GitHub, and the connectors and programs of the open flow, and says which need you. It costs nothing."),
       q("Claude Code is not connected.", "Open Settings and look under Claude Code. It says what is wrong. If you use another model, set it up under Other models and give the steps that model."),
       q("A connector is red.", "It is not ready. Press its card to see why, or press Connect in the line over the canvas."),

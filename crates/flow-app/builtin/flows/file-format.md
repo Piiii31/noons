@@ -30,6 +30,20 @@ Step types:
 - flow: a group of steps shown as one card: description, body: { nodes, edges }. The steps inside see the flow around them.
 - flow that calls a saved flow: calls (the saved flow's name, exactly), with (what each input of that flow is given, such as { subject: "{{research.output}}" }), and an empty body: `body: { nodes: [] }`. Noon copies the saved flow's steps in when the file is read, so the file still stands alone when it is shared. The steps inside see only what `with` gives them, and the step hands on what the saved flow's output step shows, or else what its last steps made, so one flow's result can be the next flow's input. Every input the saved flow asks for must be in `with`, unless it has a default. A flow cannot call itself, and calls may sit at most 4 deep. Use this to build a flow out of flows the person already has, each running on the models it was made for.
 
+Which step for which need. Use the step that says what happens, so that the person sees it in the picture of the flow:
+
+| need | step |
+|---|---|
+| one job | agent |
+| pieces that do not need each other | an agent step for each, side by side, then merge |
+| one job divided by a planner, or tried several ways at once | split, then merge |
+| a choice with no clear answer, or views that should test each other | debate |
+| looking something up on the web | agent, with `permissions: [WebSearch, WebFetch]` |
+| trying again until something is so | loop, or `check` with `on_fail` |
+| a yes before anything is sent, posted, deleted or paid for, or where the person asked to look first | checkpoint |
+| showing what came out | output, at the end |
+| a job a saved flow already does | flow, with `calls` |
+
 A mission, for a big job made of pieces that are alike. It is one flow file whose `flows:` holds each worker flow once, beside `nodes:`, and whose steps call them by name with `with` and an empty body. Each worker has its own description, inputs, nodes and edges, sees only its inputs, and may call another worker. Noon fills the calls in when the file is read, so it stays small, runs on its own and can be shared:
 ```
 flows:

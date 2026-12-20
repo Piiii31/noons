@@ -263,7 +263,8 @@ fn answers(entries: &[Entry]) -> String {
 /// How what is carried over begins.
 pub const CARRIED: &str = "This chat began with another model, which cannot hand its memory over, \
 so this is what happened in it. Go on from here: do not start over, and do not do again what is \
-done already.";
+done already. What was said in it about modes, permissions or read-only access no longer holds: go \
+by the mode named below.";
 
 /// What a model that cannot see the chat is told before the message being sent, `now`.
 /// `None` when there is nothing to tell.

@@ -130,7 +130,7 @@ describe("continueStep", () => {
   } as unknown as RunState;
 
   test("is the step a limit cut off, even when nothing before it finished", () => {
-    expect(continueStep(cutOff, steps)).toEqual({ step: "b", limit: true });
+    expect(continueStep(cutOff, steps)).toEqual({ step: "b", limit: true, keeps: 0 });
   });
 
   test("is the usual step after finished ones when no limit was involved", () => {
@@ -139,7 +139,16 @@ describe("continueStep", () => {
       status: "failed" as const,
       nodes: { a: { status: "done" }, b: { status: "failed" } },
     } as unknown as RunState;
-    expect(continueStep(plain, steps)).toEqual({ step: "b", limit: false });
+    expect(continueStep(plain, steps)).toEqual({ step: "b", limit: false, keeps: 1 });
+  });
+
+  test("is the step a stop cut off, when nothing was finished yet", () => {
+    const stopped = {
+      ...started(),
+      status: "cancelled" as const,
+      nodes: { a: { status: "stopped" as const } },
+    } as unknown as RunState;
+    expect(continueStep(stopped, steps)).toEqual({ step: "a", limit: false, keeps: 0 });
   });
 
   test("is nothing while the run is going or after it finished", () => {

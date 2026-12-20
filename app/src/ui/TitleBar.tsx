@@ -1,9 +1,7 @@
-import { getCurrentWindow } from "@tauri-apps/api/window";
-import { useEffect, useState } from "react";
 import { GithubMark } from "./GithubMark";
-import { Copy, Minus, Square, X } from "./icons";
 import { MenuBar, type BarMenu } from "./kit/MenuBar";
 import { Logo } from "./Logo";
+import { useOwnFrame, WindowButtons } from "./WindowButtons";
 
 interface Props {
   /** The menus along the strip, as in a code editor. */
@@ -18,19 +16,8 @@ interface Props {
  * and is where the window is dragged.
  */
 export function TitleBar({ github, menus = [] }: Props) {
-  const [own, setOwn] = useState(false);
-  const [maximized, setMaximized] = useState(false);
+  const { own, maximized } = useOwnFrame();
 
-  useEffect(() => {
-    const win = getCurrentWindow();
-    win.isDecorated().then((decorated) => setOwn(!decorated), () => undefined);
-    const sync = () => win.isMaximized().then(setMaximized, () => undefined);
-    void sync();
-    const listening = win.onResized(() => void sync());
-    return () => void listening.then((stop) => stop());
-  }, []);
-
-  const win = () => getCurrentWindow();
   const label = github.connected ? "Publish this flow to GitHub" : "Connect to GitHub, to publish flows";
 
   return (
@@ -53,38 +40,7 @@ export function TitleBar({ github, menus = [] }: Props) {
         <GithubMark size={16} />
         <span>{github.connected ? "Publish" : "Connect"}</span>
       </button>
-      {own && (
-        <div className="win-controls">
-          <button
-            type="button"
-            className="win-btn"
-            aria-label="Minimise"
-            onClick={() => void win().minimize()}
-          >
-            <Minus size={16} aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            className="win-btn"
-            aria-label={maximized ? "Restore the window size" : "Make the window larger"}
-            onClick={() => void win().toggleMaximize()}
-          >
-            {maximized ? (
-              <Copy size={13} aria-hidden="true" />
-            ) : (
-              <Square size={13} aria-hidden="true" />
-            )}
-          </button>
-          <button
-            type="button"
-            className="win-btn win-close"
-            aria-label="Close Noon"
-            onClick={() => void win().close()}
-          >
-            <X size={17} aria-hidden="true" />
-          </button>
-        </div>
-      )}
+      {own && <WindowButtons maximized={maximized} />}
     </header>
   );
 }

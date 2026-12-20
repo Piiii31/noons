@@ -49,6 +49,16 @@ pub trait Toolbox: Send + Sync + std::fmt::Debug {
     /// The person allowed these, for this conversation.
     fn allow(&self, _rights: &[Right]) {}
 
+    /// Whether this call would change nothing, so that nobody need be asked about it.
+    fn changes_nothing(&self, _name: &str, _input: &Value) -> bool {
+        false
+    }
+
+    /// Saves the flow of a plan the person has approved. `None` where flows cannot be saved.
+    fn save_plan(&self, _markdown: &str) -> Option<ToolAnswer> {
+        None
+    }
+
     /// Does what the tool says. An error is told to the model in words, and it may try again.
     fn call<'a>(
         &'a self,

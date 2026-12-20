@@ -86,6 +86,8 @@ export function CreateDialog(props: {
   /** Why a plan was not built at once, when the person asked for that. */
   const [held, setHeld] = useState<string | null>(null);
   const [view, setView] = useState<PlanView | null>(null);
+  /** The model asked to read what is found on a second search; empty leaves it to Noon. */
+  const [reader, setReader] = useState("");
   const [ticks, setTicks] = useState<Set<string>>(new Set());
   const [agreed, setAgreed] = useState(false);
   const [toolTicks, setToolTicks] = useState<Set<string>>(new Set());
@@ -160,6 +162,28 @@ export function CreateDialog(props: {
       setUnusualAgreed(false);
       setChange("");
       if (reading) setHeld(reading);
+    } catch (e) {
+      if (open.current && String(e) !== "stopped") setError(String(e));
+    } finally {
+      planning.current = false;
+      if (open.current) setBusy(null);
+    }
+  };
+
+  /** Looks for the plan's skills and programs once more. The plan is not made again. */
+  const searchAgain = async () => {
+    setBusy("planning");
+    planning.current = true;
+    setDoing([]);
+    setError(null);
+    try {
+      const found = await api.createSearchAgain(reader || null);
+      if (!open.current) return;
+      setView(found);
+      setTicks(defaultTicks(found));
+      setToolTicks(defaultToolTicks(found));
+      setAgreed(false);
+      setUnusualAgreed(false);
     } catch (e) {
       if (open.current && String(e) !== "stopped") setError(String(e));
     } finally {
@@ -317,7 +341,8 @@ export function CreateDialog(props: {
     return (
       <Dialog
         title={job.goal === "mix" ? "Mix with AI" : "Upgrade with AI"}
-        onClose={busy === null ? props.onCancel : undefined}
+        // Closing while it plans stops the planning. An install under way is let finish.
+        onClose={busy === "installing" ? undefined : props.onCancel}
         actions={
           <>
             <button type="button" className="btn" onClick={props.onCancel}>
@@ -435,6 +460,13 @@ export function CreateDialog(props: {
           ))}
         </ul>
       )}
+      <SearchAgain
+        failed={view.search_failed}
+        busy={busy !== null}
+        reader={reader}
+        onReader={setReader}
+        onSearch={() => void searchAgain()}
+      />
 
       <h3 className="mt-3 font-extrabold">Steps</h3>
       <ul>
@@ -655,5 +687,31 @@ function Step(props: {
         />
       ))}
     </li>
+  );
+}
+
+/** Offered when the search for skills or programs fell short, such as at GitHub's limit. */
+export function SearchAgain(props: {
+  failed: boolean;
+  busy: boolean;
+  /** The model that reads what is found; empty lets Noon pick one. */
+  reader: string;
+  onReader: (model: string) => void;
+  onSearch: () => void;
+}) {
+  if (!props.failed) return null;
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-2">
+      <button type="button" className="btn btn-small" disabled={props.busy} onClick={props.onSearch}>
+        Search again
+      </button>
+      <ModelPicker
+        label="Model that reads what is found"
+        unset="Noon picks"
+        value={props.reader}
+        onChange={props.onReader}
+      />
+      <span className="hint">The plan stays as it is.</span>
+    </div>
   );
 }

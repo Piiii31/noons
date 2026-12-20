@@ -272,3 +272,25 @@ describe("a model that is paid by use, asked before it takes over", () => {
     expect(draw(swap({ answer: "denied" }))).toContain("Denied: go on with GPT");
   });
 });
+
+describe("a plan that is a flow", () => {
+  const FLOW = "---\nflowagent: 1\nname: Report\n---\n```flow\nnodes:\n  - { id: a, type: agent, prompt: write }\n```";
+  const planned = (patch: Partial<Ask> = {}) =>
+    plan({ input: { plan: `I will write a report.\n\n${FLOW}\n\nAsk me anything.` }, ...patch });
+
+  test("is drawn, with the words around it", () => {
+    const html = draw(planned());
+    expect(html).toContain("Drawing the flow");
+    expect(html).toContain("Preview and change");
+    expect(html).toContain("I will write a report.");
+    expect(html).toContain("Ask me anything.");
+    expect(html).toContain("Read the whole file");
+    expect(html).toContain("Approving saves this flow");
+  });
+
+  test("a plan in words alone is not drawn and saves nothing", () => {
+    const html = draw(plan());
+    expect(html).not.toContain("Preview and change");
+    expect(html).not.toContain("Approving saves");
+  });
+});

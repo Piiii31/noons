@@ -58,9 +58,10 @@ describe("a conversation", () => {
     const stopped = run([said("hi"), done({ stopped: true })]);
     const refused = run([said("hi"), { type: "failed", error: "Claude is still working" }]);
 
-    expect(failed.items.at(-1)).toEqual({ type: "note", tone: "bad", text: "no network" });
+    // A turn that failed offers to be tried again; one that was stopped does not.
+    expect(failed.items.at(-1)).toEqual({ type: "note", tone: "bad", text: "no network", again: true });
     expect(stopped.items.at(-1)).toEqual({ type: "note", tone: "quiet", text: "Stopped." });
-    expect(refused.items.at(-1)).toMatchObject({ type: "note", tone: "bad" });
+    expect(refused.items.at(-1)).toMatchObject({ type: "note", tone: "bad", again: true });
     expect(refused.busy).toBe(false);
   });
 

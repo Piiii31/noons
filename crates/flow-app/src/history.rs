@@ -95,14 +95,12 @@ pub struct RunRecord {
 }
 
 impl RunRecord {
-    /// The conversations of the steps a limit cut off, by step id, so that a later
+    /// The conversations of the steps that did not finish, by step id, so that a later
     /// run can go on in them instead of starting those steps again.
     pub fn sessions(&self) -> BTreeMap<String, String> {
         self.nodes
             .iter()
-            .filter(|node| {
-                node.status != NodeStatus::Done && node.limit.is_some() && !node.session.is_empty()
-            })
+            .filter(|node| node.status != NodeStatus::Done && !node.session.is_empty())
             .map(|node| (node.id.clone(), node.session.clone()))
             .collect()
     }
@@ -229,6 +227,33 @@ impl History {
         };
         recorder.save()?;
         Ok(recorder)
+    }
+
+    /// The newest run of this flow with these inputs in this folder, when it did not
+    /// finish: stopped, failed, or cut off by the app ending. `None` when the newest one
+    /// went well, or is still going. `over` names the runs known to have ended.
+    pub fn unfinished(
+        &self,
+        flow: &str,
+        source: Option<&str>,
+        workdir: &str,
+        inputs: &BTreeMap<String, String>,
+        over: &[String],
+    ) -> Option<RunRecord> {
+        let same = self
+            .ids()
+            .iter()
+            .rev()
+            .filter_map(|id| self.load(id).ok())
+            .find(|run| {
+                run.flow == flow
+                    && run.source.as_deref() == source
+                    && run.workdir == workdir
+                    && &run.inputs == inputs
+            })?;
+        let going = Self::going(&same) && !over.contains(&same.id);
+        let went_well = same.status == RunStatus::Succeeded;
+        (!going && !went_well && !same.nodes.is_empty()).then_some(same)
     }
 
     /// Newest first, without node details; `load` one for those.

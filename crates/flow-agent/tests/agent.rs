@@ -389,6 +389,8 @@ fn long_talk(saved: &std::path::Path) {
         messages.push(json!({"role": "assistant", "content": answer}));
         messages.push(json!({"role": "user", "content": format!("go on {turn}")}));
     }
+    // A turn that was answered ends with the answer, as every saved one does.
+    messages.push(json!({"role": "assistant", "content": "That is all for now."}));
     Memory::new(saved).save("talk", &messages);
 }
 
@@ -702,4 +704,169 @@ async fn without_claude_code_a_claude_step_is_answered_by_the_model_that_stands_
     assert_eq!(asked.len(), 2);
     assert_eq!(asked[0]["model"], "openrouter/free");
     assert_eq!(asked[1]["model"], "openrouter/free");
+}
+
+/// A reply that stops because it reached the length limit.
+fn cut(delta: Value) -> Reply {
+    Reply::Stream(vec![
+        json!({"choices":[{"delta":delta}]}).to_string(),
+        json!({"choices":[{"delta":{},"finish_reason":"length"}]}).to_string(),
+    ])
+}
+
+fn last_said(asked: &Value) -> String {
+    let messages = asked["messages"].as_array().unwrap();
+    messages.last().unwrap()["content"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+#[tokio::test]
+async fn a_request_that_was_never_answered_is_still_there_on_continue() {
+    let fake = serve(vec![
+        Reply::Status(401, "bad key".into(), None),
+        says("Done"),
+    ]);
+    let (dir, saved) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut engine = engine(&fake, Provider::Ollama);
+    engine.memory = Some(Memory::new(saved.path()));
+    let mut req = request("ollama:m", "build the report", dir.path());
+    req.session = Session::New("job".into());
+    let (result, _) = run(&engine, req).await;
+    assert!(result.unwrap().is_error);
+
+    let mut req = request("ollama:m", "continue", dir.path());
+    req.session = Session::Resume("job".into());
+    run(&engine, req).await.0.unwrap();
+
+    let messages = fake.requests()[1]["messages"].clone();
+    let messages = messages.as_array().unwrap();
+    // One message of the person's, so that no server is sent two in a row.
+    assert_eq!(messages.len(), 2, "{messages:?}");
+    assert_eq!(messages[1]["content"], "build the report\n\ncontinue");
+}
+
+#[tokio::test]
+async fn a_new_request_is_not_dropped_for_ending_like_the_unanswered_one() {
+    let fake = serve(vec![
+        Reply::Status(401, "bad key".into(), None),
+        Reply::Status(401, "bad key".into(), None),
+        says("Done"),
+    ]);
+    let (dir, saved) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut engine = engine(&fake, Provider::Ollama);
+    engine.memory = Some(Memory::new(saved.path()));
+    let mut req = request("ollama:m", "do not continue", dir.path());
+    req.session = Session::New("job".into());
+    run(&engine, req).await.0.unwrap();
+
+    // Sent twice: the second time it is already the last thing there.
+    for _ in 0..2 {
+        let mut req = request("ollama:m", "continue", dir.path());
+        req.session = Session::Resume("job".into());
+        run(&engine, req).await.0.unwrap();
+    }
+
+    let messages = fake.requests()[2]["messages"].clone();
+    assert_eq!(messages[1]["content"], "do not continue\n\ncontinue");
+}
+
+#[tokio::test]
+async fn a_cut_off_answer_is_gone_on_with() {
+    let fake = serve(vec![
+        cut(json!({"content":"First half, "})),
+        says("second."),
+    ]);
+    let dir = tempfile::tempdir().unwrap();
+    let (result, _) = run(
+        &engine(&fake, Provider::Ollama),
+        request("ollama:m", "tell me", dir.path()),
+    )
+    .await;
+    assert_eq!(result.unwrap().text, "First half, second.");
+    let told = last_said(&fake.requests()[1]);
+    assert!(told.contains("cut off"), "{told}");
+}
+
+#[tokio::test]
+async fn a_call_cut_off_in_the_middle_is_not_run() {
+    let half = r#"{"file_path":"a.txt","content":"only the sta"#;
+    for reply in [
+        cut(
+            json!({"tool_calls":[{"index":0,"id":"c","type":"function","function":{"name":"Write","arguments":half}}]}),
+        ),
+        cut(json!({"content": format!("<tool_call>{{\"name\":\"Write\",\"arguments\":{half}")})),
+    ] {
+        let fake = serve(vec![reply, says("ok")]);
+        let dir = tempfile::tempdir().unwrap();
+        let mut req = request("ollama:m", "write it", dir.path());
+        req.permissions = vec!["Write".into()];
+        run(&engine(&fake, Provider::Ollama), req).await.0.unwrap();
+        assert!(
+            !dir.path().join("a.txt").exists(),
+            "half a file was written"
+        );
+        let told = last_said(&fake.requests()[1]);
+        assert!(told.contains("cut off"), "{told}");
+    }
+}
+
+#[tokio::test]
+async fn a_call_written_with_a_name_there_is_not_gets_the_real_names() {
+    let fake = serve(vec![
+        says("Let me run it.\n<tool_call>{\"name\":\"run_shell\",\"arguments\":{}}</tool_call>"),
+        says("Done"),
+    ]);
+    let dir = tempfile::tempdir().unwrap();
+    let mut req = request("ollama:m", "look", dir.path());
+    req.permissions = vec!["Read".into()];
+    let (result, _) = run(&engine(&fake, Provider::Ollama), req).await;
+    assert_eq!(result.unwrap().text, "Done");
+    let told = last_said(&fake.requests()[1]);
+    assert!(told.contains("Read"), "{told}");
+}
+
+#[tokio::test]
+async fn a_tool_there_is_not_is_answered_with_the_real_names() {
+    let fake = serve(vec![calls("Search", json!({})), says("Done")]);
+    let dir = tempfile::tempdir().unwrap();
+    let mut req = request("ollama:m", "look", dir.path());
+    req.permissions = vec!["Read".into()];
+    run(&engine(&fake, Provider::Ollama), req).await.0.unwrap();
+    let told = last_said(&fake.requests()[1]);
+    assert!(told.contains("no tool called Search"), "{told}");
+    assert!(told.contains("Read"), "{told}");
+}
+
+#[tokio::test]
+async fn a_tool_named_in_the_wrong_case_is_the_same_tool() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.txt"), "hello file").unwrap();
+    let fake = serve(vec![
+        calls("read", json!({"file_path": "a.txt"})),
+        says("Done"),
+    ]);
+    let mut req = request("ollama:m", "read it", dir.path());
+    req.permissions = vec!["Read".into()];
+    run(&engine(&fake, Provider::Ollama), req).await.0.unwrap();
+    assert_eq!(last_said(&fake.requests()[1]), "1\thello file");
+}
+
+#[tokio::test]
+async fn going_on_in_a_conversation_that_is_gone_says_so() {
+    let fake = serve(vec![says("Sure")]);
+    let (dir, saved) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut engine = engine(&fake, Provider::Ollama);
+    engine.memory = Some(Memory::new(saved.path()));
+    let mut req = request("ollama:m", "Continue where you stopped", dir.path());
+    req.session = Session::Resume("gone".into());
+    let result = run(&engine, req).await.0.unwrap();
+    // Answering "continue" with no task would be worse than saying so.
+    assert!(
+        result.is_error && result.text.contains("No conversation found"),
+        "{}",
+        result.text
+    );
+    assert!(fake.requests().is_empty());
 }

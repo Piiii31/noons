@@ -21,6 +21,8 @@ import { IconButton } from "../kit/IconButton";
 import { Menu, type MenuEntry } from "../kit/Menu";
 import { showToast } from "../kit/toasts";
 import { ConnectorCard, KeyCard, type ConnectorHand } from "./AskCards";
+import { ModelChooser } from "../pickers";
+import { modelName } from "../../flow/models";
 import { Composer } from "./Composer";
 import { Proposal } from "./Proposal";
 import { SuggestedAnswer } from "../draft/Suggested";
@@ -68,7 +70,7 @@ export function AgentPanel(props: Props) {
   const who = chatModel(talk.options.model || defaultModel);
   const [skills, setSkills] = useState<SkillChoice[]>([]);
   /** Which question is on the screen. */
-  const [asking, setAsking] = useState<"remote" | "forget" | null>(null);
+  const [asking, setAsking] = useState<"remote" | "forget" | "model" | null>(null);
 
   useEffect(() => {
     if (!folder) return;
@@ -84,6 +86,11 @@ export function AgentPanel(props: Props) {
   // A turn asked from another device can be left behind: the connection is let go.
   const locked = chat.busy && !connected;
   const followUp = (words: string) => talk.sendAside(words, folder, defaultModel);
+  /** Sends the last message again, to whichever model is chosen now. */
+  const retry = () => {
+    const said = chat.items.findLast((item) => item.type === "you");
+    if (said?.type === "you") talk.send(said.text, folder, defaultModel, said.about);
+  };
   const mine = talk.past.filter((one) => one.folder === folder);
 
   const history: (MenuEntry | null)[] = mine.length
@@ -210,6 +217,8 @@ export function AgentPanel(props: Props) {
         }
         pasted={!canvas}
         onFollowUp={followUp}
+        onRetry={retry}
+        onModel={() => setAsking("model")}
         proposal={(file, about) =>
           canvas ? (
             <Proposal
@@ -283,6 +292,17 @@ export function AgentPanel(props: Props) {
         onNew={() => !locked && talk.clear()}
       />
 
+      {asking === "model" && (
+        <ModelChooser
+          label="Model"
+          value={talk.options.model}
+          unset={`As in Settings (${modelName(defaultModel)})`}
+          standsFor={defaultModel}
+          reads
+          onChange={(next) => talk.change({ model: next })}
+          onClose={() => setAsking(null)}
+        />
+      )}
       {asking === "remote" && (
         <Dialog
           title="Turn on Remote Control?"

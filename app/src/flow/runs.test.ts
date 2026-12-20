@@ -107,7 +107,7 @@ describe("where a run can be continued", () => {
       status: "paused",
       nodes: [node("read", "running", { limit: cut })] as RunRecord["nodes"],
     });
-    expect(continueAt(stopped)).toEqual({ step: "read", limit: true });
+    expect(continueAt(stopped)).toEqual({ step: "read", limit: true, keeps: 0 });
   });
 
   it("is the first step cut off when a loop or a split left several", () => {
@@ -119,7 +119,7 @@ describe("where a run can be continued", () => {
         node("c", "failed", { limit: cut }),
       ] as RunRecord["nodes"],
     });
-    expect(continueAt(stopped)).toEqual({ step: "b", limit: true });
+    expect(continueAt(stopped)).toEqual({ step: "b", limit: true, keeps: 1 });
   });
 
   it("is the failed step after a finished one, for a plain failure", () => {
@@ -127,7 +127,15 @@ describe("where a run can be continued", () => {
       status: "failed",
       nodes: [node("a", "done", { fingerprint: "x" }), node("b", "failed")] as RunRecord["nodes"],
     });
-    expect(continueAt(failed)).toEqual({ step: "b", limit: false });
+    expect(continueAt(failed)).toEqual({ step: "b", limit: false, keeps: 1 });
+  });
+
+  it("is a step cut off with its conversation, when nothing was finished yet", () => {
+    const stopped = run({
+      status: "cancelled",
+      nodes: [node("a", "running", { session: "s1" })] as RunRecord["nodes"],
+    });
+    expect(continueAt(stopped)).toEqual({ step: "a", limit: false, keeps: 0 });
   });
 
   it("is nothing for a run that finished, or one with nothing to go on from", () => {

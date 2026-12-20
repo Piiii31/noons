@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, test, vi } from "vitest";
 import { emptyFlow } from "../flow/graph";
 import { jobFor, type N8nImported } from "../flow/n8n";
-import { CreateDialog } from "./CreateDialog";
+import { CreateDialog, SearchAgain } from "./CreateDialog";
 
 function workflow(name: string): N8nImported {
   const empty = emptyFlow();
@@ -124,5 +124,23 @@ describe("what was typed on the empty canvas", () => {
     expect(html).toMatch(/checked=""\s+value="build"/);
     expect(html).toContain(">Build it<");
     expect(html).toMatch(/stops so you can read it/);
+  });
+});
+
+describe("a search that fell short", () => {
+  const shownSearch = (failed: boolean) =>
+    renderToStaticMarkup(
+      <SearchAgain failed={failed} busy={false} reader="" onReader={() => {}} onSearch={() => {}} />,
+    );
+
+  test("can be tried again, with the model that reads what is found", () => {
+    const html = shownSearch(true);
+    expect(html).toContain("Search again");
+    expect(html).toContain("Model that reads what is found");
+    expect(html).toContain("The plan stays as it is");
+  });
+
+  test("is not offered when the search went well", () => {
+    expect(shownSearch(false)).toBe("");
   });
 });

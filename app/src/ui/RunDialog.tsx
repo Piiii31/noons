@@ -186,7 +186,7 @@ export function RunDialog(props: {
 
   return (
     <Dialog
-      title={`Run ${props.flow.meta.name}${resume ? ` again from ${resume.from}` : ""}`}
+      title={resume ? `Resume ${props.flow.meta.name} at ${resume.from}` : `Run ${props.flow.meta.name}`}
       onClose={props.onCancel}
       actions={
         <>

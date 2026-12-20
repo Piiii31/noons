@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { DialogLayer } from "./kit/layer";
+import { DialogStrip, useOwnFrame } from "./WindowButtons";
 
 interface Props {
   title: string;
@@ -17,6 +18,7 @@ interface Props {
 
 export function Dialog({ title, onClose, actions, children, wide, full, bare }: Props) {
   const ref = useRef<HTMLDialogElement>(null);
+  const frame = useOwnFrame();
   // Lists and menus inside draw in here.
   const [layer, setLayer] = useState<HTMLDialogElement | null>(null);
 
@@ -42,6 +44,7 @@ export function Dialog({ title, onClose, actions, children, wide, full, bare }: 
       data-wide={wide || undefined}
       data-full={full || undefined}
       data-bare={bare || undefined}
+      data-framed={frame.own || undefined}
       onClick={(event) => {
         if (bare && event.target === event.currentTarget) onClose?.();
       }}
@@ -67,6 +70,8 @@ export function Dialog({ title, onClose, actions, children, wide, full, bare }: 
             <div className="dialog-actions">{actions}</div>
           </>
         )}
+        {/* Last, so that it takes none of the keys from the dialog's own fields. */}
+        {frame.own && <DialogStrip maximized={frame.maximized} />}
       </DialogLayer.Provider>
     </dialog>
   );

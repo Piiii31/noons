@@ -349,6 +349,33 @@ dialog[open] {
   display: flex;
   flex-direction: column;
 }
+/* A window opened from a part of the app that is then folded away would inherit its being
+   hidden, and go on blocking everything while nothing showed. */
+dialog:modal {
+  visibility: visible;
+}
+/* A dialog covers the title strip, so it draws the strip's buttons itself, and sits below it. */
+.dialog-strip {
+  position: fixed;
+  inset: 0 0 auto 0;
+  display: flex;
+  justify-content: flex-end;
+  height: 2.25rem;
+}
+.dialog-strip .win-controls {
+  background: var(--sidebar);
+}
+dialog[data-framed] {
+  top: 2.25rem;
+  max-height: calc(100vh - 3.75rem);
+}
+dialog[data-framed][data-wide] {
+  height: calc(100vh - 3.75rem);
+}
+dialog[data-framed][data-full] {
+  height: calc(100vh - 3.25rem);
+  max-height: calc(100vh - 3.25rem);
+}
 .dialog-title {
   font-size: 1.3125rem;
   font-weight: 800;
@@ -2930,6 +2957,13 @@ kbd {
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
 }
+/* A failed turn can be tried again. */
+.agent-again {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
 .agent-working {
   display: flex;
   align-items: center;
@@ -3651,6 +3685,9 @@ dialog[data-bare] {
   margin-top: max(2rem, 9vh);
   border-radius: var(--radius-lg);
   overflow: hidden;
+}
+dialog[data-bare][data-framed] {
+  height: min(34rem, calc(100vh - 6.25rem));
 }
 .mw {
   display: flex;
@@ -6629,6 +6666,14 @@ button.status-chip:hover {
   display: flex;
   flex-wrap: wrap;
   gap: 0.4rem;
+}
+/* A step that waits for the person, on its flow's card. */
+.job-ask {
+  display: grid;
+  gap: 0.4rem;
+}
+.job-ask p {
+  margin: 0;
 }
 .job-keep {
   display: flex;

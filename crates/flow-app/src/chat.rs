@@ -53,6 +53,40 @@ which are the person's own usual and small model on this computer. Name a compan
 when the person asked for it, and a model running on this computer when the flow must work \
 without internet.";
 
+/// What a program whose own tools only read here is told, when the person is not planning.
+/// Without it such a model takes the person to be in plan mode, and does nothing.
+const WRITE_THROUGH_NOON: &str = "Your own file and command tools only read here, which is not \
+plan mode: to change anything, ask Noon for its tool with a <tool_call> block.";
+
+/// What a model that has the flow tools is told while planning: its plan is the flow itself,
+/// which the person sees drawn, and not a second account of it in words.
+const PLAN_AS_FLOW: &str = "When the job has two or more parts, make the plan a flow: two or \
+three plain lines, then the whole flow file. The person sees it as a picture they can change, and \
+approving it saves it, so do not write the steps out a second time in words.";
+
+/// What each message says of the mode it is sent in. A model goes by what it was told last,
+/// and the person may have changed the mode since.
+fn mode_now(mode: ChatMode) -> &'static str {
+    match mode {
+        ChatMode::Plan => {
+            "Noon's mode now: Plan. Look and plan only: change nothing until the person approves \
+             the plan."
+        }
+        ChatMode::Ask => {
+            "Noon's mode now: Manual. Plan mode is off. You may make changes: call the tool, and Noon \
+             asks the person before each one."
+        }
+        ChatMode::Edits => {
+            "Noon's mode now: Accept edits. Plan mode is off. You may make changes: edits in this folder \
+             go ahead, and Noon asks before the rest."
+        }
+        ChatMode::Auto => {
+            "Noon's mode now: Auto. Plan mode is off. Do the job without asking first: you are \
+             stopped where a yes is needed."
+        }
+    }
+}
+
 /// How many installed skills are named with what each is for, how many are named at all,
 /// and how much is said of one.
 const SKILLS_DESCRIBED: usize = 40;
@@ -82,7 +116,7 @@ pub trait Standby: Send + Sync {
 }
 
 /// Nobody: a model that fails, fails.
-struct Nobody;
+pub(crate) struct Nobody;
 
 impl Standby for Nobody {
     async fn others(&self) -> Vec<Candidate> {
@@ -354,6 +388,8 @@ struct Waiting {
     reply: oneshot::Sender<Reply>,
     /// What a yes also allows a flow to do.
     allows: Vec<Right>,
+    /// The flow file of a plan, which a yes saves.
+    plan: Option<String>,
 }
 
 /// Marks the chat free again however the turn ends.
@@ -533,8 +569,15 @@ impl Chat {
             };
             let run = self.run(claude, request, &mut stopped, &mut asked, &mut sink);
             let outcome = match run.await {
-                // Claude has cleared it away since; begin another.
-                Some(Err(e)) if resume.is_some() && forgotten(&e) => {
+                // Cleared away since, or never begun: begin another. Noon's own agent
+                // and the programs it runs say so in their answer.
+                Some(Err(e)) if resume.is_some() && forgotten(&e.to_string()) => {
+                    (resume, note) = (None, None);
+                    continue;
+                }
+                Some(Ok(result))
+                    if resume.is_some() && result.is_error && forgotten(&result.text) =>
+                {
                     (resume, note) = (None, None);
                     continue;
                 }
@@ -544,13 +587,15 @@ impl Chat {
             if !matches!(outcome, Some(Err(_))) {
                 self.saw(&id, file);
             }
+            // Whoever began a conversation holds it, however the turn ended: another
+            // maker's model cannot go on in it, even after a stop.
+            let started = self.kept_by(&id, keeper);
             let Some(outcome) = outcome else {
                 break None;
             };
             if let Ok(result) = &outcome {
                 cost_usd += self.cost(&id, result);
             }
-            let started = self.kept_by(&id, keeper);
             let Some((why, resets_at)) = trouble(&outcome) else {
                 break Some(outcome);
             };
@@ -724,7 +769,7 @@ impl Chat {
                 }
             };
             match outcome {
-                Err(e) if resume.is_some() && forgotten(&e) => {
+                Err(e) if resume.is_some() && forgotten(&e.to_string()) => {
                     resume = None;
                     let mut state = self.lock();
                     let carry = carry_over(&self.logs.read(&state.so_far.chat), "");
@@ -964,6 +1009,7 @@ impl Chat {
             folder: folder.into(),
             reply,
             allows: Vec::new(),
+            plan: None,
         };
         self.lock().waiting.insert(id.clone(), waiting);
         sink(ChatUpdate::Ask {
@@ -1125,16 +1171,37 @@ impl Chat {
                     let _ = reply.send(Reply::Allow);
                     return;
                 }
-                let refused = match (&state.toolbox, flow_tool(&tool)) {
-                    (Some(tools), Some(name)) => tools.refuses(name, &input),
+                // A plan that carries a flow asks to save it, so it is checked and said
+                // the same way as writing it.
+                let plan = match tool.as_str() {
+                    "ExitPlanMode" => input["plan"].as_str().and_then(planned_flow),
                     _ => None,
                 };
-                if let Some(why) = refused {
-                    let _ = reply.send(Reply::Deny(why));
-                    return;
+                let write = plan
+                    .as_ref()
+                    .map(|file| json!({ "markdown": file, "overwrite": true }));
+                let call = match &write {
+                    Some(write) => Some(("write_flow", write)),
+                    None => flow_tool(&tool).map(|name| (name, &input)),
+                };
+                if let (Some(tools), Some((name, what))) = (&state.toolbox, call) {
+                    if let Some(why) = tools.refuses(name, what) {
+                        let why = match plan {
+                            Some(_) => format!(
+                                "the person was not asked, because the flow in the plan cannot be saved: {why}"
+                            ),
+                            None => why,
+                        };
+                        let _ = reply.send(Reply::Deny(why));
+                        return;
+                    }
+                    if plan.is_none() && tools.changes_nothing(name, what) {
+                        let _ = reply.send(Reply::Allow);
+                        return;
+                    }
                 }
-                let allows = match (&state.toolbox, flow_tool(&tool)) {
-                    (Some(tools), Some(name)) => tools.wants(name, &input),
+                let allows = match (&state.toolbox, call) {
+                    (Some(tools), Some((name, what))) => tools.wants(name, what),
                     _ => Vec::new(),
                 };
                 let wants = said(&allows);
@@ -1143,6 +1210,7 @@ impl Chat {
                     folder: folder.into(),
                     reply,
                     allows,
+                    plan,
                 };
                 state.waiting.insert(id.clone(), waiting);
                 drop(state);
@@ -1191,6 +1259,10 @@ impl Chat {
         // Before the model hears the yes, so that what it then runs is already allowed.
         if let Some(tools) = state.toolbox.as_ref().filter(|_| allow) {
             tools.allow(&waiting.allows);
+            // What could not be saved is written by the model, which is asked about it.
+            if let Some(plan) = &waiting.plan {
+                let _ = tools.save_plan(plan);
+            }
         }
         let reply = match allow {
             true => Reply::Allow,
@@ -1204,13 +1276,21 @@ impl Chat {
     /// question, or when nothing was waiting.
     pub fn revise(&self, id: &str, words: &str) -> bool {
         let mut state = self.lock();
-        let back = match state.waiting.get(id).and_then(|w| flow_tool(&w.tool)) {
-            Some("write_flow") => (
+        let Some(asked) = state.waiting.get(id) else {
+            return false;
+        };
+        let back = match (flow_tool(&asked.tool), &asked.plan) {
+            (_, Some(_)) => (
+                "The plan was not approved",
+                "ExitPlanMode",
+                "with the whole new plan and its flow file",
+            ),
+            (Some("write_flow"), _) => (
                 "The flow was not saved",
                 "write_flow",
                 "with the whole new file",
             ),
-            Some("propose_mission") => (
+            (Some("propose_mission"), _) => (
                 "The mission was not started",
                 "propose_mission",
                 "with the new pieces",
@@ -1435,8 +1515,45 @@ fn dressed(
     if writes_flows && !by_claude {
         parts.push(OWN_MODELS.to_string());
     }
+    let mut mode = mode_now(message.mode).to_string();
+    let reads_only = matches!(
+        Keeper::of(message.model.as_deref()),
+        Keeper::Gemini | Keeper::Codex | Keeper::OpenCode
+    );
+    if reads_only && message.mode != ChatMode::Plan {
+        mode = format!("{mode} {WRITE_THROUGH_NOON}");
+    }
+    if message.mode == ChatMode::Plan && message.toolbox.is_some() {
+        mode = format!("{mode} {PLAN_AS_FLOW}");
+    }
+    parts.push(mode);
     parts.push(message.text.clone());
     (parts.join("\n\n---\n\n"), file)
+}
+
+/// The flow file a plan carries, without the words around it.
+fn planned_flow(plan: &str) -> Option<String> {
+    let rows: Vec<&str> = plan.lines().collect();
+    let next = |from: usize, test: &dyn Fn(&str) -> bool| {
+        (from + 1..rows.len()).find(|&at| test(rows[at].trim()))
+    };
+    let fence = |row: &str| {
+        row.strip_prefix("```")
+            .map(|rest| rest.trim_start_matches('`').trim().to_string())
+    };
+    (0..rows.len()).find_map(|start| {
+        if rows[start].trim() != "---" {
+            return None;
+        }
+        let front = next(start, &|row| row == "---")?;
+        rows[start + 1..front]
+            .iter()
+            .any(|row| row.starts_with("flowagent:"))
+            .then_some(())?;
+        let open = next(front, &|row| fence(row).as_deref() == Some("flow"))?;
+        let close = next(open, &|row| fence(row).as_deref() == Some(""))?;
+        Some(rows[start..=close].join("\n"))
+    })
 }
 
 /// The flows of the folder, so that even a model that does not look knows what is there.
@@ -1511,8 +1628,8 @@ fn step_skills(skills: &[(String, String)]) -> String {
     text
 }
 
-fn forgotten(error: &EngineError) -> bool {
-    error.to_string().contains("No conversation found")
+fn forgotten(said: &str) -> bool {
+    said.contains("No conversation found")
 }
 
 fn failure(result: NodeResult) -> Option<String> {

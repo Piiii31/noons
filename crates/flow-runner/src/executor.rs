@@ -49,7 +49,8 @@ const PARTIAL_MAX: usize = 20_000;
 const REPEAT_LIMIT: u32 = 8;
 /// What a step in its old conversation is told.
 const CONTINUE: &str = "You were stopped part way through this task. Continue where you stopped \
-and finish it. Do not redo what is already done. Reply with the result of the task only.";
+and finish it. Look at what is there before you change anything, and do not redo what is already \
+done. Reply with the result of the task only.";
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 #[serde(tag = "kind", content = "data", rename_all = "snake_case")]
@@ -1371,7 +1372,10 @@ impl<E: Engine> Runner<'_, E> {
             (true, Some(old)) => (
                 CONTINUE.to_string(),
                 Session::Resume(old.clone()),
-                Some(prompt),
+                // Should that conversation be gone, what it did before is still there.
+                Some(format!(
+                    "{prompt}\n\nAn earlier attempt at this task was stopped half way. {LOOK_FIRST}"
+                )),
             ),
             (true, None) => (prompt, Session::New(uuid::Uuid::new_v4().to_string()), None),
             (false, _) => (prompt, Session::None, None),
@@ -2104,6 +2108,9 @@ fn startable<'f>(
     }
     Ok((name.clone(), whole, inputs))
 }
+
+const LOOK_FIRST: &str = "Look at what is there before you change anything, and do not do again \
+    what is done.";
 
 /// Told to whoever takes over a step that had used tools: it cannot see what they did.
 const DONE_BY_TOOLS: &str = "It had already done some of the work with its tools. Look at what is \

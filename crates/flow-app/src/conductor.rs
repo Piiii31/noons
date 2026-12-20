@@ -33,7 +33,7 @@ use tokio::time::Instant;
 use crate::connectors::{fill_connectors, ready_connectors};
 use crate::document::{problems, read_flow, write_flow};
 use crate::earlier::{alike, alike_flows, listed, listed_flows, named, Earlier, ALIKE, MOST_FOUND};
-use crate::history::RunStatus;
+use crate::history::{History, RunStatus};
 use crate::learned::{
     keep_progress, progress_of, record_written, section, sum, with_section, Attempt,
 };
@@ -145,6 +145,34 @@ pub struct FlowJob {
     /// The piece of the mission this is, when it is one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub piece: Option<String>,
+    /// The steps whose results were taken from an earlier run that did not finish.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub kept: Vec<String>,
+    /// The steps waiting for the person, oldest first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub asks: Vec<JobAsk>,
+}
+
+impl FlowJob {
+    /// The step is at work again, or over: it asks nothing any more.
+    fn answered(&mut self, node: &str) {
+        let before = self.asks.len();
+        self.asks.retain(|ask| ask.node != node);
+        if self.asks.len() < before && self.asks.is_empty() && self.state == JobState::Paused {
+            self.state = JobState::Running;
+        }
+    }
+}
+
+/// A step of a flow that waits for the person: a checkpoint, or a plan to check.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct JobAsk {
+    pub node: String,
+    pub message: String,
+    /// What the next step receives, which the person may change.
+    pub input: String,
+    /// `input` is the step's own plan.
+    pub plan: bool,
 }
 
 /// What is said of a flow that has not finished.
@@ -208,6 +236,8 @@ struct State {
     cap: f64,
     /// The keys of what the person has allowed a flow to do in this chat.
     allowed: BTreeSet<String>,
+    /// The files of the flows an approved plan saved, so that writing one again changes nothing.
+    planned: BTreeSet<String>,
     /// The mission approved in this chat.
     mission: Option<Mission>,
     /// How often each piece has failed in a row since the person last wrote.
@@ -250,6 +280,7 @@ impl Conductor {
                     spent: 0.0,
                     cap: DEFAULT_CAP_USD,
                     allowed: BTreeSet::new(),
+                    planned: BTreeSet::new(),
                     mission: None,
                     failures: BTreeMap::new(),
                     seen: BTreeSet::new(),
@@ -509,10 +540,15 @@ impl Conductor {
             match update {
                 Update::Event { event, .. } => match event {
                     RunEvent::Started(node) => job.step = Some(node),
+                    RunEvent::Kept(node) => job.kept.push(node),
                     RunEvent::Progress { node, message } => {
+                        job.answered(&node);
                         job.step = Some(format!("{node}: {message}"))
                     }
-                    RunEvent::Doing { node, doing } => job.step = Some(format!("{node}: {doing}")),
+                    RunEvent::Doing { node, doing } => {
+                        job.answered(&node);
+                        job.step = Some(format!("{node}: {doing}"))
+                    }
                     RunEvent::Finished {
                         node,
                         cost_usd,
@@ -521,9 +557,11 @@ impl Conductor {
                     } => {
                         job.cost_usd += cost_usd;
                         added += cost_usd;
+                        job.answered(&node);
                         tracked.outputs.insert(node, output);
                     }
                     RunEvent::Failed { node, error } => {
+                        job.answered(&node);
                         job.error.get_or_insert(format!("{node}: {error}"));
                     }
                     RunEvent::Paused { reason, .. } => {
@@ -533,9 +571,21 @@ impl Conductor {
                     RunEvent::Resumed { .. } => job.state = JobState::Running,
                     _ => {}
                 },
-                Update::Checkpoint { node, .. } => {
+                Update::Checkpoint {
+                    node,
+                    message,
+                    input,
+                    plan,
+                    ..
+                } => {
                     job.state = JobState::Paused;
                     job.step = Some(format!("{node} waits for a person"));
+                    job.asks.push(JobAsk {
+                        node,
+                        message,
+                        input,
+                        plan,
+                    });
                 }
                 Update::Paused { reason, .. } => {
                     job.state = JobState::Paused;
@@ -561,6 +611,7 @@ impl Conductor {
                         job.error = error;
                     }
                     job.step = None;
+                    job.asks.clear();
                     if job.state != JobState::Stopped {
                         job.result = Some(result_of(&tracked.graph, &tracked.outputs));
                     }
@@ -788,6 +839,7 @@ impl Conductor {
         name: &str,
         inputs: BTreeMap<String, String>,
         model: Option<String>,
+        fresh: bool,
         hooked: Option<Hooked>,
     ) -> Result<FlowJob, String> {
         let library = self.library();
@@ -798,12 +850,6 @@ impl Conductor {
             .find(|s| !s.missing && s.name.trim().eq_ignore_ascii_case(flow.meta.name.trim()))
             .map(|s| s.path);
         library.expand(&mut flow)?;
-        if has_checkpoint(&flow.graph) {
-            return Err(format!(
-                "{} stops to ask a person at a checkpoint, so it cannot be run from here. Ask the person to run it from the Flows page, or use another flow",
-                flow.meta.name
-            ));
-        }
         for given in inputs.keys() {
             if !flow.meta.inputs.contains_key(given) {
                 let known: Vec<&str> = flow.meta.inputs.keys().map(String::as_str).collect();
@@ -838,10 +884,46 @@ impl Conductor {
                 model,
                 piece: None,
                 writes: Vec::new(),
+                fresh,
             },
             folder,
             hooked,
         )
+    }
+
+    /// The run of this flow to go on from, when the last one with these inputs did
+    /// not finish: what it finished is not done again.
+    fn earlier_run(
+        &self,
+        flow: &Flow,
+        source: Option<&str>,
+        folder: &Path,
+        given: &BTreeMap<String, String>,
+    ) -> Option<String> {
+        // As the run records them: with what was left out filled in.
+        let inputs = flow
+            .meta
+            .inputs
+            .iter()
+            .map(|(name, spec)| {
+                let value = given.get(name).or(spec.default.as_ref()).cloned();
+                (name.clone(), value.unwrap_or_default())
+            })
+            .collect();
+        let over: Vec<String> = {
+            let state = self.lock();
+            let ended = state.jobs.iter().filter(|t| t.job.state.is_over());
+            ended.map(|t| t.job.id.clone()).collect()
+        };
+        History::new(&self.inner.data)
+            .unfinished(
+                &flow.meta.name,
+                source,
+                &folder.display().to_string(),
+                &inputs,
+                &over,
+            )
+            .map(|run| run.id)
     }
 
     /// Runs a flow that has been checked, within the limits on how many run at once and on
@@ -859,7 +941,13 @@ impl Conductor {
             model,
             piece,
             writes,
+            fresh,
         } = wanted;
+        // Found before the lock is held for the rest: it reads files.
+        let earlier = match fresh {
+            true => None,
+            false => self.earlier_run(&flow, source.as_deref(), folder, &inputs),
+        };
         let mut state = self.lock();
         if state.jobs.iter().filter(|t| !t.job.state.is_over()).count() >= MOST_AT_ONCE {
             return Err(format!(
@@ -903,16 +991,19 @@ impl Conductor {
         models_of(&filled.graph, &mut models);
         let flow_name = flow.meta.name.clone();
         let given = inputs.clone();
+        // The yes given for this chat covers what the steps do. A flow with a checkpoint
+        // asks the person there, on its card, and its plans with it.
+        let auto_approve = !has_checkpoint(&flow.graph);
         let id = (self.inner.launch)(
             StartRun {
                 flow,
                 workdir: folder.to_path_buf(),
                 inputs,
-                auto_approve: true,
+                auto_approve,
                 user_settings: false,
                 source: source.clone(),
                 hooked,
-                resume: None,
+                resume: earlier,
             },
             sink,
         )?;
@@ -929,6 +1020,8 @@ impl Conductor {
             error: None,
             started: unix_now(),
             piece: piece.clone(),
+            kept: Vec::new(),
+            asks: Vec::new(),
         };
         if let (Some(piece), Some(mission)) = (&piece, state.mission.as_mut()) {
             if let Some(piece) = mission.pieces.iter_mut().find(|p| &p.id == piece) {
@@ -962,6 +1055,8 @@ struct Wanted {
     model: Option<String>,
     piece: Option<String>,
     writes: Vec<String>,
+    /// Start over, whatever an earlier run finished.
+    fresh: bool,
 }
 
 impl State {
@@ -1356,6 +1451,9 @@ fn tell(job: &FlowJob, over_note: &str) -> String {
     if let Some(step) = &job.step {
         map.insert("doing".into(), json!(step));
     }
+    if !job.kept.is_empty() {
+        map.insert("kept".into(), json!(job.kept));
+    }
     if let Some(error) = &job.error {
         map.insert("error".into(), json!(error));
     }
@@ -1450,7 +1548,7 @@ impl Hands {
                 "models": models,
                 "calls": calls,
                 "ends_with_output_step": flow.graph.nodes.iter().any(|n| matches!(n.kind, NodeKind::Output(_))),
-                "runs_from_here": !has_checkpoint(&flow.graph),
+                "stops_to_ask": has_checkpoint(&flow.graph),
                 "works_offline": offline,
                 "runs_on_its_own": alone,
             }));
@@ -1521,7 +1619,9 @@ impl Hands {
         }
         // A name that is taken is only replaced when that was asked for.
         match self.saved_as(&flow.meta.name) {
-            Some(saved) if input["overwrite"].as_bool() != Some(true) => {
+            Some(saved)
+                if input["overwrite"].as_bool() != Some(true) && self.as_saved(&flow).is_none() =>
+            {
                 return Err(format!(
                     "a flow called {} is already saved ({}). To replace it send `overwrite: true`; otherwise give this one another name",
                     saved.name, saved.path
@@ -1535,6 +1635,14 @@ impl Hands {
 
     fn write(&self, input: &Value) -> ToolAnswer {
         let (flow, whole) = self.written(input)?;
+        // Written again as it is, such as after a plan that saved it.
+        if let Some(saved) = self.as_saved(&flow) {
+            self.saw(Some(saved.path.clone()));
+            return Ok(format!(
+                "It is saved already: the flow {} at {}. Nothing was changed.",
+                saved.name, saved.path
+            ));
+        }
         let overwrite = input["overwrite"].as_bool().unwrap_or(false);
         let library = self.conductor.library();
         let notes = problems(&whole, &self.folder);
@@ -1599,6 +1707,19 @@ impl Hands {
         saved
             .filter(|flow| !flow.missing)
             .find(|flow| flow.name.trim().to_lowercase() == same)
+    }
+
+    /// The saved flow of this one's name, when an approved plan saved it and it does exactly
+    /// what this one does.
+    fn as_saved(&self, flow: &Flow) -> Option<SavedFlow> {
+        let saved = self.saved_as(&flow.meta.name)?;
+        self.conductor
+            .lock()
+            .planned
+            .contains(&saved.path)
+            .then_some(())?;
+        let old = read_flow(Path::new(&saved.path)).ok()?;
+        (old.meta == flow.meta && old.graph == flow.graph).then_some(saved)
     }
 
     /// What a flow saved over another may do that the other could not, and that the person
@@ -2397,6 +2518,7 @@ impl Hands {
                 model: None,
                 piece: Some(id),
                 writes,
+                fresh: again,
             },
             &self.folder,
             self.hooked.clone(),
@@ -2423,6 +2545,7 @@ impl Hands {
             &name,
             inputs_of(input)?,
             text_of(input, "model"),
+            input["fresh"].as_bool() == Some(true),
             self.hooked.clone(),
         )
     }
@@ -2434,6 +2557,7 @@ impl Toolbox for Hands {
             "name": { "type": "string", "description": "The name of a saved flow, as list_flows shows it" },
             "inputs": { "type": "object", "description": "What the flow asks for, by input name, as text" },
             "model": { "type": "string", "description": "Optional: put every step of the flow on this model, such as \"sonnet\" or \"openrouter:meta-llama/llama-3.3-70b-instruct:free\". Leave it out to use the models the flow names" },
+            "fresh": { "type": "boolean", "description": "Optional: start over. Left out, a run that stopped or failed goes on where it was: its finished steps are kept" },
         });
         let mut tools = vec![
             spec(
@@ -2462,14 +2586,14 @@ impl Toolbox for Hands {
             ),
             spec(
                 "run_flow",
-                "Runs a saved flow and waits for what it made. It runs in the background of this app, on the models the flow names, and may take minutes. If it is still going after ten minutes you are told, and can call wait_flow. Several flows can run at once: use start_flow for that.",
+                "Runs a saved flow and waits for what it made. It runs in the background of this app, on the models the flow names, and may take minutes. If it is still going after ten minutes you are told, and can call wait_flow. Several flows can run at once: use start_flow for that. A run that stopped or failed goes on where it was.",
                 run_props.clone(),
                 &["name"],
                 false,
             ),
             spec(
                 "start_flow",
-                "Starts a saved flow and returns at once with a job id, so you can start several and do other work. Collect what each made with wait_flow. At most four run at once.",
+                "Starts a saved flow and returns at once with a job id, so you can start several and do other work. Collect what each made with wait_flow. At most four run at once. A run that stopped or failed goes on where it was.",
                 run_props,
                 &["name"],
                 false,
@@ -2689,6 +2813,24 @@ impl Toolbox for Hands {
             "continue_mission" => self.kept(input).err(),
             _ => None,
         }
+    }
+
+    fn changes_nothing(&self, name: &str, input: &Value) -> bool {
+        name == "write_flow"
+            && self
+                .written(input)
+                .is_ok_and(|(flow, _)| self.as_saved(&flow).is_some())
+    }
+
+    fn save_plan(&self, markdown: &str) -> Option<ToolAnswer> {
+        let input = json!({ "markdown": markdown, "overwrite": true });
+        let said = self.write(&input);
+        if let Ok((flow, _)) = self.written(&input) {
+            if let Some(saved) = self.saved_as(&flow.meta.name).filter(|_| said.is_ok()) {
+                self.conductor.lock().planned.insert(saved.path);
+            }
+        }
+        Some(said)
     }
 
     fn allow(&self, rights: &[Right]) {

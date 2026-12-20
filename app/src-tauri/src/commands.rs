@@ -1320,11 +1320,16 @@ async fn plan_turn(
         // A closed window is not a reason to stop planning; Stop is.
         let _ = app.emit(CREATE_EVENT, line);
     };
-    // Only the calls made for the reader move to another model when it does not answer.
+    // Calls made for the reader move to another reader when it does not answer.
     let engine = Fallback::new(engine_for(&state.data, &settings, claude), readers);
+    // The model that plans is taken over as a chat's is, at a limit or out of reach.
+    let standby = Takeover {
+        state,
+        settings: settings.clone(),
+    };
     state
         .planner
-        .turn(turn, &engine, &web_hub(), &progress)
+        .turn_with(turn, &engine, &web_hub(), &standby, &progress)
         .await
         .map_err(say)
 }
@@ -1379,6 +1384,34 @@ pub async fn n8n_plan(
         request.connectors,
     )
     .await
+}
+
+/// Looks for the skills and programs of the plan there is again, as after a limit on
+/// GitHub lifted. `model` reads what is found; without it one is picked as usual.
+#[tauri::command]
+pub async fn create_search_again(
+    app: AppHandle,
+    state: State<'_, App>,
+    model: Option<String>,
+) -> Answer<PlanView> {
+    let claude = claude_for_run(&state.data);
+    let settings = Settings::load(&state.data);
+    let mut readers = skill_readers(&state, &claude, model.as_deref()).await?;
+    // The one chosen here is asked first; the others still stand behind it.
+    if let Some(model) = model {
+        readers.retain(|reader| *reader != model);
+        readers.insert(0, model);
+    }
+    let reading_model = readers[0].clone();
+    let engine = Fallback::new(engine_for(&state.data, &settings, claude), readers);
+    let progress = move |line: String| {
+        let _ = app.emit(CREATE_EVENT, line);
+    };
+    state
+        .planner
+        .search_again(&engine, &web_hub(), reading_model, &progress)
+        .await
+        .map_err(say)
 }
 
 #[tauri::command]

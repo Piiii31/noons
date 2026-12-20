@@ -122,10 +122,12 @@ pub enum CreateError {
     Empty,
     #[error("stopped")]
     Stopped,
-    #[error("Claude could not plan the flow: {0}")]
+    #[error("The model could not plan the flow: {0}")]
     Claude(String),
-    #[error("Claude's flow was not usable, even after a second try: {0}")]
+    #[error("The model's flow was not usable, even after a second try: {0}")]
     Invalid(String),
+    #[error("there is no plan to search for")]
+    NoPlan,
 }
 
 /// One turn: a new plan, or a change to the one before. `progress` is told what

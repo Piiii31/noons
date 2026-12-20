@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use flow_core::{to_markdown, Flow};
+use flow_core::{parse, to_markdown, Flow, Graph, Node, NodeKind};
 use flow_runner::{
     preflight, unix_now, wait_for, Approver, Checkpoint, Engine, Hooked, LimitChoice, LimitGate,
     Paused, RunEvent, RunOptions, Spend,
@@ -18,7 +18,7 @@ use tokio::task::AbortHandle;
 use crate::conductor::result_of;
 use crate::conductor_http::bridged;
 use crate::connectors::Keychain;
-use crate::history::{History, NewRun, RunStatus, Trigger};
+use crate::history::{History, NewRun, RunRecord, RunStatus, Trigger};
 use crate::library::Library;
 use crate::roles::fill_roles;
 use crate::run::{run_alone, run_recorded, CALL_TIMEOUT};
@@ -97,6 +97,37 @@ struct Active {
     limits: HashMap<String, oneshot::Sender<LimitChoice>>,
 }
 
+/// The conversations of an earlier run that its unfinished steps go on in: a step a
+/// limit cut off, and any other that is still written as it was. A changed step begins
+/// again, so that what was changed is what it is asked.
+fn going_on(earlier: &RunRecord, flow: &Flow) -> BTreeMap<String, String> {
+    let before = earlier.text.as_deref().and_then(|text| parse(text).ok());
+    let mut conversations = earlier.sessions();
+    conversations.retain(|id, _| {
+        let limited = earlier
+            .nodes
+            .iter()
+            .any(|node| &node.id == id && node.limit.is_some());
+        let was = before.as_ref().and_then(|flow| step_of(&flow.graph, id));
+        limited || was.is_some() && was == step_of(&flow.graph, id)
+    });
+    conversations
+}
+
+/// The step with this id, inside a Repeat or a called flow too.
+fn step_of<'a>(graph: &'a Graph, id: &str) -> Option<&'a Node> {
+    graph.nodes.iter().find_map(|node| {
+        if node.id == id {
+            return Some(node);
+        }
+        match &node.kind {
+            NodeKind::Loop(l) => step_of(&l.body, id),
+            NodeKind::Flow(step) => step_of(&step.body, id),
+            _ => None,
+        }
+    })
+}
+
 fn held(watch: &Mutex<Watch>) -> MutexGuard<'_, Watch> {
     watch.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -138,18 +169,17 @@ impl Runs {
         if !run.workdir.is_dir() {
             return Err(format!("{} is not a folder", run.workdir.display()));
         }
-        let (ready, conversations) = match &run.resume {
-            Some(id) => {
-                let earlier = History::new(data)
+        let earlier = match &run.resume {
+            Some(id) => Some(
+                History::new(data)
                     .load(id)
-                    .map_err(|_| "the earlier run to go on from could not be read".to_string())?;
-                (earlier.ready(), earlier.sessions())
-            }
-            None => Default::default(),
+                    .map_err(|_| "the earlier run to go on from could not be read".to_string())?,
+            ),
+            None => None,
         };
         let options = RunOptions {
-            ready,
-            resume: conversations,
+            ready: earlier.as_ref().map(RunRecord::ready).unwrap_or_default(),
+            resume: Default::default(),
             // So that a step cut off by a limit can go on where it was.
             keep_sessions: true,
             on_limit: None,
@@ -167,11 +197,13 @@ impl Runs {
         // Calls with no steps yet are filled in: from the file's own flows, or the saved ones.
         let mut flow = run.flow;
         Library::new(data).expand(&mut flow)?;
+        let conversations = earlier.as_ref().map(|earlier| going_on(earlier, &flow));
         // Kept before the roles are filled, so that what is kept runs on any computer.
         let text = to_markdown(&flow).ok();
         fill_roles(&mut flow, &Settings::load(data));
         // The tools the flow carries, and the values the person saved for them.
         let mut options = with_tools(&Keychain, data, &flow, options);
+        options.resume = conversations.unwrap_or_default();
         let inputs = preflight(&flow, &options).map_err(|e| e.to_string())?;
 
         let recorder = History::new(data)
