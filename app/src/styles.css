@@ -3650,10 +3650,18 @@ kbd {
 .agent-chip > svg {
   flex-shrink: 0;
 }
-/* In a narrow panel the buttons come first: Send must never be cut off. */
+/* In a narrow panel the buttons come first: Send must never be cut off. The name of the mode
+   gives way before the model's: its icon says it too. */
+@container agent-box (max-width: 27rem) {
+  .foot-mode > svg:last-child {
+    display: none;
+  }
+  .foot-mode:not(.foot-model) {
+    flex-shrink: 9999;
+  }
+}
 @container agent-box (max-width: 22rem) {
-  .foot-effort,
-  .foot-mode > svg {
+  .foot-effort {
     display: none;
   }
 }
