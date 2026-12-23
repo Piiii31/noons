@@ -2,6 +2,7 @@
 
 mod commands;
 mod launch;
+mod overlay;
 mod startup;
 mod voice;
 
@@ -11,7 +12,12 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use flow_app::chooser::Lists;
-use flow_app::{data_dir, others_now, run_scheduled, Chat, ModelList, Planner, RunStatus, Runs};
+use flow_app::providers::forget_search_key;
+use flow_app::reach::Reach;
+use flow_app::{
+    data_dir, others_now, run_scheduled, Chat, Keychain, ModelList, Planner, Resting, RunStatus,
+    Runs,
+};
 use tauri::Manager;
 
 use crate::commands::App;
@@ -62,18 +68,39 @@ fn main() -> ExitCode {
     if let Some(code) = scheduled_run() {
         return code;
     }
+    #[cfg(target_os = "linux")]
+    {
+        // With Wayland no window can be put in its place, or over the others.
+        if std::env::var_os("GDK_BACKEND").is_none() {
+            std::env::set_var("GDK_BACKEND", "x11,*");
+        }
+        flow_app::reach::open_screen();
+    }
     let data = data_dir();
     // What Claude Code and the providers offer, asked for once and shared.
     let models = Arc::new(ModelList::default());
     let lists: Arc<Lists> = Arc::default();
-    // A step whose model is at its limit goes on with another.
+    // A step whose model is at its limit goes on with another, and what one run or chat
+    // finds at its limit the others leave alone.
     let others = others_now(data.clone(), None, true, models.clone(), lists.clone());
-    let runs = Runs::default().standing_by(others);
+    let resting = Resting::in_dir(&data);
+    let runs = Runs::default().standing_by(others).resting(resting.clone());
     // Made first, so that each check sees the data folder as the last run left it.
     let checks = startup::checks(&data);
+    // The password store can be slow to answer, and nothing waits for this.
+    std::thread::spawn(|| {
+        if let Err(why) = forget_search_key(&Keychain) {
+            eprintln!("the old search key could not be deleted: {why}");
+        }
+    });
+    // Nor for the apps of Linux, which are asked here to tell what is in them.
+    let apps = data.clone();
+    std::thread::spawn(move || flow_app::reach::follow(&apps));
     let window = Arc::new(OnceLock::new());
     commands::watch_folders(runs.clone(), data.clone());
-    let conductor = commands::conductor_for(data.clone(), runs.clone(), window.clone());
+    let reach = Arc::new(Reach::new(data.clone()));
+    let conductor =
+        commands::conductor_for(data.clone(), runs.clone(), window.clone(), reach.clone());
     // The connector for Claude Code. If it cannot start, the rest of the app is unaffected.
     let bridge = tauri::async_runtime::block_on(flow_app::Bridge::start())
         .map_err(|e| eprintln!("the flow tools for Claude Code could not start: {e}"))
@@ -83,6 +110,7 @@ fn main() -> ExitCode {
         .setup(move |app| {
             let _ = window.set(app.handle().clone());
             launch::start_checks(app.handle(), checks);
+            overlay::start(app.handle());
             let handle = app.handle().clone();
             std::thread::spawn(move || {
                 std::thread::sleep(launch::MOST);
@@ -90,22 +118,28 @@ fn main() -> ExitCode {
             });
             Ok(())
         })
-        // What the checks found so far is drawn once the launch window can draw.
+        // What there is to say so far is drawn once a small window can draw.
         .on_page_load(|webview, payload| {
-            let loaded = payload.event() == tauri::webview::PageLoadEvent::Finished;
-            if loaded && webview.label() == launch::SPLASH {
-                launch::show(webview.app_handle());
+            if payload.event() != tauri::webview::PageLoadEvent::Finished {
+                return;
+            }
+            match webview.label() {
+                launch::SPLASH => launch::show(webview.app_handle()),
+                overlay::GLOW | overlay::CARD => overlay::loaded(webview.app_handle()),
+                _ => {}
             }
         })
-        // Closing the launch window while it is all there is means: do not start.
-        .on_window_event(|window, event| {
-            let closing = matches!(event, tauri::WindowEvent::CloseRequested { .. });
-            if closing
-                && window.label() == launch::SPLASH
-                && !window.state::<launch::Launch>().opened()
+        .on_window_event(|window, event| match (window.label(), event) {
+            // Closing the launch window while it is all there is means: do not start.
+            (launch::SPLASH, tauri::WindowEvent::CloseRequested { .. })
+                if !window.state::<launch::Launch>().opened() =>
             {
                 window.app_handle().exit(0);
             }
+            (launch::MAIN, tauri::WindowEvent::Focused(true)) => overlay::seen(window.app_handle()),
+            // The windows over other programs, hidden or not, do not keep Noon running.
+            (launch::MAIN, tauri::WindowEvent::Destroyed) => window.app_handle().exit(0),
+            _ => {}
         })
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
@@ -119,15 +153,18 @@ fn main() -> ExitCode {
             models,
             lists,
             runs,
-            planner: Planner::default(),
-            chat: Chat::keeping(data.join("chats")),
+            planner: Planner::default().reviewing(conductor.clone()),
+            chat: Chat::keeping(data.join("chats")).sharing(resting),
             installing: flow_app::install::Installing::default(),
             data,
             conductor,
+            reach,
             bridge,
         })
         .invoke_handler(tauri::generate_handler![
             launch::app_ready,
+            overlay::card_show,
+            overlay::card_press,
             commands::default_folder,
             commands::jobs_list,
             commands::job_stop,
@@ -145,9 +182,12 @@ fn main() -> ExitCode {
             commands::chat_revise,
             commands::chat_stop,
             commands::chat_forget,
+            commands::chat_sources,
             commands::chat_flows,
             commands::chat_remote_on,
             commands::chat_remote_off,
+            commands::review_assignments,
+            commands::install_assignment,
             commands::flow_from_answer,
             commands::open_claude_link,
             commands::folder_list,
@@ -166,6 +206,14 @@ fn main() -> ExitCode {
             commands::saver_ready,
             commands::saver_prepare,
             commands::saver_remove,
+            commands::reach_state,
+            commands::reach_ask_to_allow,
+            commands::reach_add,
+            commands::reach_remove,
+            commands::reach_sign_ins,
+            commands::reach_forget_sign_in,
+            commands::chat_allows,
+            commands::chat_take_back,
             commands::examples,
             commands::recovery_load,
             commands::recovery_save,
@@ -218,9 +266,6 @@ fn main() -> ExitCode {
             commands::github_account,
             commands::github_publish,
             commands::open_token_page,
-            commands::search_key_state,
-            commands::search_key_save,
-            commands::open_search_key_page,
             commands::open_github_link,
             commands::search_skills,
             commands::repo_skills,
@@ -244,6 +289,7 @@ fn main() -> ExitCode {
             commands::provider_account_use,
             commands::provider_account_remove,
             commands::provider_address_check,
+            commands::import_routes,
             commands::provider_models,
             commands::provider_catalog,
             commands::install_plan,
@@ -252,6 +298,7 @@ fn main() -> ExitCode {
             commands::install_page,
             commands::install_sign_in,
             commands::provider_test,
+            commands::verify_cli_model,
             commands::connectors_of_claude,
             commands::connector_keep,
             commands::connector_test,
@@ -275,6 +322,7 @@ fn main() -> ExitCode {
         state.conductor.stop_all();
         // And one kept for Remote Control could still be reached.
         state.chat.close();
+        state.reach.close_now();
         if runs > 0 {
             std::thread::sleep(Duration::from_millis(500));
         }

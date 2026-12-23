@@ -65,6 +65,8 @@ pub struct Zone {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FlowMeta {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub bindings: BTreeMap<String, StepBinding>,
     pub flowagent: u32,
     pub name: String,
     #[serde(default)]
@@ -81,6 +83,17 @@ pub struct FlowMeta {
     pub permissions: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget_usd: Option<f64>,
+}
+
+/// A proposal references reviewed candidates by id. The app resolves these
+/// references into ordinary nodes before a run can start.
+#[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct StepBinding {
+    pub card: String,
+    pub skills: Vec<String>,
+    pub programs: Vec<String>,
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -137,12 +150,41 @@ pub struct Requires {
     pub tools: Vec<ToolRef>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReleaseAsset {
+    pub tag: String,
+    pub asset: String,
+    pub sha256: String,
+    pub bytes: u64,
+}
+
 impl ToolRef {
+    /// A shared folder prefix does not prove that this exact install was approved.
+    pub fn installed_in(&self, root: &std::path::Path) -> bool {
+        std::fs::read(root.join(self.folder_name()).join(crate::TOOL_READY))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Self>(&bytes).ok())
+            .is_some_and(|record| record == *self)
+    }
+
     /// Where the tool is installed, inside the tools folder: its name and the
     /// start of its commit, so that two versions never share a folder.
     pub fn folder_name(&self) -> String {
         let short: String = self.git_ref.chars().take(7).collect();
-        format!("{}-{short}", self.name)
+        match &self.release {
+            Some(asset) => format!(
+                "{}-{short}-{}",
+                self.name,
+                asset
+                    .sha256
+                    .chars()
+                    .filter(char::is_ascii_hexdigit)
+                    .take(12)
+                    .collect::<String>()
+            ),
+            None => format!("{}-{short}", self.name),
+        }
     }
 }
 
@@ -152,6 +194,9 @@ impl ToolRef {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ToolRef {
+    /// A reviewed portable release. No setup commands may run for an asset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<ReleaseAsset>,
     /// Also the name of its folder, and what a step lists in `tools`.
     pub name: String,
     /// `owner/name` on GitHub.
@@ -248,7 +293,13 @@ pub enum NodeKind {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentNode {
+    /// Absent on legacy cards. The resolved model is kept separate from policy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routing: Option<Routing>,
     pub prompt: String,
+    /// Native palette identity. This never grants permissions by itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
     /// The card this step was made from, a key of the flow's `styles`. It
     /// changes the picture and name shown, and nothing else.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -301,6 +352,13 @@ pub struct AgentNode {
     pub max_tool_calls: Option<u32>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Routing {
+    Auto,
+    Locked,
+}
+
 /// The most times a failed step is tried again with the same model.
 pub const MOST_RETRIES: u32 = 3;
 
@@ -318,6 +376,9 @@ pub struct OnFail {
     /// asks for them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flow: Option<String>,
+    /// And when all of that failed, the flow goes on without this step.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub leave_out: bool,
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -379,6 +440,9 @@ pub struct DebateNode {
     pub prompt: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub judge_model: Option<String>,
+    /// A debater whose model fails is left out, and the others go on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub leave_out: bool,
 }
 
 fn default_rounds() -> u32 {

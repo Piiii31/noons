@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { RunRecord } from "../api";
-import { continueAt, filterRuns, isLocked, runCounts, runLabel, toggled, startedBy } from "./runs";
+import { continueAt, filterRuns, isLocked, runCounts, runLabel, timelineOf, toggled, startedBy } from "./runs";
 
 const run = (over: Partial<RunRecord>): RunRecord => ({
   id: "1",
@@ -151,5 +151,38 @@ describe("how a run started", () => {
     expect(startedBy("scheduled")).toBe("scheduled");
     expect(startedBy("after")).toBe("after another flow");
     expect(startedBy("folder")).toBe("for a new file");
+  });
+});
+
+describe("a run's timeline", () => {
+  const node = (id: string, started_ms?: number, ended_ms?: number, model?: string) => ({
+    id,
+    status: "done" as const,
+    runs: 1,
+    output: "",
+    error: null,
+    warnings: [],
+    cost_usd: 0,
+    started_ms,
+    ended_ms,
+    model,
+  });
+
+  it("puts each step where it ran, parallel ones at the same start", () => {
+    const rows = timelineOf(
+      run({ nodes: [node("after", 3000, 5000), node("b", 1000, 3000), node("a", 1000, 2000, "haiku")] }),
+    );
+
+    expect(rows.map((r) => [r.id, r.from, r.width, r.seconds])).toEqual([
+      ["b", 0, 0.5, 2],
+      ["a", 0, 0.25, 1],
+      ["after", 0.5, 0.5, 2],
+    ]);
+    expect(rows[1].model).toBe("haiku");
+  });
+
+  it("is empty for a run kept before times were, and leaves out a step that did not run", () => {
+    expect(timelineOf(run({ nodes: [node("a")] }))).toEqual([]);
+    expect(timelineOf(run({ nodes: [node("a", 10, 10), node("kept")] })).map((r) => r.id)).toEqual(["a"]);
   });
 });

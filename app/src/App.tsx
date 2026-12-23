@@ -1,9 +1,8 @@
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Group, Panel, Separator } from "react-resizable-panels";
-import { Tabs } from "@base-ui/react/tabs";
-import { api, type AccountView, type Favorite, type InstallKind, type ProviderAccountsView, type ProviderStatus, type BuiltFile, type Found, type PackFrom } from "./api";
+import { api, type AccountView, type Favorite, type InstallKind, type ProviderAccountsView, type ProviderStatus, type BuiltFile, type Found, type PackFrom, type ReachState } from "./api";
 import type { Shown } from "./canvas/Toolbar";
 import { FIT } from "./canvas/view";
 import { addConnector } from "./flow/connectors";
@@ -19,15 +18,16 @@ import { jobDescription, type N8nJob, type N8nNeed, type N8nReading } from "./fl
 import { meetNeed, needsLeft } from "./flow/needs";
 import { looksLikeFlow, looksLikeN8n } from "./flow/paste";
 import { problemStep } from "./flow/labels";
-import type { Fix } from "./flow/result";
+import { progress, type Fix } from "./flow/result";
 import { dropNotice, dropped } from "./flow/dropped";
 import { shortcut } from "./flow/shortcuts";
 import { addPreset, missing, type Preset } from "./flow/presets";
 import { addStyled, newCards } from "./flow/styles";
-import { setGroup } from "./flow/permissions";
+import { appsOf, groupTools, setGroup } from "./flow/permissions";
 import {
   bodyOf,
   allIds,
+  allNodes,
   COLUMN,
   duplicateNode,
   emptyFlow,
@@ -55,14 +55,18 @@ import {
   Download,
   FilePlus,
   FolderOpen,
-  Info,
+  History as HistoryIcon,
   Merge as MergeIcon,
+  Plug,
   Save,
   SaveAll,
+  Share2,
   Sparkles,
+  Star,
+  Trash2,
+  TriangleAlert,
   WandSparkles,
   Workflow as WorkflowIcon,
-  Star,
   X,
 } from "./ui/icons";
 import { StepCardsDialog } from "./ui/StepCardsDialog";
@@ -81,38 +85,35 @@ import { Workdir } from "./ui/workdir";
 import { ConnectorDialog } from "./ui/ConnectorDialog";
 import { NeedsStrip } from "./ui/NeedsStrip";
 import { ToolDialog } from "./ui/ToolDialog";
+import type { SectionId } from "./ui/settingsNav";
 import { SetupCheck } from "./ui/SetupCheck";
-import { otherModelReady, type CheckFix } from "./flow/health";
+import { NO_BROWSER, NO_DESKTOP, otherModelReady, toolChecks, type CheckFix } from "./flow/health";
 import { planWords } from "./flow/approve";
 import { trySmall } from "./flow/small";
-import { choiceFrom, railCompact, railToggled } from "./flow/rail";
+import { shownPanes, type Pane } from "./flow/panes";
+import { choiceFrom, railCompact, railToggled, stepAlong, visit, type Trail } from "./flow/rail";
 import { Dialog } from "./ui/Dialog";
 import { CheckpointDialog, PasteDialog } from "./ui/dialogs";
 import { FlowGuide } from "./ui/FlowGuide";
 import { Header } from "./ui/Header";
 import { IconButton } from "./ui/kit/IconButton";
-import type { MenuEntry } from "./ui/kit/Menu";
-import type { BarMenu } from "./ui/kit/MenuBar";
+import type { MenuEntry, SubMenu } from "./ui/kit/Menu";
 import { showToast } from "./ui/kit/toasts";
-import { Palette } from "./ui/Palette";
+import { forgetWidths, Panes, useFit } from "./ui/Panes";
 import { Rail, type View } from "./ui/Rail";
 import type { Conversation } from "./flow/talks";
 import type { RanFlow } from "./screens/History";
 import type { OnItsOwn, Resume, RunChoices } from "./ui/RunDialog";
 import type { SkillChoice } from "./ui/Extras";
-import { Waves } from "./ui/Waves";
 import { useClaude } from "./useClaude";
 import { useConnectors } from "./useConnectors";
 import { useTools } from "./useTools";
 import { useDocument } from "./useDocument";
 import { diffFlows } from "./flow/diff";
-import { sideAfter, type Side } from "./flow/dock";
-import { PanelEdge } from "./ui/PanelEdge";
 import type { CanvasHand } from "./ui/agent/AgentPanel";
-import { useSideWidth } from "./useSideWidth";
 import { useNarrow } from "./useNarrow";
-import { useDoneNotice } from "./useDoneNotice";
-import { TitleBar } from "./ui/TitleBar";
+import { useCard, useChatNotice, useDoneNotice } from "./useDoneNotice";
+import { FolderMenu, TopBar } from "./ui/TopBar";
 import { useRecovery } from "./useRecovery";
 import { lastAsk, sameFlow, skillRequest, type SkillNeed } from "./flow/agent";
 import { alreadyHere, attachSkill, stepSkills, type Suggestion } from "./flow/skills";
@@ -120,6 +121,7 @@ import { SkillReview } from "./ui/SkillReview";
 import { useFreeAsks } from "./useFreeAsks";
 import { useSkillSearch } from "./useSkillSearch";
 import { useRun } from "./useRun";
+import { runStateOf, type FlowJob } from "./flow/jobs";
 import { useChat } from "./useChat";
 import { missionNews, type MissionView } from "./flow/mission";
 import { addNote, addZone, changeNote, changeZone, noteIndex, notePlaces, removeNotes, removeZone } from "./flow/board";
@@ -159,7 +161,10 @@ import {
   warmUp,
 } from "./lazy";
 import { useLaunchScreen } from "./splash";
-import { withFolder } from "./flow/settings";
+import { withFolder, worksInApps } from "./flow/settings";
+
+/** Where a message is written. */
+const BOX = ".agent-box textarea";
 
 /** Where the folder was kept before there was a settings file. */
 const OLD_FOLDER = "flowagent.folder";
@@ -187,6 +192,8 @@ type Ask =
       needs?: N8nNeed[];
       /** Set when it goes into the open flow as one step, joined where `asStep` says. */
       asStep?: Spot;
+      /** Set when it was planned in the chat: it is made here, and what follows once it is. */
+      made?: () => void;
     }
   /** Workflows read from n8n files, to look at before one becomes the flow. */
   | { kind: "n8n"; reading: N8nReading; source: string; adding?: boolean; asStep?: Spot }
@@ -222,14 +229,20 @@ export function App() {
   const recovery = useRecovery(flow, doc.path, doc.dirty, say);
   const [loops, setLoops] = useState<Path>([]);
   const [selected, setSelected] = useState<string | null>(null);
-  const [view, setView] = useState<View>("home");
+  /** The pages gone through, for Back and Forward. */
+  const [trail, setTrail] = useState<Trail<View>>({ places: ["home"], at: 0 });
+  const view = trail.places[trail.at];
+  const setView = useCallback((place: View) => setTrail((now) => visit(now, place)), []);
   /** A section of Settings to open at, when a button elsewhere points at one. */
-  const [settingsAt, setSettingsAt] = useState<string | undefined>();
+  const [settingsAt, setSettingsAt] = useState<SectionId | undefined>();
+  /** A run to open on the Runs page, when a line elsewhere points at one. */
+  const [runAt, setRunAt] = useState<string | undefined>();
   /** Where other models are set up: the model lists end with a way here. */
-  const openOtherModels = () => {
-    setSettingsAt("providers");
+  const openSettings = (at: SectionId) => {
+    setSettingsAt(at);
     setView("settings");
   };
+  const openOtherModels = () => openSettings("providers");
   /** Whether each provider of models can be used, looked at again whenever the page changes. */
   const [providers, setProviders] = useState<Record<string, ProviderUse>>({});
   const [providerStatuses, setProviderStatuses] = useState<ProviderStatus[]>([]);
@@ -243,8 +256,8 @@ export function App() {
     );
   }, [view]);
   const [shown, setShown] = useState<Shown>("canvas");
-  /** Beside a flow the sidebar gives up its words sooner. */
-  const narrow = useNarrow(view === "canvas" ? 1500 : 1180);
+  /** Beside a flow the menu gives up its words, unless it was opened by hand. */
+  const narrow = useNarrow(1180) || view === "canvas";
   /** The menu at the side: it follows the window until the person folds or opens it. */
   const [railChoice, setRailChoice] = useState(() => choiceFrom(localStorage.getItem("flowagent.rail")));
   const compact = railCompact(railChoice, narrow);
@@ -253,18 +266,17 @@ export function App() {
     localStorage.setItem("flowagent.rail", next);
     setRailChoice(next);
   };
-  /** Which part of the right-hand panel is open. */
-  const [side, setSide] = useState<Side>("agent");
-  /** The panel stays out with nothing chosen, until it is closed. A narrow window starts without it. */
-  const [sideOpen, setSideOpen] = useStoredFlag("flowagent.side", window.innerWidth >= 1100);
-  /** The list of steps to add, at the left. It stays folded until it is asked for. */
-  const [palette, setPalette] = useStoredFlag("flowagent.palette", true);
-  /** The flow's own settings were asked for, so the panel is there even if it was closed. */
+  const fit = useFit(compact ? 56 : 228);
+  /** Whether the chat stands beside the canvas, where there is room to choose. */
+  const [chatOpen, setChatOpen] = useStoredFlag("flowagent.chatOpen", true);
+  /** The one part of the Playground that shows in a narrow window. */
+  const [tab, setTab] = useState<Pane>("canvas");
+  /** Counts "reset layout", to draw the panes afresh. */
+  const [layoutReset, setLayoutReset] = useState(0);
+  /** The flow's own settings were asked for. */
   const [flowAsked, setFlowAsked] = useState(false);
-  const sideWidth = useSideWidth(palette);
-  const [dragging, setDragging] = useState(false);
-  /** Whether the panel under the canvas is unfolded. A short window starts without it. */
-  const [dock, setDock] = useState(() => window.innerHeight >= 700);
+  /** Whether the panel under the canvas is unfolded. */
+  const [dock, setDock] = useState(false);
   /** Whether something is being dragged over the window. */
   const [dropping, setDropping] = useState(false);
   const [fallback, setFallback] = useState("");
@@ -299,20 +311,12 @@ export function App() {
   /** A found skill being read before it is installed. */
   const [reviewing, setReviewing] = useState<Suggestion | null>(null);
   const [installs, setInstalls] = useState(0);
-  const { run, running, start: startRun, answer, chooseLimit, stop, close: closeRun } = useRun(say);
+  const { run, running, start: startRun, follow, answer, chooseLimit, stop, close: closeRun } = useRun(say);
   /** The steps as they were when the run started, whatever is edited since. */
   const [ran, setRan] = useState<Graph | null>(null);
 
   const graph = graphAt(flow, loops);
   const node = graph.nodes.find((n) => n.id === selected) ?? null;
-  /** The panel at the right is there unless it was closed; a chosen step brings it back. */
-  const inspector = node !== null || flowAsked || sideOpen;
-  // While the panel slides away it keeps showing the step it had, not an empty hint.
-  const [kept, setKept] = useState(node);
-  useEffect(() => {
-    if (node) setKept(node);
-  }, [node]);
-  const shown_ = node ?? (inspector ? null : kept);
   const empty = flow.graph.nodes.length === 0;
 
   const { settings, loaded, update: updateSettings, dark } = useSettings(say);
@@ -331,10 +335,11 @@ export function App() {
   const claude = useClaude(loaded ? settings.claudePath : undefined);
   const talk = useChat();
   /** The models each provider with a key offers, and those of a model in use, fetched once, for the pickers. */
+  const [catalogRefresh, refreshCatalogs] = useState(0);
   const modelCatalogs = useCatalogs(providerStatuses, [
     providerOf(settings.defaultModel ?? undefined),
     providerOf(talk.options.model || undefined),
-  ]);
+  ], catalogRefresh);
   // Without Claude Code, a connected model takes Claude's place, so that a key is all it takes.
   const noClaude = claude.status?.state === "notFound";
   const claudeIsDefault = providerOf(settings.defaultModel ?? undefined) === "claude";
@@ -375,6 +380,10 @@ export function App() {
     setView("canvas");
     setDock(true);
   });
+  useChatNotice(talk, settings.notifyWhenDone, () => {
+    if (!(view === "canvas" && chatShown)) setView("home");
+  });
+  useCard();
   /** Whether there is a GitHub token, so that Publish can be offered. `null` until known. */
   const [githubReady, setGithubReady] = useState<boolean | null>(null);
   const refreshGithub = () =>
@@ -416,62 +425,82 @@ export function App() {
     if (was && was !== selected) setVisited((now) => new Set(now).add(was));
   }, [selected]);
 
-  // Choosing a step shows its settings. Letting go of it goes back to Claude.
   useEffect(() => {
-    setSide((now) => sideAfter(now, selected));
     if (selected) setFlowAsked(false);
   }, [selected]);
-  /** Also opens the settings of a step that was chosen already. */
   const select = (id: string | null) => {
     setSelected(id);
-    if (id) {
-      setSide("step");
-      setFlowAsked(false);
-    }
+    if (id) setFlowAsked(false);
   };
   /** The flow's settings, with no step chosen. */
   const openFlowSettings = () => {
     setSelected(null);
-    setSide("run");
     setFlowAsked(true);
+    setTab("details");
   };
-  const closeInspector = () => {
+  const hasDetails = node !== null || flowAsked;
+  /** A tab whose thing is gone has nothing to show. */
+  const pane = tab === "details" && !hasDetails ? "canvas" : tab;
+  const chatShown = shownPanes({ fit, chat: chatOpen, details: hasDetails, tab: pane }).chat;
+  /** Puts the keys on something once it has been drawn. */
+  const focusOn = (selector: string) =>
+    requestAnimationFrame(() => document.querySelector<HTMLElement>(selector)?.focus());
+  /** Only closes: nothing in the flow changes, and the keys go back to the step it was about. */
+  const closeDetails = () => {
+    const card = node && `.react-flow__node[data-id="${CSS.escape(node.id)}"]`;
     setSelected(null);
     setFlowAsked(false);
-    setSideOpen(false);
+    setTab("canvas");
+    focusOn(card && document.querySelector(card) ? card : "[data-panel-toggle=details]");
   };
-  // A run that ends well shows its result where the flow says to: on the Output step.
-  const ended = run?.status === "succeeded" ? run.id : null;
+  const showChat = () => {
+    setChatOpen(true);
+    setTab("chat");
+    // Without room for both, the details stand where the chat goes.
+    if (fit === "medium") {
+      setSelected(null);
+      setFlowAsked(false);
+    }
+  };
+  const foldChat = () => {
+    setChatOpen(false);
+    focusOn("[data-panel-toggle=chat]");
+  };
+  // A run opens the panel below when it needs the person, and when it ends.
+  const runCalls = run !== null && (!running || run.checkpoints.length > 0 || run.limits.length > 0);
   useEffect(() => {
-    if (!ended || view !== "canvas") return;
-    const shown = flow.graph.nodes.find((n) => n.type === "output" && run?.nodes[n.id]?.status === "done");
-    if (!shown) return;
-    setLoops([]);
-    select(shown.id);
+    if (!runCalls) return;
+    // One that ends well shows its result where the flow says to: on the Output step.
+    const shown =
+      run?.status === "succeeded" && view === "canvas"
+        ? flow.graph.nodes.find((n) => n.type === "output" && run.nodes[n.id]?.status === "done")
+        : undefined;
+    if (shown) {
+      setLoops([]);
+      select(shown.id);
+    }
+    if (!shown || fit === "tabs") setDock(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ended]);
-
-  // Folding what holds the keys must not send them to the top of the page.
-  const paletteBox = useRef<HTMLDivElement>(null);
-  const inspectorBox = useRef<HTMLDivElement>(null);
-  const toToggle = (which: "palette" | "settings") =>
-    requestAnimationFrame(() =>
-      document.querySelector<HTMLElement>(`[data-panel-toggle="${which}"]`)?.focus(),
-    );
-  useEffect(() => {
-    if (!palette && paletteBox.current?.contains(document.activeElement)) toToggle("palette");
-  }, [palette]);
-  useEffect(() => {
-    if (!inspector && inspectorBox.current?.contains(document.activeElement)) toToggle("settings");
-  }, [inspector]);
+  }, [runCalls, run?.id]);
 
   const connectors = useConnectors(flow.meta.requires.mcp, folder);
   const tools = useTools(flow);
+  /** Whether the open flow reads pages with Noon's own browser or works in apps, and whether it can. */
+  const browses = groupTools(flow.meta.permissions ?? [], "browse").length > 0;
+  const inApps = appsOf(flow.meta.permissions ?? []).length > 0;
+  const [reach, setReach] = useState<ReachState | null>(null);
+  useEffect(() => {
+    // Asked again on the way back from Settings, where they are set up.
+    if (browses || inApps) api.reachState().then(setReach, () => {});
+  }, [browses, inApps, view]);
+  const browser = browses && reach ? reach.parts.some((part) => part.ready) : null;
+  const desktop = inApps && reach ? worksInApps(settings, reach) : null;
   const plugged = useMemo(() => {
     const found = connectorProblems(flow, connectors.states);
+    const lacks = [...(browser === false ? [NO_BROWSER] : []), ...(desktop === false ? [NO_DESKTOP] : [])];
     // A program that is not installed stops a run, like a connector without its key.
-    return { ...found, blocking: [...found.blocking, ...toolProblems(flow, tools.states)] };
-  }, [flow, connectors.states, tools.states]);
+    return { ...found, blocking: [...found.blocking, ...toolProblems(flow, tools.states), ...lacks] };
+  }, [flow, connectors.states, tools.states, browser, desktop]);
   /** What stops a run, and what is said on top of that. */
   const blocking = useMemo(() => [...problems, ...plugged.blocking], [problems, plugged]);
   const toFix = useMemo(() => [...blocking, ...plugged.notes], [blocking, plugged]);
@@ -536,6 +565,8 @@ export function App() {
   /** What the flow that is open needs connectors for: set when it comes from n8n. */
   const [needs, setNeeds] = useState<N8nNeed[]>([]);
   const incoming = useRef<N8nNeed[]>([]);
+  /** A flow the chat started, to be followed on the canvas once its file is open there. */
+  const toFollow = useRef<{ path: string; id: string } | null>(null);
   const replace = (next: Flow, path: string | null, dirty: boolean) => {
     replaceDocument(next, path, dirty);
     setNeeds(incoming.current);
@@ -548,6 +579,15 @@ export function App() {
     setShowProblems(false);
     lastSelected.current = null;
     closeRun();
+    const wanted = toFollow.current;
+    toFollow.current = null;
+    if (wanted && wanted.path === path) followJob(wanted.id);
+  };
+
+  /** Draws a flow of the chat on the canvas as it stands now, and keeps drawing it. */
+  const followJob = (id: string) => {
+    const card = talk.chat.items.find((item) => item.type === "job" && item.job.id === id);
+    if (card?.type === "job") follow(runStateOf(card.job));
   };
 
   /** A run draws on the canvas, so the flow stays put until it ends. */
@@ -570,6 +610,32 @@ export function App() {
     } catch (e) {
       say(e);
     }
+  };
+
+  /** Opens a saved flow as a new one, which is not saved until the person saves it. */
+  const duplicateFlow = async (path: string) => {
+    if (!free()) return;
+    try {
+      const [opened, brought] = await Promise.all([api.openFlow(path), api.broughtFiles({ path })]);
+      // One that brings files is written to a new folder as it opens, so it is a copy already.
+      if (brought.length > 0) return void openPath(path);
+      const flow = { ...opened, meta: { ...opened.meta, name: `${opened.meta.name} copy` } };
+      setAsk({ kind: "import", flow, source: path, path: null });
+    } catch (e) {
+      say(e);
+    }
+  };
+
+  /** Opens the file of a flow the chat started, and follows its run there. */
+  const openJob = (path: string, job?: FlowJob) => {
+    // Open already: nothing is read again, so that what was changed stays.
+    if (job && doc.path === path && (!running || run?.id === job.id)) {
+      if (run?.id !== job.id) followJob(job.id);
+      setView("canvas");
+      return;
+    }
+    toFollow.current = job ? { path, id: job.id } : null;
+    void openPath(path);
   };
 
   /** Returns to the flow of a past run: its file, or else the copy kept with the run. */
@@ -680,7 +746,7 @@ export function App() {
   const fixClaude = () => {
     if (claude.status?.state === "notFound" && !settings.claudePath) setAsk({ kind: "install", install: "claude" });
     else if (claude.status?.state === "signedOut") signInToClaude();
-    else setView("settings");
+    else openOtherModels();
   };
   const claudeBanner = (
     <ClaudeBanner
@@ -703,9 +769,17 @@ export function App() {
       doc.savedAs(flow, saved.flow, path);
       showToast({ kind: "done", text: sharedNotice("Saved", saved.unknown_skills) });
     } catch (e) {
-      say(e);
+      showToast({
+        kind: "error",
+        text: `Noon couldn’t save this flow. Your edits are still open. ${String(e)}`,
+        action: { label: "Save a copy", run: () => void saveNow.current(true) },
+      });
     }
   };
+
+  /** The latest, for a button that is pressed after more was edited. */
+  const saveNow = useRef(save);
+  saveNow.current = save;
 
   const copy = async () => {
     try {
@@ -765,7 +839,17 @@ export function App() {
     setView("home");
     const words = planWords(description, connectors.map((server) => server.name));
     talk.planNew(words, folder, settings.defaultModel ?? "sonnet");
-    if (!words) requestAnimationFrame(() => document.querySelector<HTMLElement>(".agent-box textarea")?.focus());
+    if (!words) focusOn(BOX);
+  };
+
+  /** Home with a fresh conversation. The one that was open stays in the list. */
+  const newChat = () => {
+    // Leaving a turn would lose it; one asked from another device can be left.
+    if (talk.chat.busy && talk.chat.remote.state === "off")
+      showToast({ kind: "info", text: "Noon is still answering here. Stop it, or wait, to start another chat." });
+    else talk.clear();
+    setView("home");
+    focusOn(BOX);
   };
 
   /** How the run on screen was asked for, to pick it up again. */
@@ -779,7 +863,6 @@ export function App() {
     // Someone who has run a flow needs no more welcoming.
     if (!settings.welcomeDone) updateSettings({ welcomeDone: true });
     setRan(flow.graph);
-    setDock(true);
     const where = resume?.folder ?? folder;
     lastRun.current = { folder: where, inputs: choices.inputs, userSettings: choices.userSettings };
     // A small try runs a copy: the flow on the canvas stays as it is.
@@ -787,10 +870,7 @@ export function App() {
   };
 
   /** Puts the keyboard on a field once the screen showing it has been drawn. */
-  const focusField = (label: string) =>
-    requestAnimationFrame(() =>
-      document.querySelector<HTMLElement>(`[aria-label="${label}"]`)?.focus(),
-    );
+  const focusField = (label: string) => focusOn(`[aria-label="${label}"]`);
 
   const fixRun = (fix: Fix) => {
     if (fix === "program") {
@@ -799,10 +879,28 @@ export function App() {
       const lacking = found.find((one) => !one.installed) ?? found[0];
       return lacking ? setAsk({ kind: "tool", name: lacking.name }) : setView("settings");
     }
-    if (fix === "provider") return openOtherModels();
-    if (fix !== "limit") return setView("settings");
+    if (fix === "browser" || fix === "apps") return openSettings("web");
+    // Claude Code, its sign-in and every other model are set up in one place.
+    if (fix !== "limit") return openOtherModels();
     openFlowSettings();
     focusField("Spending limit per run, in dollars");
+  };
+
+  /** The connectors and programs of the open flow, with how each one stands. */
+  const usedTools = {
+    connectors: flow.meta.requires.mcp.map(({ name }) => ({ name, state: connectors.states[name] })),
+    programs: tools.states ?? [],
+    browser,
+    desktop,
+  };
+  const fixSetup = (fix: CheckFix) => {
+    if (fix.kind === "settings") openOtherModels();
+    else if (fix.kind === "browser") openSettings("web");
+    else if (fix.kind === "claude") fixClaude();
+    else if (fix.kind === "folder") pickFolder();
+    else if (fix.kind === "github") setAsk({ kind: "connect" });
+    else if (fix.kind === "connector" && fix.name) setAsk({ kind: "connector-keys", name: fix.name });
+    else if (fix.kind === "program" && fix.name) setAsk({ kind: "tool", name: fix.name });
   };
 
   const schedule = async (choices: RunChoices & OnItsOwn) => {
@@ -965,7 +1063,6 @@ export function App() {
     change(added.flow);
     setSelected(added.id);
   };
-  const cardsToAdd = shelf ? styleCards(shelf, flow.meta.styles, (key, style) => addStyledCard(key, style)) : {};
   /** Calls a saved flow: its steps are copied in, and it is given what it asks for. It says why when it cannot be. */
   const addCall = async (spot: Spot, name: string, inputs: Record<string, string>): Promise<string | null> => {
     try {
@@ -1038,6 +1135,16 @@ export function App() {
     });
   /** Where a new step would go, without a place picked on the canvas. */
   const hereSpot = () => afterChosen(selected, loops);
+  /** The list of steps to add, under the button for it. */
+  const openPicker = () => {
+    if (running) return showToast({ kind: "info", text: "Stop the run before changing the flow." });
+    setView("canvas");
+    setTab("canvas");
+    requestAnimationFrame(() => {
+      const button = document.querySelector("[data-add-step]")?.getBoundingClientRect();
+      setPicking({ ...hereSpot(), at: { x: (button?.left ?? 80) - 8, y: (button?.bottom ?? 96) + 6 } });
+    });
+  };
   /** A flow chosen to be one step: it is read first, then added. */
   const chooseForStep = (flow: Flow, source: string, spot: Spot) =>
     setAsk({ kind: "import", flow, source, path: null, kept: true, asStep: spot });
@@ -1049,9 +1156,9 @@ export function App() {
   };
 
   /** What a model did in the chat, kept as one flow: read before it opens, like any other. */
-  const keepAsFlow = (flow: Flow) => {
+  const keepAsFlow = (flow: Flow, made: () => void = () => {}) => {
     if (!free()) return;
-    setAsk({ kind: "import", flow, source: "what the model did in the chat", path: null, kept: true });
+    setAsk({ kind: "import", flow, source: "your chat", path: null, made });
   };
 
   /** A favorite is read before it opens, like a ready-made flow. */
@@ -1108,9 +1215,8 @@ export function App() {
   /** Opens the conversation beside the flow and puts the keys in its box. */
   const askClaude = () => {
     setView("canvas");
-    setSide("agent");
-    setSideOpen(true);
-    requestAnimationFrame(() => document.querySelector<HTMLElement>(".agent-box textarea")?.focus());
+    showChat();
+    focusOn(BOX);
   };
 
   /** Puts Claude's change in as one edit, which Undo takes back. */
@@ -1267,6 +1373,7 @@ export function App() {
   const goTo = (id: string) => {
     setLoops(pathTo(flow, id) ?? []);
     select(id);
+    setTab("details");
   };
 
   /** Run is never greyed out for problems: pressing it shows them. */
@@ -1343,11 +1450,7 @@ export function App() {
     () => ({
       asks,
       notify: settings.notifyWhenDone,
-      onStart: () => {
-        setSelected(null);
-        setSide("run");
-        setFlowAsked(true);
-      },
+      onStart: openFlowSettings,
       onNotify: () => updateSettings({ notifyWhenDone: !settings.notifyWhenDone }),
     }),
     [asks, settings.notifyWhenDone, updateSettings],
@@ -1356,6 +1459,7 @@ export function App() {
   const waiting = run?.checkpoints[0];
   /** The step at a limit that is asking what to do. */
   const atLimit = run?.limits[0];
+  const atLimitStep = atLimit && allNodes(ran ?? flow.graph).find((one) => one.id === atLimit.node);
   const [accounts, setAccounts] = useState<AccountView[]>([]);
   const [keyedAccounts, setKeyedAccounts] = useState<ProviderAccountsView[]>([]);
   const [clock, setClock] = useState(() => Math.floor(Date.now() / 1000));
@@ -1374,15 +1478,16 @@ export function App() {
       graph={ran ?? flow.graph}
       name={flow.meta.name}
       path={doc.path}
+      toFix={toFix.length}
       open={dock}
       onFold={setDock}
-      onStop={stop}
       onClear={closeRun}
       onRunAgain={() => askToRun()}
       onResume={askToResume}
       onShare={copy}
       onSchedule={() => setAsk({ kind: "schedule" })}
       onFix={fixRun}
+      browses={browses}
       onOpenPast={(from) => void openRan(from)}
       onRunPast={(from, inputs, resume) => void openRan(from, inputs, resume)}
     />
@@ -1462,11 +1567,7 @@ export function App() {
     else if (wanted === "run" && view === "canvas" && canRun) askToRun();
     else if (wanted === "settings") setView("settings");
     else if (wanted === "edit" && view === "canvas") askClaude();
-    else if (wanted === "find") {
-      setView("canvas");
-      setPalette(true);
-      focusField("Search steps");
-    }
+    else if (wanted === "find") openPicker();
     else if (wanted === "help") {
       // On the Flow tab the short guide answers first; the full Help is one press further.
       if (view === "canvas") setGuide(true);
@@ -1488,9 +1589,14 @@ export function App() {
       disabled: empty,
       run: () => setAsk({ kind: "pack", from: { flow, path: doc.path, folder } }),
     },
+    {
+      label: githubReady ? "Publish to GitHub…" : "Connect GitHub…",
+      icon: <Share2 size={16} />,
+      run: pressGithub,
+    },
   ];
 
-  /** The menus along the top of the window: the same actions as the buttons, in one place. */
+  /** Under More, in the top strip: the same actions as the buttons, in one place. */
   const onPlayground = view === "canvas";
   const editing = onPlayground && !running;
   const viewEntry = (name: string, to: View): MenuEntry => ({
@@ -1499,7 +1605,7 @@ export function App() {
     hint: view === to ? "You are here" : undefined,
     run: () => setView(to),
   });
-  const menus: BarMenu[] = [
+  const menus: SubMenu[] = [
     { name: "File", entries: fileMenu },
     {
       name: "Edit",
@@ -1516,11 +1622,7 @@ export function App() {
         {
           label: "Find a step to add",
           keys: "Ctrl+K",
-          run: () => {
-            setView("canvas");
-            setPalette(true);
-            focusField("Search steps");
-          },
+          run: openPicker,
         },
         null,
         {
@@ -1535,10 +1637,10 @@ export function App() {
     {
       name: "View",
       entries: [
-        viewEntry("New", "home"),
+        viewEntry("Home", "home"),
         viewEntry("Playground", "canvas"),
-        viewEntry("Skills", "skills"),
         viewEntry("Flows", "flows"),
+        viewEntry("Skills & tools", "skills"),
         viewEntry("Runs", "history"),
         viewEntry("Schedules", "schedules"),
         viewEntry("Settings", "settings"),
@@ -1546,7 +1648,18 @@ export function App() {
         { label: "Show the steps as a canvas", id: "canvas", disabled: !onPlayground, run: () => setShown("canvas") },
         { label: "Show the steps as a list", id: "list", disabled: !onPlayground, run: () => setShown("list") },
         null,
-        { label: compact ? "Open the sidebar" : "Fold the sidebar", run: toggleRail },
+        { label: compact ? "Open the menu" : "Fold the menu", id: "fold", run: toggleRail },
+        {
+          label: "Reset layout",
+          hint: "The usual widths, with the chat beside the canvas",
+          disabled: !onPlayground,
+          run: () => {
+            forgetWidths();
+            setLayoutReset((n) => n + 1);
+            setChatOpen(true);
+            setDock(false);
+          },
+        },
         {
           label: dark ? "Use the light theme" : "Use the dark theme",
           run: () => updateSettings({ theme: dark ? "light" : "dark" }),
@@ -1557,7 +1670,7 @@ export function App() {
       name: "Run",
       entries: [
         { label: "Run flow", keys: "Ctrl+Enter", disabled: !onPlayground || !canRun, run: askToRun },
-        { label: "Stop the run", disabled: !running, run: stop },
+        { label: "Stop run", disabled: !running, run: stop },
       ],
     },
     {
@@ -1565,10 +1678,87 @@ export function App() {
       entries: [
         { label: "How the Playground works", keys: "F1", run: () => (onPlayground ? setGuide(true) : setView("help")) },
         { label: "Help and tour", run: () => setView("help") },
-        { label: "New", id: "help home", run: () => setView("home") },
+        {
+          label: "Check my setup",
+          hint: "See what works and what needs you. It costs nothing.",
+          run: () => setAsk({ kind: "check" }),
+        },
       ],
     },
   ];
+
+  /** What is known of the chosen thing: a step, or the flow's own settings. */
+  const details = hasDetails ? (
+    <aside className="inspector" aria-label={node ? `Settings of ${node.id}` : "Run settings"}>
+      {/* A step has its name, which can be changed, as its title. */}
+      {!node && (
+        <header className="inspector-head">
+          <h2>Run settings</h2>
+          <IconButton label="Close the details" icon={<X size={18} aria-hidden="true" />} onClick={closeDetails} />
+        </header>
+      )}
+      <div className="side-scroll">
+        {/* Its own, or the canvas would be hidden while the first details load. */}
+        <Suspense fallback={<div className="screen-loading" aria-busy="true" />}>
+        {node ? (
+          <NodeSettings
+            key={`${doc.serial}/${node.id}`}
+            flow={flow}
+            path={loops}
+            node={node}
+            skills={skills}
+            folder={folder}
+            onPatch={(patch) => change(updateNode(flow, loops, node.id, patch), `${node.id}.${Object.keys(patch)}`)}
+            onAddConnector={(name, config, use) => {
+              const added = addConnector(flow, name, config);
+              change(updateNode(added.flow, loops, node.id, use(added.name)));
+            }}
+            onRename={(to) => {
+              // Throws back into the name field, which shows why.
+              change(renameNode(flow, node.id, to));
+              const place = doc.moved.get(node.id);
+              if (place) doc.moved.set(to, place);
+              doc.keepPlaces();
+              setSelected(to);
+            }}
+            onRemove={() => removeStep(node.id)}
+            onClose={closeDetails}
+            ran={
+              run?.nodes[node.id] && {
+                node: run.nodes[node.id],
+                waiting: [...run.checkpoints, ...run.limits].some((one) => one.node === node.id),
+                live: running,
+              }
+            }
+            onFindSkill={running ? undefined : () => findSkill(node.id)}
+            onEnter={() => {
+              setLoops([...loops, node.id]);
+              setSelected(null);
+            }}
+            onAllow={(group, on) => {
+              const permissions = setGroup(flow.meta.permissions ?? [], group, on);
+              change({ ...flow, meta: { ...flow.meta, permissions } }, "flow settings");
+            }}
+          />
+        ) : (
+          <FlowSettings
+            key={doc.serial}
+            flow={flow}
+            path={doc.path}
+            folder={folder}
+            apps={settings.windowsApps || settings.freefall}
+            onChange={(next) => change(next, "flow settings")}
+          />
+        )}
+        </Suspense>
+      </div>
+    </aside>
+  ) : null;
+
+  const folderMenu = (
+    <FolderMenu folder={folder} recent={settings.recentFolders} onChoose={workIn} onPick={pickFolder} />
+  );
+  const chatPlace = { control: settings, onSetUp: () => openSettings("web") };
 
   return (
     <Developer.Provider value={settings.developerMode}>
@@ -1585,17 +1775,18 @@ export function App() {
       <Workdir.Provider value={folder}>
       <OtherModelsLink.Provider value={openOtherModels}>
     <div className="shell">
-    <TitleBar menus={menus} github={{ connected: githubReady === true, disabled: false, onPress: pressGithub }} />
-    <div className="app">
       <Rail
         view={view}
-        waiting={talk.waiting && view !== "home"}
+        waiting={talk.waiting && view !== "home" && !(view === "canvas" && chatShown)}
+        onWaiting={() => setView("home")}
         claude={claude.status}
         claudeChosen={settings.claudePath}
         providers={providerStatuses}
         compact={compact}
         onToggle={toggleRail}
         onView={setView}
+        onModels={openOtherModels}
+        onNew={newChat}
         chats={talk.past}
         openChat={talk.chat.chat ?? talk.chat.session}
         busy={talk.chat.busy && talk.chat.remote.state === "off"}
@@ -1604,6 +1795,31 @@ export function App() {
         onShareChat={(chat) => shareChat(chat.id, chat.folder)}
       />
       <div className="main">
+        <TopBar
+          menus={menus}
+          onBack={trail.at > 0 ? () => setTrail((now) => stepAlong(now, -1)) : undefined}
+          onForward={trail.at < trail.places.length - 1 ? () => setTrail((now) => stepAlong(now, 1)) : undefined}
+        >
+          {view === "canvas" ? (
+            <Header
+              name={flow.meta.name}
+              onRename={(name) => change({ ...flow, meta: { ...flow.meta, name } }, "name")}
+              dirty={doc.dirty}
+              path={doc.path}
+              savedAt={doc.savedAt}
+              folder={folderMenu}
+              share={shareMenu}
+              canShare={!empty}
+              canRun={canRun}
+              onRun={askToRun}
+              onStop={running ? stop : undefined}
+              canStop={!!run?.id}
+              hint={loaded && !settings.welcomeDone && !empty && !run && problems.length === 0}
+            />
+          ) : (
+            <span className="grow" data-tauri-drag-region />
+          )}
+        </TopBar>
         <Suspense fallback={<div className="screen-loading" aria-busy="true" />}>
         {view === "home" ? (
           <New
@@ -1611,6 +1827,16 @@ export function App() {
             claudeProblem={claudeBanner}
             otherModel={otherModelReady(providerStatuses)}
             talking={talk.chat.items.length > 0}
+            planning={talk.options.mode === "plan"}
+            onDraft={talk.setDraft}
+            chats={talk.past}
+            onRun={(id) => {
+              setRunAt(id);
+              setView("history");
+            }}
+            onChat={openChat}
+            onFlow={(path) => void openPath(path)}
+            onFlows={() => setView("flows")}
             board={
               mission && (
                 <MissionBoard
@@ -1628,78 +1854,64 @@ export function App() {
                 />
               )
             }
-            folder={folder}
-            folderChosen={settings.defaultFolder != null}
-            onPickFolder={pickFolder}
-            onOpenFile={openFile}
             onCreate={() => planInChat()}
-            onCheck={() => setAsk({ kind: "check" })}
-            onStartEmpty={() => {
-              // An untouched blank flow is already there.
-              if (empty && !doc.dirty && !doc.path) setView("canvas");
-              else startEmpty();
-            }}
-            onSettings={() => setView("settings")}
             onClaude={fixClaude}
             settings={settings}
             onChangeSettings={updateSettings}
             onProviders={(found) => {
+              refreshCatalogs(n => n + 1);
               setProviders(usesOfProviders(found));
               setProviderStatuses(found);
             }}
           >
-            <AgentPanel
-              talk={talk}
-              folder={folder}
-              defaultModel={settings.defaultModel ?? "sonnet"}
-              free={freeAsks}
-              onOpenFlow={(path) => void openPath(path)}
-              onKeep={keepAsFlow}
-              onShare={shareChat}
-            />
+            {(home, onSend) => (
+              <AgentPanel
+                talk={onSend ? { ...talk, send: onSend } : talk}
+                home={home}
+                folder={folder}
+                defaultModel={settings.defaultModel ?? "sonnet"}
+                place={{ ...chatPlace, folderMenu }}
+                free={freeAsks}
+                onOpenFlow={openJob}
+                onKeep={keepAsFlow}
+                onShare={shareChat}
+              />
+            )}
           </New>
         ) : view === "canvas" ? (
           <main className="main">
             <h1 className="sr-only">Flow: {flow.meta.name}</h1>
-            <Header
-              name={flow.meta.name}
-              onRename={(name) => change({ ...flow, meta: { ...flow.meta, name } }, "name")}
-              dirty={doc.dirty}
-              path={doc.path}
-              savedAt={doc.savedAt}
-              folder={folder}
-              onPickFolder={pickFolder}
-              dark={dark}
-              onToggleTheme={() => updateSettings({ theme: dark ? "light" : "dark" })}
-              share={shareMenu}
-              canShare={!empty}
-              canRun={canRun}
-              onRun={askToRun}
-              hint={loaded && !settings.welcomeDone && !empty && !run && problems.length === 0}
-              starred={mine !== undefined}
-              onStar={() => void toggleStar()}
-              onHelp={() => setGuide(true)}
-            />
-        <div
-          ref={sideWidth.ref}
-          className="workspace"
-          data-left={palette ? "open" : "closed"}
-          data-right={inspector ? "open" : "closed"}
-          data-dragging={dragging || undefined}
-          style={sideWidth.width ? ({ "--right-w": `${sideWidth.width}px` } as React.CSSProperties) : undefined}
-        >
-          <div ref={paletteBox} className="slot slot-left" inert={!palette}>
-            <Palette
-              onAdd={add}
-              onAddFlow={() => free() && setAsk({ kind: "flowpicker", spot: hereSpot() })}
-              onPreset={pickCard}
-              onTemplate={openExample}
-              onFold={() => setPalette(false)}
-              favorites={favorites.list}
-              onFavorite={openFavorite}
-              extra={withCall(cardsToAdd, hereSpot())}
-            />
-          </div>
+            <Panes
+              key={layoutReset}
+              fit={fit}
+              chatOpen={chatOpen}
+              onShut={(which) => (which === "chat" ? foldChat() : closeDetails())}
+              tab={pane}
+              onTab={(next) => {
+                setTab(next);
+                if (next === "details" && !node) setFlowAsked(true);
+              }}
+              calls={{
+                chat: talk.waiting ? "waiting for you" : talk.chat.busy ? "working" : undefined,
+                details: node ? `${node.id} is chosen` : undefined,
+              }}
+              chat={
+                <Suspense fallback={<div className="screen-loading" aria-busy="true" />}>
+                  <AgentPanel
+                    talk={talk}
+                    folder={folder}
+                    defaultModel={settings.defaultModel ?? "sonnet"}
+                    place={chatPlace}
+                    canvas={hand}
+                    onOpenFlow={openJob}
+                    onKeep={keepAsFlow}
+                    onShare={shareChat}
+                    onFold={fit === "tabs" ? undefined : foldChat}
+                  />
+                </Suspense>
+              }
+              details={details}
+              canvas={
           <div className="middle">
             <Group orientation="vertical">
             <Panel id="canvas" minSize="180px">
@@ -1744,10 +1956,10 @@ export function App() {
               selecting={selecting}
               onSelecting={setSelecting}
               onSelectAll={() => setEverything((n) => n + 1)}
-              palette={palette}
-              onPalette={() => setPalette(!palette)}
-              inspector={inspector}
-              onInspector={() => (inspector ? closeInspector() : setSideOpen(true))}
+              onAddStep={running ? undefined : openPicker}
+              onChat={chatShown || fit === "tabs" ? undefined : askClaude}
+              settings={flowAsked}
+              onSettings={() => (flowAsked ? closeDetails() : openFlowSettings())}
             />
             {shown === "canvas" && (
               <div className="canvas">
@@ -1774,6 +1986,7 @@ export function App() {
                   graph={graph}
                   styles={flow.meta.styles}
                   grid={settings.canvasGrid}
+                  overview
                   selected={selected}
                   run={run}
                   moved={doc.moved}
@@ -1831,6 +2044,7 @@ export function App() {
                 folder={folder}
                 servers={flow.meta.requires.mcp}
                 onBuild={planInChat}
+                onAdd={openPicker}
                 onOpen={openFile}
               />
             )}
@@ -1861,6 +2075,10 @@ export function App() {
                             <button type="button" className="problem" onClick={() => goTo(id)}>
                               {problem}
                             </button>
+                          ) : problem === NO_BROWSER || problem === NO_DESKTOP ? (
+                            <button type="button" className="problem" onClick={() => openSettings("web")}>
+                              {problem}
+                            </button>
                           ) : (
                             problem
                           )}
@@ -1884,119 +2102,8 @@ export function App() {
             </Group>
             {!dock && runPanel}
           </div>
-          <div ref={inspectorBox} className="slot slot-right" inert={!inspector}>
-          {inspector && (
-            <PanelEdge
-              width={sideWidth.shown}
-              limits={sideWidth.limits}
-              onWidth={sideWidth.set}
-              onDragging={setDragging}
+              }
             />
-          )}
-          <aside className="inspector panel" aria-label="Claude and settings" data-side={side}>
-            <Tabs.Root
-              className="side-tabs"
-              value={side}
-              onValueChange={(value) => setSide(value as Side)}
-            >
-            <div className="inspector-head">
-              <Tabs.List className="tabs inspector-tabs">
-                <Tabs.Tab value="agent">
-                  Agent
-                  {(talk.waiting || talk.chat.busy) && (
-                    <span className="tab-dot" data-waiting={talk.waiting || undefined}>
-                      <span className="sr-only">{talk.waiting ? ": waiting for you" : ": working"}</span>
-                    </span>
-                  )}
-                </Tabs.Tab>
-                <Tabs.Tab value="step">
-                  Step<span className="tab-more"> Settings</span>
-                </Tabs.Tab>
-                <Tabs.Tab value="run">
-                  Run<span className="tab-more"> Settings</span>
-                </Tabs.Tab>
-              </Tabs.List>
-              {side !== "agent" && (
-                <IconButton
-                  className="info"
-                  label="About these settings"
-                  icon={<Info size={18} aria-hidden="true" />}
-                  onClick={() => setView("help")}
-                />
-              )}
-              <IconButton
-                label="Close the side panel"
-                icon={<X size={18} aria-hidden="true" />}
-                onClick={closeInspector}
-              />
-            </div>
-            <Tabs.Panel value="agent" className="agent-slot">
-              <Suspense fallback={<div className="screen-loading" aria-busy="true" />}>
-                <AgentPanel
-                  talk={talk}
-                  folder={folder}
-                  defaultModel={settings.defaultModel ?? "sonnet"}
-                  canvas={hand}
-                  onOpenFlow={(path) => void openPath(path)}
-                  onKeep={keepAsFlow}
-                  onShare={shareChat}
-                />
-              </Suspense>
-            </Tabs.Panel>
-            <Tabs.Panel value="step" className="side-scroll">
-            {shown_ ? (
-              <NodeSettings
-                key={`${doc.serial}/${shown_.id}`}
-                flow={flow}
-                path={loops}
-                node={shown_}
-                skills={skills}
-                folder={folder}
-                onPatch={(patch) =>
-                  change(updateNode(flow, loops, shown_.id, patch), `${shown_.id}.${Object.keys(patch)}`)
-                }
-                onAddConnector={(name, config, use) => {
-                  const added = addConnector(flow, name, config);
-                  change(updateNode(added.flow, loops, shown_.id, use(added.name)));
-                }}
-                onRename={(to) => {
-                  // Throws back into the name field, which shows why.
-                  change(renameNode(flow, shown_.id, to));
-                  const place = doc.moved.get(shown_.id);
-                  if (place) doc.moved.set(to, place);
-                  doc.keepPlaces();
-                  setSelected(to);
-                }}
-                onRemove={() => removeStep(shown_.id)}
-                outcome={run?.nodes[shown_.id]?.status === "done" ? run.nodes[shown_.id].output : undefined}
-                onFindSkill={running ? undefined : () => findSkill(shown_.id)}
-                onEnter={() => {
-                  setLoops([...loops, shown_.id]);
-                  setSelected(null);
-                }}
-                onWeb={(on) => {
-                  const permissions = setGroup(flow.meta.permissions ?? [], "web", on);
-                  change({ ...flow, meta: { ...flow.meta, permissions } }, "flow settings");
-                }}
-              />
-            ) : (
-              <p className="hint">Select a step on the canvas or in the list to change it.</p>
-            )}
-            </Tabs.Panel>
-            <Tabs.Panel value="run" className="side-scroll">
-              <FlowSettings
-                key={doc.serial}
-                flow={flow}
-                path={doc.path}
-                folder={folder}
-                onChange={(next) => change(next, "flow settings")}
-              />
-            </Tabs.Panel>
-            </Tabs.Root>
-            {side !== "agent" && <Waves bold />}
-          </aside>
-          </div>
-        </div>
           </main>
         ) : view === "skills" ? (
           <Skills
@@ -2004,10 +2111,16 @@ export function App() {
             onChanged={() => setInstalls((n) => n + 1)}
             readingModel={settings.readingModel ?? ""}
             onReadingModel={(readingModel) => updateSettings({ readingModel: readingModel || null })}
+            flow={flow}
+            checks={toolChecks(usedTools)}
+            onFix={fixSetup}
+            onCheck={() => setAsk({ kind: "check" })}
+            onPlayground={() => setView("canvas")}
           />
         ) : view === "flows" ? (
           <Flows
             onOpen={(path) => void openPath(path)}
+            onDuplicate={(path) => void duplicateFlow(path)}
             favorites={favorites.list}
             onFavorite={openFavorite}
             onRemoveFavorite={removeFavorite}
@@ -2020,17 +2133,25 @@ export function App() {
           <History
             onOpen={(from) => void openRan(from)}
             onRunAgain={(from, inputs, resume) => void openRan(from, inputs, resume)}
+            onFlows={() => setView("flows")}
+            at={runAt}
+            onArrived={() => setRunAt(undefined)}
           />
         ) : view === "schedules" ? (
-          <Schedules />
+          <Schedules
+            waitMinutes={settings.unattendedWaitMinutes}
+            onWait={() => openSettings("accounts")}
+            onOpen={(path) => void openPath(path)}
+            onFlows={() => setView("flows")}
+          />
         ) : view === "help" ? (
           <Help
-            onGo={setView}
+            onGo={(place, at) => (at ? openSettings(at) : setView(place))}
             onHints={() => {
               updateSettings({ welcomeDone: false });
               localStorage.removeItem("flowagent.setupHidden");
               setView("home");
-              showToast({ kind: "info", text: "Hints are back on. They start here, on the New page." });
+              showToast({ kind: "info", text: "Hints are back on. They start here, on Home." });
             }}
           />
         ) : (
@@ -2040,8 +2161,10 @@ export function App() {
             onChange={updateSettings}
             onPickFolder={pickFolder}
             claude={claudeBanner}
-            onChooseClaude={chooseClaude}
+            claudeState={claude.status}
+            onCheckClaude={claude.check}
             onProviders={(found) => {
+              refreshCatalogs(n => n + 1);
               setProviders(usesOfProviders(found));
               setProviderStatuses(found);
             }}
@@ -2092,7 +2215,9 @@ export function App() {
           at={picking.at}
           title={
             !picking.before
-              ? "What happens next?"
+              ? picking.after
+                ? "What happens next?"
+                : "Add a step"
               : picking.after
                 ? `Between ${picking.after} and ${picking.before}`
                 : `Before ${picking.before}`
@@ -2129,6 +2254,7 @@ export function App() {
           folder={folder}
           source={ask.source}
           discards={doc.dirty}
+          creating={ask.made !== undefined}
           adding={ask.adding || ask.asStep !== undefined}
           asStep={ask.asStep !== undefined}
           brought={ask.brought}
@@ -2138,34 +2264,37 @@ export function App() {
             ask.brought?.length
               ? undefined
               : ask.asStep
-              ? () => {
-                  addAsStep(ask.flow, ask.asStep!);
+              ? (received) => {
+                  addAsStep(received, ask.asStep!);
                   setAsk(null);
                 }
               : view === "canvas" && !empty && !running && !ask.answers
-                ? () => {
-                    addToThis(ask.flow);
+                ? (received) => {
+                    addToThis(received);
+                    ask.made?.();
                     setAsk(null);
                   }
                 : undefined
           }
           onCancel={() => setAsk(null)}
-          onOpen={() => {
+          onOpen={(received) => {
+            const remapped = received !== ask.flow;
             if (ask.brought?.length) {
               const from = ask.path ? { path: ask.path } : { text: ask.text ?? "" };
               setAsk(null);
               api.receiveFlow(from, folder).then(async (got) => {
                 const flow = await api.openFlow(got.flow);
                 workIn(got.folder);
-                replace(flow, got.flow, false);
+                replace(remapped ? received : flow, remapped ? null : got.flow, remapped);
                 showToast({ kind: "done", text: `Opened. ${got.files.length} files are in ${got.folder}` });
               }, say);
               return;
             }
             // A pasted flow has no file yet, so it is unsaved.
             incoming.current = ask.needs ?? [];
-            replace(ask.flow, ask.path, ask.path === null && !ask.kept);
+            replace(received, remapped ? null : ask.path, remapped || (ask.path === null && !ask.kept));
             setInstalls((n) => n + 1);
+            ask.made?.();
             setAsk(ask.answers ? { kind: "run", answers: ask.answers, resume: ask.resume } : null);
           }}
         />
@@ -2195,6 +2324,9 @@ export function App() {
       {(ask?.kind === "new" || ask?.kind === "quit") && (
         <Dialog
           title="Discard your changes?"
+          icon={TriangleAlert}
+          tone="danger"
+          about={`${flow.meta.name} has changes that are not saved.`}
           onClose={() => setAsk(null)}
           actions={
             <>
@@ -2215,13 +2347,13 @@ export function App() {
               </button>
             </>
           }
-        >
-          <p>{flow.meta.name} has changes that are not saved.</p>
-        </Dialog>
+        />
       )}
       {recovery.found && (
         <Dialog
           title="Restore your unsaved work?"
+          icon={HistoryIcon}
+          about={`${recovery.found.flow.meta.name}, changed ${ago(recovery.found.saved_at, Date.now())}, was not saved when Noon closed.`}
           actions={
             <>
               <button type="button" className="btn" onClick={recovery.settle}>
@@ -2240,12 +2372,7 @@ export function App() {
               </button>
             </>
           }
-        >
-          <p>
-            {recovery.found.flow.meta.name}, changed{" "}
-            {ago(recovery.found.saved_at, Date.now())}, was not saved when Noon closed.
-          </p>
-        </Dialog>
+        />
       )}
       {ask?.kind === "paste" && (
         <PasteDialog
@@ -2355,6 +2482,8 @@ export function App() {
       {ask?.kind === "connector-check" && connectorNamed(ask.name) && (
         <Dialog
           title={`Check ${ask.name}?`}
+          icon={Plug}
+          about="Checking starts it on this computer, or sends it a first message. It costs nothing."
           onClose={() => setAsk(null)}
           actions={
             <>
@@ -2375,10 +2504,7 @@ export function App() {
           }
         >
           <p className="break-all">{serverSummary(connectorNamed(ask.name)!.config).does}</p>
-          <p className="warn hint mt-2">
-            Checking starts it on this computer, or sends it a first message. It costs nothing. Only
-            check a connector you trust.
-          </p>
+          <p className="warn mt-2">Only check a connector you trust.</p>
         </Dialog>
       )}
       {ask?.kind === "connector-new" && (
@@ -2422,23 +2548,12 @@ export function App() {
           folder={folder}
           folderChosen={settings.defaultFolder != null}
           github={githubReady}
-          connectors={flow.meta.requires.mcp.map((server) => ({
-            name: server.name,
-            state: connectors.states[server.name],
-          }))}
-          programs={tools.states ?? []}
+          {...usedTools}
           onRecheck={() => {
             claude.check();
             flow.meta.requires.mcp.forEach((server) => connectors.ask(server));
           }}
-          onFix={(fix: CheckFix) => {
-            if (fix.kind === "settings") setView("settings");
-            else if (fix.kind === "claude") fixClaude();
-            else if (fix.kind === "folder") pickFolder();
-            else if (fix.kind === "github") setAsk({ kind: "connect" });
-            else if (fix.kind === "connector" && fix.name) setAsk({ kind: "connector-keys", name: fix.name });
-            else if (fix.kind === "program" && fix.name) setAsk({ kind: "tool", name: fix.name });
-          }}
+          onFix={fixSetup}
           onClose={() => setAsk((now) => (now?.kind === "check" ? null : now))}
         />
       )}
@@ -2471,7 +2586,7 @@ export function App() {
       )}
       {waiting && (
         <CheckpointDialog
-          key={waiting.node}
+          key={`${waiting.node}:${waiting.message}`}
           waiting={waiting}
           onAnswer={(text) => answer(waiting.node, text)}
         />
@@ -2483,6 +2598,8 @@ export function App() {
           accounts={accounts}
           providerAccounts={keyedAccounts}
           now={clock}
+          done={progress(run, ran ?? flow.graph).done}
+          locked={atLimitStep !== undefined && "routing" in atLimitStep && atLimitStep.routing === "locked"}
           onChoose={(choice) => chooseLimit(atLimit.node, choice)}
           onUseAccount={(provider, id) => api.providerAccountUse(provider, id)}
         />
@@ -2497,6 +2614,9 @@ export function App() {
       {ask?.kind === "removeChat" && (
         <Dialog
           title="Remove this chat?"
+          icon={Trash2}
+          tone="danger"
+          about={`${ask.chat.title} is taken off your list. Files and flows it made stay where they are. Copies it saved of web pages are deleted.`}
           onClose={() => setAsk(null)}
           actions={
             <>
@@ -2515,11 +2635,7 @@ export function App() {
               </button>
             </>
           }
-        >
-          <p>
-            {ask.chat.title} is taken off your list. Files and flows it made stay where they are.
-          </p>
-        </Dialog>
+        />
       )}
       {ask?.kind === "publish" && (
         <PublishDialog
@@ -2530,7 +2646,6 @@ export function App() {
         />
       )}
       </Suspense>
-    </div>
     </div>
       </OtherModelsLink.Provider>
       </Workdir.Provider>

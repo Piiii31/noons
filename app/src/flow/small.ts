@@ -17,6 +17,7 @@ const cheaper = (model: string | undefined) => (providerOf(model) === "claude" ?
 function smaller(node: FlowNode): FlowNode {
   switch (node.type) {
     case "agent":
+      return node.routing ? node : { ...node, model: cheaper(node.model) };
     case "split":
     case "merge":
       return { ...node, model: cheaper(node.model) };

@@ -3,9 +3,9 @@ use std::sync::Mutex;
 
 use flow_app::providers::{
     address_of, agent_engine, all, best_models, catalog_with, clean_address, clear_key,
-    clear_search_key, find_key_with, has_search_key, keys_with, models_of, program_signed_in,
-    ready_for_plans, save_key, save_search_key, search_note, stand_in, statuses, with_catalogs,
-    with_local_models, KeySource, ModelInfo, ProviderStatus,
+    find_key_with, forget_search_key, keys_with, models_of, program_signed_in, ready_for_plans,
+    save_key, search_note, stand_in, statuses, with_catalogs, with_local_models, KeySource,
+    ModelInfo, ProviderStatus,
 };
 use flow_app::{AddedService, ModelCost, ProviderNote, Settings, Vault};
 use flow_runner::{ClaudeCli, Provider};
@@ -286,30 +286,19 @@ fn the_engine_is_set_up_from_settings() {
 }
 
 #[test]
-fn a_saved_search_key_lets_the_engine_search_the_web() {
-    let data = tempfile::tempdir().unwrap();
+fn the_key_noon_searched_with_before_is_deleted_and_no_other() {
     let vault = Store::default();
-    let engine = || {
-        let copy = Store(Mutex::new(vault.0.lock().unwrap().clone()));
-        agent_engine(data.path(), &Settings::default(), copy)
-    };
-    assert!(!has_search_key(&vault));
-    assert!(engine().search.is_none());
+    vault.set("search-tavily", "tvly-abc").unwrap();
+    save_key(&vault, Provider::OpenRouter, "sk-abc").unwrap();
 
-    save_search_key(&vault, "  tvly-abc  ").unwrap();
+    forget_search_key(&vault).unwrap();
 
-    assert!(has_search_key(&vault));
-    assert_eq!(engine().search.map(|s| s.key), Some("tvly-abc".into()));
-    // What could break a header is not kept, and the good key stays.
-    assert!(save_search_key(&vault, "tvly abc").is_err());
-    assert_eq!(engine().search.map(|s| s.key), Some("tvly-abc".into()));
-    clear_search_key(&vault).unwrap();
-    assert!(!has_search_key(&vault));
-    assert!(engine().search.is_none());
+    assert_eq!(vault.get("search-tavily").unwrap_or_default(), "");
+    assert!(find_key_with(&vault, Provider::OpenRouter, no_env).is_some());
 }
 
 #[test]
-fn a_run_says_which_steps_cannot_search_without_the_key() {
+fn a_run_says_which_steps_cannot_search_without_obscura() {
     let flow = |permissions: &str| {
         let text = format!(
             "---\nflowagent: 1\nname: n\npermissions: [{permissions}]\n---\n```flow\nnodes:\n  - {{ id: look, type: agent, prompt: go, model: \"ollama:llama3.1:8b\" }}\n  - {{ id: write, type: agent, prompt: go }}\n```\n"
@@ -322,11 +311,16 @@ fn a_run_says_which_steps_cannot_search_without_the_key() {
         !note.contains("write"),
         "Claude searches on its own: {note}"
     );
-    assert!(note.contains("Tavily"), "{note}");
-    // With the key, or when the flow does not search, there is nothing to say.
-    assert_eq!(search_note(&flow("Read, WebSearch"), true, None), None);
+    assert!(note.contains("Obscura"), "{note}");
+    // With it, the same step says where its words go.
+    let note = search_note(&flow("Read, WebSearch"), true, None).unwrap();
+    assert!(
+        note.contains("look") && note.contains("api.keenable.ai"),
+        "{note}"
+    );
+    assert!(!note.contains("write"), "{note}");
     assert_eq!(search_note(&flow("Read"), false, None), None);
-    // Without Claude Code, its steps run on the other model, which needs the key too.
+    // Without Claude Code, its steps run on the other model, which needs it too.
     let note = search_note(&flow("WebSearch"), false, Some("openrouter:x/y")).unwrap();
     assert!(note.contains("write"), "{note}");
     // A program searches on its own.
@@ -409,6 +403,7 @@ fn openrouter_can_be_looked_through_before_a_key_is_saved() {
 
 fn status(id: &str, reach: &'static str) -> ProviderStatus {
     ProviderStatus {
+        detection: Default::default(),
         id: id.into(),
         reach,
         installed: None,
@@ -937,4 +932,27 @@ fn a_plan_is_told_of_an_added_service_like_any_other() {
         Err("not now".into())
     });
     assert_eq!(*asked.lock().unwrap(), [added()]);
+}
+
+#[test]
+#[ignore = "Requires all three CLI programs on the test computer"]
+fn installed_cli_inventory() {
+    let mut inventory = statuses(&Settings::default(), &Store::default(), no_env);
+    flow_app::providers::inspect_programs(&mut inventory);
+    for id in ["claude", "codex", "gemini"] {
+        let cli = inventory.iter().find(|p| p.id == id).unwrap();
+        println!("{id} {:?}", cli.detection);
+        assert!(cli.detection.version.is_some());
+    }
+}
+
+#[test]
+#[ignore = "Reads quota through the installed Codex CLI, without starting a model turn"]
+fn installed_codex_quota() {
+    let cli = flow_app::Settings::default()
+        .resolve_program(flow_runner::Provider::Codex)
+        .unwrap();
+    let limit = flow_agent::probe::codex_exhausted(&cli.path, std::time::Duration::from_secs(12))
+        .expect("Codex quota unavailable");
+    eprintln!("Codex reported an exhausted window: {}", limit.is_some());
 }

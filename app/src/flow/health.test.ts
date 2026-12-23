@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ProviderStatus } from "../api";
-import { checkSetup, otherModelReady, summarize, type CheckInput } from "./health";
+import { checkSetup, missingSkill, otherModelReady, summarize, type CheckInput } from "./health";
 
 const status = (over: Partial<ProviderStatus> & { id: string }): ProviderStatus => ({
   reach: "server",
@@ -23,11 +23,21 @@ const base: CheckInput = {
   providers: [],
   connectors: [],
   programs: [],
+  browser: null,
+  desktop: null,
 };
 
 const find = (input: CheckInput, id: string) => checkSetup(input).find((c) => c.id === id);
 
 describe("checking the setup", () => {
+  it("offers a browser only to a flow that opens full pages and has none", () => {
+    expect(find(base, "browser")).toBeUndefined();
+    expect(find({ ...base, browser: true }, "browser")).toMatchObject({ tone: "ok" });
+    expect(find({ ...base, browser: false }, "browser")).toMatchObject({ tone: "problem", fix: { kind: "browser" } });
+    expect(find(base, "desktop")).toBeUndefined();
+    expect(find({ ...base, desktop: false }, "desktop")).toMatchObject({ tone: "problem", fix: { kind: "browser" } });
+  });
+
   it("says everything is fine when it is", () => {
     const checks = checkSetup(base);
     expect(checks.every((c) => c.tone !== "problem")).toBe(true);
@@ -120,7 +130,10 @@ describe("checking the setup", () => {
       about: "Missing key: STRIPE_KEY.",
       fix: { kind: "connector", name: "stripe" },
     });
-    expect(find(input, "connector:calendar")).toMatchObject({ tone: "problem", about: "Needs sign-in." });
+    expect(find(input, "connector:calendar")).toMatchObject({
+      tone: "problem",
+      about: expect.stringContaining("Use a key instead"),
+    });
     expect(find(input, "connector:slow")?.tone).toBe("quiet");
   });
 
@@ -136,7 +149,7 @@ describe("checking the setup", () => {
     expect(find(input, "program:scraper")?.tone).toBe("ok");
     expect(find(input, "program:mailer")).toMatchObject({
       tone: "problem",
-      about: "Not installed yet.",
+      about: "A program from GitHub that the flow runs.",
       fix: { kind: "program", name: "mailer" },
     });
     expect(find(input, "program:lead-finder")).toMatchObject({ tone: "problem", about: "Needs TOKEN." });
@@ -165,5 +178,15 @@ describe("another model being ready", () => {
 
   it("is not, when the program is there but not signed in", () => {
     expect(otherModelReady([status({ id: "gemini", reach: "program", installed: true, signedIn: false, needsKey: false })])).toBe(false);
+  });
+});
+
+describe("a skill that is not on this computer", () => {
+  it("can be read and installed when the flow says where it is from, and is told apart when it does not", () => {
+    const from = { repo: "a/b", path: "skills/pdf", ref: "abc" };
+    expect(missingSkill({ name: "pdf", installed: false, source: from }).fix).toMatchObject({ kind: "skill", name: "pdf" });
+    const lost = missingSkill({ name: "pdf", installed: false, source: null });
+    expect(lost.fix).toBeUndefined();
+    expect(lost.about).toContain("Discover");
   });
 });

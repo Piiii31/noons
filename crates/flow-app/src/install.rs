@@ -22,6 +22,8 @@ pub enum Kind {
     Node,
     Gemini,
     Codex,
+    Hermes,
+    Agy,
     Ollama,
 }
 
@@ -148,6 +150,11 @@ pub fn recipe(kind: Kind, os: Os, have: Have) -> Option<Recipe> {
             args: strings(&["-c", "curl -fsSL https://claude.ai/install.sh | bash"]),
         }),
         (Kind::Gemini, _) => have.npm.then(|| npm("@google/gemini-cli")),
+        (Kind::Codex, Os::Windows) => Some(Recipe {
+            tool: Tool::PowerShell,
+            args: strings(&["-NoProfile","-NonInteractive","-Command",
+                "$ErrorActionPreference = 'Stop'; $env:CODEX_NON_INTERACTIVE = '1'; irm https://chatgpt.com/codex/install.ps1 | iex"]),
+        }),
         (Kind::Codex, _) => have.npm.then(|| npm("@openai/codex")),
         (Kind::Node, Os::Windows) => have.winget.then(|| winget("OpenJS.NodeJS.LTS")),
         (Kind::Ollama, Os::Windows) => have.winget.then(|| winget("Ollama.Ollama")),
@@ -161,6 +168,7 @@ pub fn recipe(kind: Kind, os: Os, have: Have) -> Option<Recipe> {
         }),
         // These ask for the administrator's password, which a window cannot take.
         (Kind::Node | Kind::Ollama, Os::Linux) => None,
+        (Kind::Hermes | Kind::Agy, _) => None,
     }
 }
 
@@ -201,13 +209,12 @@ pub fn plan(kind: Kind, os: Os, have: Have) -> Plan {
     let (title, about, from) = match kind {
         Kind::Claude => (
             "Install Claude Code",
-            "Claude Code is the small program that does the work in every step. It is not the \
-             Claude Desktop app: the desktop app cannot do this job, so Noon needs this too.",
+            "Use your Claude account for chats and steps. Claude Desktop does not include Claude Code.",
             "claude.ai",
         ),
         Kind::Node => (
             "Install Node.js",
-            "Node.js is the helper that installs Gemini CLI and Codex CLI.",
+            "Node.js includes npm for installing CLI packages.",
             match os {
                 Os::Windows => "winget",
                 Os::Mac => "Homebrew",
@@ -219,10 +226,25 @@ pub fn plan(kind: Kind, os: Os, have: Have) -> Plan {
             "Google's program for Gemini. You sign in to it once after it is installed.",
             "npmjs.com",
         ),
+        Kind::Codex if os == Os::Windows => (
+            "Install Codex CLI",
+            "Use OpenAI’s standalone installer. You can also install with npm install -g @openai/codex.",
+            "chatgpt.com",
+        ),
         Kind::Codex => (
             "Install Codex CLI",
             "OpenAI's program for Codex. You sign in to it once after it is installed.",
             "npmjs.com",
+        ),
+        Kind::Hermes => (
+            "Set up Hermes Agent",
+            "Follow the official installation guide, then run hermes setup and refresh Other models.",
+            "hermes-agent.nousresearch.com",
+        ),
+        Kind::Agy => (
+            "Set up Antigravity CLI",
+            "Install the agy command, run it once to sign in, then refresh Other models.",
+            "antigravity.google",
         ),
         Kind::Ollama => (
             "Install Ollama",
@@ -234,9 +256,12 @@ pub fn plan(kind: Kind, os: Os, have: Have) -> Plan {
             },
         ),
     };
-    let needs = (matches!(kind, Kind::Gemini | Kind::Codex) && !have.npm).then_some(Kind::Node);
+    let needs = ((kind == Kind::Gemini || (kind == Kind::Codex && os != Os::Windows)) && !have.npm)
+        .then_some(Kind::Node);
     let page = match (&made, kind) {
         (Some(_), _) | (None, Kind::Claude | Kind::Gemini | Kind::Codex) => None,
+        (None, Kind::Hermes) => Some("https://hermes-agent.nousresearch.com/docs/".into()),
+        (None, Kind::Agy) => Some("https://antigravity.google/download".into()),
         (None, Kind::Node) => Some(NODE_PAGE.to_string()),
         (None, Kind::Ollama) => Some(OLLAMA_PAGE.to_string()),
     };
@@ -259,16 +284,26 @@ pub fn found(kind: Kind) -> Option<PathBuf> {
         Kind::Node => "npm",
         Kind::Gemini => "gemini",
         Kind::Codex => "codex",
+        Kind::Hermes => "hermes",
+        Kind::Agy => "agy",
         Kind::Ollama => "ollama",
     };
+    if matches!(
+        kind,
+        Kind::Claude | Kind::Codex | Kind::Gemini | Kind::Hermes | Kind::Agy
+    ) {
+        return flow_runner::resolve_cli(name, None)
+            .ok()
+            .map(|cli| cli.path);
+    }
     flow_runner::locate(name)
 }
 
 /// A terminal that opens with the program in it, for the one-time sign-in of
-/// Gemini CLI and Codex CLI. Only Windows has been tried, so elsewhere the window
+/// an installed agent. Only Windows has been tried, so elsewhere the window
 /// says to use a terminal of one's own.
 pub fn sign_in_terminal(kind: Kind, os: Os, program: &str) -> Option<(String, Vec<String>)> {
-    if !matches!(kind, Kind::Gemini | Kind::Codex) || os != Os::Windows {
+    if !matches!(kind, Kind::Gemini | Kind::Codex | Kind::Hermes | Kind::Agy) || os != Os::Windows {
         return None;
     }
     let quoted = program.replace('\'', "''");
@@ -281,7 +316,10 @@ pub fn sign_in_terminal(kind: Kind, os: Os, program: &str) -> Option<(String, Ve
             "powershell",
             "-NoExit",
             "-Command",
-            &format!("& '{quoted}'"),
+            &format!(
+                "& '{quoted}'{}",
+                if kind == Kind::Hermes { " setup" } else { "" }
+            ),
         ]),
     ))
 }

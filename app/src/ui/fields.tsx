@@ -157,7 +157,7 @@ export function EffortSelect(props: {
       onChange={(e) => props.onChange(e.target.value)}
     >
       {(props.unset !== null || shown === "") && (
-        <option value="">{props.unset ?? "Default thinking"}</option>
+        <option value="">{props.unset ?? "Default effort"}</option>
       )}
       {levels.map((level) => (
         <option key={level} value={level}>

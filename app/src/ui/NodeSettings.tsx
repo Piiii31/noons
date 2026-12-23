@@ -1,17 +1,18 @@
 import { useContext, useState, type ReactNode } from "react";
 import { references, type Path } from "../flow/graph";
-import { groupState, groupTools } from "../flow/permissions";
+import { groupState, groupTools, type Group } from "../flow/permissions";
 import { aboutStep, modelName } from "../flow/labels";
 import { effortsFor, supportsAuto } from "../flow/models";
 import { OUTPUT_CHOICES } from "../flow/output";
 import { moreSummary, withModel } from "../flow/step";
 import { onlyAnswers } from "../flow/wire";
+import type { NodeRun } from "../flow/runState";
 import type { AgentNode, DebateNode, Flow, FlowNode, McpServer, Participant, StepMode } from "../flow/types";
 import { ConnectorDialog } from "./ConnectorDialog";
 import { Developer } from "./developer";
 import { Extras, type SkillChoice } from "./Extras";
 import { CommitText, Field, NumberField, PromptField } from "./fields";
-import { ChevronRight, ChevronUp, MessageSquare, Repeat, Trash2, X, Workflow } from "./icons";
+import { ChevronUp, MessageSquare, Repeat, Trash2, X, Workflow } from "./icons";
 import { Switch } from "./kit/controls";
 import { IconButton } from "./kit/IconButton";
 import { Picker } from "./kit/Picker";
@@ -19,6 +20,7 @@ import { MODE_HINTS } from "./modes";
 import { OutputPreview } from "./OutputPreview";
 import { EffortPicker, ModelPicker } from "./pickers";
 import { StepGuards } from "./StepGuards";
+import { StepOutput } from "./StepOutput";
 import { lookOf } from "./look";
 import { STEP_ICONS } from "./stepIcons";
 
@@ -38,17 +40,19 @@ interface Props {
   ) => void;
   onRename: (to: string) => void;
   onRemove: () => void;
+  /** Puts these settings away. The step stays as it is. */
+  onClose: () => void;
   /** Asks Claude to look for a skill for this step. */
   onFindSkill?: () => void;
   onEnter: () => void;
-  /** "Use the web" belongs to the flow, so it is set for every step at once. */
-  onWeb: (on: boolean) => void;
-  /** What this step was given in the last run, for the one that shows the result. */
-  outcome?: string;
+  /** What steps may do belongs to the flow, so it is set for every step at once. */
+  onAllow: (group: Group, on: boolean) => void;
+  /** How this step stands in the run on screen, once it has begun there. */
+  ran?: { node: NodeRun; waiting: boolean; live: boolean };
 }
 
 export function NodeSettings(props: Props) {
-  const { node, onPatch } = props;
+  const { node, onPatch, ran } = props;
   const pieces = references(props.flow, props.path, node.id);
   const servers = props.flow.meta.requires.mcp;
   const look = lookOf(node, props.flow.meta.styles);
@@ -70,8 +74,8 @@ export function NodeSettings(props: Props) {
   return (
     <div>
       <div className="step-head step-top">
-        <span className="badge badge-big" data-tone={look.tone}>
-          <Icon size={28} aria-hidden="true" />
+        <span className="badge" data-tone={look.tone}>
+          <Icon size={20} aria-hidden="true" />
         </span>
         <div className="grow">
           <h2 className="sr-only">{look.name} step</h2>
@@ -91,7 +95,30 @@ export function NodeSettings(props: Props) {
           className="text-fail"
           onClick={props.onRemove}
         />
+        <IconButton label="Close the details" icon={<X size={18} aria-hidden="true" />} onClick={props.onClose} />
       </div>
+      {ran && !(node.type === "output" && ran.node.status === "done") && (
+        <section className="step-ran" aria-label={`${node.id} in the run`}>
+          <StepOutput
+            id={node.id}
+            node={ran.node}
+            waiting={ran.waiting}
+            title={<h3 className="side-sub">{ran.live ? "This run" : "Last run"}</h3>}
+          />
+        </section>
+      )}
+      {node.type === "output" && (
+        <>
+          <h3 className="side-sub">Result</h3>
+          <OutputPreview
+            text={ran?.node.status === "done" ? ran.node.output : undefined}
+            show={node.show}
+            name={node.name}
+            folder={props.folder}
+          />
+        </>
+      )}
+      {ran?.live && <p className="hint mt-2">What you change below counts from the next run.</p>}
       {node.type === "agent" && (
         <AgentSettings
           node={node}
@@ -100,7 +127,7 @@ export function NodeSettings(props: Props) {
           pieces={pieces}
           tools={props.flow.meta.permissions ?? []}
           kept={Object.keys(props.flow.flows ?? {})}
-          onWeb={props.onWeb}
+          onAllow={props.onAllow}
           onPatch={onPatch}
           onNewConnector={() => setConnectorFor("step")}
           onFindSkill={props.onFindSkill}
@@ -128,7 +155,7 @@ export function NodeSettings(props: Props) {
                 references={pieces}
                 onChange={(prompt) => onPatch({ prompt })}
               />
-              <span className="label">Model and thinking</span>
+              <span className="label">Model and effort</span>
               <Row>
                 <Model node={node} onPatch={onPatch} />
               </Row>
@@ -168,7 +195,7 @@ export function NodeSettings(props: Props) {
               { value: "vote", label: "Go with the majority", about: "What most of them say" },
             ]}
           />
-          <span className="label">Model and thinking</span>
+          <span className="label">Model and effort</span>
           <Row>
             <Model node={node} onPatch={onPatch} />
           </Row>
@@ -296,8 +323,6 @@ export function NodeSettings(props: Props) {
             value={node.name ?? ""}
             onCommit={(name) => onPatch({ name: name.trim() })}
           />
-          <h3 className="side-sub">Preview</h3>
-          <OutputPreview text={props.outcome} show={node.show} name={node.name} folder={props.folder} />
         </>
       )}
 
@@ -337,8 +362,8 @@ function Model(props: {
         onChange={(model) => props.onPatch(withModel(props.node, model))}
       />
       <EffortPicker
-        label={`Thinking${whose}`}
-        prefix="Thinking: "
+        label={`Effort${whose}`}
+        prefix="Effort: "
         model={props.node.model}
         value={props.node.effort}
         onChange={(effort) => props.onPatch({ effort })}
@@ -356,7 +381,7 @@ function AgentSettings(props: {
   tools: string[];
   /** The flows the file keeps, which a step can be let to start or fall back on. */
   kept: string[];
-  onWeb: (on: boolean) => void;
+  onAllow: (group: Group, on: boolean) => void;
   onPatch: (patch: Record<string, unknown>) => void;
   onNewConnector: () => void;
   onFindSkill?: () => void;
@@ -364,6 +389,7 @@ function AgentSettings(props: {
   const { node, onPatch } = props;
   const mode: StepMode = node.mode ?? "safe";
   const web = groupState(props.tools, "web");
+  const browse = groupState(props.tools, "browse");
   const developer = useContext(Developer);
   const guarded =
     node.max_turns !== undefined || node.timeout_minutes !== undefined || node.max_tool_calls !== undefined;
@@ -385,8 +411,16 @@ function AgentSettings(props: {
       <ModelPicker
         label="Model"
         value={node.model}
-        onChange={(model) => onPatch(withModel(node, model))}
+        onChange={(model) => onPatch({ ...withModel(node, model), routing: model && node.routing === "locked" ? "locked" : undefined })}
       />
+      <label className="label" htmlFor="card-routing">Agent selection</label>
+      <select id="card-routing" className="field" value={node.routing ?? "preferred"}
+        onChange={(e) => onPatch({ routing: e.target.value === "preferred" ? undefined : e.target.value })}>
+        <option value="auto">Automatic · verify before running</option>
+        <option value="preferred">Prefer selected model</option>
+        <option value="locked" disabled={!node.model || ["strong","cheap"].includes(node.model)}>Lock selected model</option>
+      </select>
+      {node.routing === "locked" && <p className="hint">Ask before changing this model. Other branches can continue.</p>}
 
       <span className="label">
         Capabilities <span className="optional">(Optional)</span>
@@ -410,7 +444,17 @@ function AgentSettings(props: {
               : "Search the web for information. Counts for every step."
           }
           checked={web !== "off"}
-          onChange={props.onWeb}
+          onChange={(on) => props.onAllow("web", on)}
+        />
+        <Switch
+          label="Open full pages"
+          hint={
+            browse === "limited"
+              ? `Limited to ${groupTools(props.tools, "browse").join(", ")}.`
+              : "Read whole pages with a browser of Noon’s own, and keep a copy of each as a source. Counts for every step."
+          }
+          checked={browse !== "off"}
+          onChange={(on) => props.onAllow("browse", on)}
         />
         <Switch
           label="Ask for approval"
@@ -457,9 +501,9 @@ function AgentSettings(props: {
       <More node={node}>
         {effortsFor(node.model).length > 0 && (
           <>
-            <span className="label">How much it thinks</span>
+            <span className="label">Effort</span>
             <EffortPicker
-              label="Thinking"
+              label="Effort"
               model={node.model}
               value={node.effort}
               onChange={(effort) => onPatch({ effort })}
@@ -554,6 +598,12 @@ function Checks(props: { node: AgentNode; kept: string[]; onPatch: (patch: Recor
           />
         </>
       )}
+      <Switch
+        label="Go on without it if it still fails"
+        hint="The steps after it do not get its answer. The flow fails only when nothing can be done without it."
+        checked={node.on_fail?.leave_out ?? false}
+        onChange={(on) => failing({ leave_out: on || undefined })}
+      />
     </>
   );
 }
@@ -568,7 +618,6 @@ function More(props: { node: FlowNode; children: ReactNode }) {
           Advanced options
           {set.length > 0 && <span className="hint"> ({set.join(", ")})</span>}
         </span>
-        <ChevronRight size={18} aria-hidden="true" />
       </summary>
       <div className="drawer-body">{props.children}</div>
     </details>
@@ -690,6 +739,12 @@ function DebateSettings(props: {
           onChange={(max_rounds) => onPatch({ max_rounds })}
         />
       </Field>
+      <Switch
+        label="Go on without a debater that fails"
+        hint="The others carry on. When nobody is left, the flow goes on without the debate."
+        checked={node.leave_out ?? false}
+        onChange={(on) => onPatch({ leave_out: on || undefined })}
+      />
       <More node={node}>
         <JudgeModel value={node.judge_model} onPatch={onPatch} />
       </More>

@@ -1,0 +1,31 @@
+open BROWSER http://localhost:PORT/
+see BROWSER
+~BROWSER click "Say hello"
+~BROWSER click "Star it"
+~BROWSER type "Your name" "Ana é 你好 🎉"
+~BROWSER add "Letter" " with more"
+~BROWSER type "Search" "rose"
+~BROWSER type "Colour" "Green"
+BROWSER click "Colour"
+~BROWSER click "Blue"
+~BROWSER click "I agree"
+~BROWSER click "Large"
+~BROWSER type "How many" "7"
+~BROWSER key "Loud" right
+~BROWSER type "Loud" "9"
+~BROWSER type "Note" "A new note"
+~BROWSER click "In the frame"
+~BROWSER click "Show menu"
+~BROWSER click "Second entry"
+~BROWSER click "Send it"
+~BROWSER key "Your name" enter
+BROWSER click "Ask me first"
+BROWSER click "OK"
+~BROWSER scroll "Garden shop" down
+~BROWSER scroll "Garden shop" down
+see BROWSER
+~BROWSER scroll "Garden shop" up
+~BROWSER scroll "Garden shop" up
+~BROWSER click "the second page"
+see BROWSER
+list

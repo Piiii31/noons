@@ -477,3 +477,30 @@ fn what_goes_wrong_at_a_service_is_said_with_the_name_the_person_gave_it() {
     let error = list_models(added(), &server.address, Some("bad")).unwrap_err();
     assert!(error.starts_with("inferway refused the key"), "{error}");
 }
+
+#[test]
+fn tool_choice_only_is_not_an_openrouter_chat_model() {
+    let server = serve(vec![body(json!({"data": [
+        {"id": "scaledown/toolcall-fast:free", "supported_parameters": ["tools"]},
+        {"id": "vendor/chat:free", "supported_parameters": ["tools"]}
+    ]}))]);
+    let list = catalog(Provider::OpenRouter, &server.address, None).unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].id, "vendor/chat:free");
+}
+
+#[test]
+fn codex_quota_reads_both_windows_without_inference() {
+    let data = concat!(
+        "{\"id\":1,\"result\":{}}\n",
+        r#"{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":10},"secondary":{"usedPercent":100,"resetsAt":2000000000}}}}"#
+    );
+    let mut out = Vec::new();
+    assert_eq!(
+        flow_agent::probe::codex_quota(data.as_bytes(), &mut out).unwrap(),
+        Some(2_000_000_000)
+    );
+    let sent = String::from_utf8(out).unwrap();
+    assert!(sent.contains("account/rateLimits/read"));
+    assert!(!sent.contains("turn/start"));
+}

@@ -370,6 +370,12 @@ fn a_scheduled_run_ends_up_in_the_history() {
         listed.stdout
     );
 
+    // Nothing outside this computer may be asked, whatever the run comes to.
+    fs::write(
+        data.path().join("settings.json"),
+        r#"{"modelCost":"local"}"#,
+    )
+    .unwrap();
     let folder = data.path().to_string_lossy().into_owned();
     let run = bin(&["schedule", "run", &added.id, "--data", &folder]);
     assert_eq!(run.code, 1, "{}", run.stderr);

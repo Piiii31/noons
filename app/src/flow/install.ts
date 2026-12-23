@@ -20,7 +20,7 @@ export function addLine(lines: string[], line: string): string[] {
 
 /** The install a provider's card offers, for the ones that come as a program. */
 export function installFor(provider: string): InstallKind | null {
-  return provider === "gemini" || provider === "codex" || provider === "ollama"
+  return provider === "gemini" || provider === "codex" || provider === "ollama" || provider === "hermes" || provider === "agy"
     ? provider
     : null;
 }
@@ -62,6 +62,10 @@ export function installDone(kind: InstallKind, claude: ClaudeStatus | null): Fin
         text: "Sign in to Codex CLI once. A terminal opens: follow what it says there, then close it.",
         next: "terminal",
       };
+    case "hermes":
+      return { title: "Hermes Agent is installed", text: "Run hermes setup, then refresh Other models.", next: "terminal" };
+    case "agy":
+      return { title: "Antigravity CLI is installed", text: "Run agy to sign in, then refresh Other models.", next: "terminal" };
     case "node":
       return {
         title: "Node.js is installed",

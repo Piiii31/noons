@@ -13,6 +13,19 @@ const node = <T extends FlowNode = AgentNode>(flow: Flow, id: string) =>
   flow.graph.nodes.find((n) => n.id === id) as T;
 const prompt = (flow: Flow, id: string) => node(flow, id).prompt;
 
+it("clears the board only when deleting the last root step, without changing the undo snapshot", () => {
+  const before = flowWith([agent("a"), agent("b")]);
+  before.notes = [{ text: "A", near: "a" }, { text: "floating", at: [10, 20] }];
+  const partial = dropStep(before, [], "a");
+  expect(partial.notes).toHaveLength(2);
+  const cleared = dropStep(partial, [], "b");
+  expect(cleared.notes).toBeUndefined();
+  expect(cleared.zones).toBeUndefined();
+  expect(before.notes[0].near).toBe("a");
+  expect(partial.notes).toHaveLength(2);
+  expect(dropStep({ ...emptyFlow(), notes: before.notes }, [], "missing").notes).toHaveLength(2);
+});
+
 describe("drawing a line", () => {
   it("hands the answer to the step it leads to", () => {
     const next = wire(flowWith([agent("a"), agent("b", "Check it.")]), [], "a", "b");

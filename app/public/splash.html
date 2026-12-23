@@ -121,6 +121,7 @@
       #checks li {
         display: grid;
         grid-template-columns: 1rem 1fr;
+        overflow-wrap: anywhere;
         column-gap: 0.4rem;
       }
       #checks li::before {
@@ -128,7 +129,7 @@
         text-align: center;
         color: #6b6f7a;
       }
-      #checks li[data-state="ok"]::before {
+      #checks li[data-state="info"]::before {
         content: "\2713";
         color: #9bea52;
       }
@@ -136,14 +137,7 @@
         content: "!";
         color: #f5b84b;
       }
-      #checks li[data-state="fail"]::before {
-        content: "\00d7";
-        color: #fe3494;
-      }
-      #checks small {
-        grid-column: 2;
-        color: #8f94a0;
-      }
+      #checks li[data-state="warn"] { color: #f5b84b; }
       @keyframes splash-draw {
         0% {
           stroke-dashoffset: 1;

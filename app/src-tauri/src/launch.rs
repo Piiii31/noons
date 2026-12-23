@@ -108,6 +108,12 @@ pub fn open_main<R: Runtime>(app: &AppHandle<R>) {
         let _ = main.maximize();
         let _ = main.show();
         let _ = main.set_focus();
+        // GNOME forgets the size a window asks for while it comes up.
+        #[cfg(target_os = "linux")]
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(400));
+            main.maximize()
+        });
     }
     if let Some(splash) = app.get_webview_window(SPLASH) {
         let _ = splash.close();

@@ -4,7 +4,7 @@ use std::thread::sleep;
 use std::time::Duration;
 
 use flow_app::{HelperRecord, History, NewRun, NodeStatus, RunStatus, Trigger};
-use flow_runner::{HelperNews, RunEvent, RunReport};
+use flow_runner::{HelperNews, RunEvent, RunReport, Why};
 
 fn new_run(flow: &str) -> NewRun {
     NewRun {
@@ -506,6 +506,7 @@ fn a_run_at_a_limit_is_paused_and_remembers_the_conversation() {
         resets_at: Some(1_900_000_000),
         reason: "You've hit your limit".into(),
         spend: None,
+        why: Why::Limit,
     });
     let record = history.load(&id).unwrap();
     assert_eq!(record.status, RunStatus::Paused);
@@ -548,6 +549,7 @@ fn a_step_stopped_at_a_limit_can_be_gone_on_with_later() {
             resets_at: None,
             reason: "limit".into(),
             spend: None,
+            why: Why::Limit,
         },
         RunEvent::Failed {
             node: "b".into(),
@@ -582,7 +584,105 @@ fn a_paused_run_that_is_dropped_is_marked_cancelled() {
         resets_at: None,
         reason: "limit".into(),
         spend: None,
+        why: Why::Limit,
     });
     drop(recorder);
     assert_eq!(history.list()[0].status, RunStatus::Cancelled);
+}
+
+#[test]
+fn a_step_that_was_left_out_is_kept_as_failed_in_a_run_that_succeeded() {
+    let data = tempfile::tempdir().unwrap();
+    let history = History::new(data.path());
+    let mut recorder = history.start(new_run("Spared")).unwrap();
+    recorder.event(&RunEvent::Started("a".into()));
+    recorder.event(&RunEvent::LeftOut {
+        node: "a".into(),
+        error: "it broke".into(),
+    });
+    let report = RunReport {
+        left_out: vec![("a".into(), "it broke".into())],
+        ..Default::default()
+    };
+    let record = recorder.finish(Some(&report));
+    assert_eq!(record.status, RunStatus::Succeeded);
+    assert_eq!(record.nodes[0].status, NodeStatus::Failed);
+    assert_eq!(record.nodes[0].error.as_deref(), Some("it broke"));
+}
+
+#[test]
+fn each_step_keeps_its_model_and_when_it_ran() {
+    let data = tempfile::tempdir().unwrap();
+    let history = History::new(data.path());
+    let mut recorder = history.start(new_run("Timed")).unwrap();
+    recorder.event(&RunEvent::Started("a".into()));
+    recorder.event(&RunEvent::Model {
+        node: "a".into(),
+        model: Some("haiku".into()),
+    });
+    sleep(Duration::from_millis(30));
+    recorder.event(&finished("a", "x", 0.1));
+    // A loop says its rounds instead of that it started.
+    recorder.event(&RunEvent::Progress {
+        node: "again".into(),
+        message: "round 1".into(),
+    });
+    recorder.event(&finished("again", "y", 0.0));
+    recorder.event(&RunEvent::Kept("old".into()));
+    recorder.event(&finished("old", "z", 0.0));
+    let id = recorder.finish(Some(&RunReport::default())).id;
+
+    let record = history.load(&id).unwrap();
+    let step = |id: &str| record.nodes.iter().find(|n| n.id == id).unwrap();
+    assert_eq!(step("a").model.as_deref(), Some("haiku"));
+    let (began, ended) = (step("a").started_ms.unwrap(), step("a").ended_ms.unwrap());
+    assert!(ended >= began + 20, "{began} {ended}");
+    assert!(step("again").started_ms.is_some() && step("again").ended_ms.is_some());
+    // A step taken from an earlier run did not run now.
+    assert_eq!((step("old").started_ms, step("old").ended_ms), (None, None));
+}
+
+#[test]
+fn a_step_cut_off_by_a_stop_still_has_an_end() {
+    let data = tempfile::tempdir().unwrap();
+    let history = History::new(data.path());
+    let mut recorder = history.start(new_run("Stopped")).unwrap();
+    recorder.event(&RunEvent::Started("a".into()));
+    let id = recorder.finish(None).id;
+
+    let record = history.load(&id).unwrap();
+
+    assert!(record.nodes[0].ended_ms >= record.nodes[0].started_ms);
+    assert!(record.nodes[0].ended_ms.is_some());
+}
+
+#[test]
+fn agent_history_keeps_switch_and_progress_in_order() {
+    let data = tempfile::tempdir().unwrap();
+    let history = History::new(data.path());
+    let mut recorder = history.start(new_run("Discovery Council")).unwrap();
+    recorder.event(&RunEvent::Started("research".into()));
+    for model in ["codex:first", "openrouter:next"] {
+        recorder.event(&RunEvent::Model {
+            node: "research".into(),
+            model: Some(model.into()),
+        });
+    }
+    recorder.event(&finished("research", "done", 0.01));
+    let id = recorder.finish(Some(&RunReport::default())).id;
+    let run = history.load(&id).unwrap();
+    let labels: Vec<_> = run.nodes[0]
+        .activity
+        .iter()
+        .map(|a| a.label.as_str())
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            "Started",
+            "Using codex:first",
+            "Using openrouter:next",
+            "Completed"
+        ]
+    );
 }

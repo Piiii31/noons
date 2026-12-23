@@ -1,8 +1,11 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { api } from "../../api";
 import { sameFlow } from "../../flow/agent";
+import { MAKE_FLOW } from "../../flow/approve";
 import { afterPlan, chatModel } from "../../flow/chatModel";
 import { ago, money } from "../../flow/form";
+import type { FlowJob } from "../../flow/jobs";
+import { titleOf } from "../../flow/talks";
 import type { Flow } from "../../flow/types";
 import type { Talk } from "../../useChat";
 import { Dialog } from "../Dialog";
@@ -12,8 +15,9 @@ import {
   ChevronDown,
   MessageSquare,
   MonitorSmartphone,
+  PanelLeftClose,
   Share2,
-  Sparkles,
+  Smartphone,
   SquarePen,
   Trash2,
 } from "../icons";
@@ -24,6 +28,7 @@ import { ConnectorCard, KeyCard, type ConnectorHand } from "./AskCards";
 import { ModelChooser } from "../pickers";
 import { modelName } from "../../flow/models";
 import { Composer } from "./Composer";
+import type { Place } from "./ThisComputer";
 import { Proposal } from "./Proposal";
 import { SuggestedAnswer } from "../draft/Suggested";
 import { SkillCard, type SkillHand } from "./SkillCard";
@@ -45,31 +50,35 @@ interface Props {
   talk: Talk;
   folder: string;
   defaultModel: string;
+  /** What the strip above the message box shows. */
+  place: Place;
   /** Left out where there is no flow to talk about. */
   canvas?: CanvasHand;
   /** Skills and connectors where no flow is open, as on the New page. */
   free?: { skills: SkillHand; connectors: ConnectorHand };
   /** Opens the file of a flow the model ran. */
-  onOpenFlow?: (path: string) => void;
+  onOpenFlow?: (path: string, job?: FlowJob) => void;
   /** Opens what the model did in this chat as one new flow. */
-  onKeep?: (flow: Flow) => void;
+  onKeep?: (flow: Flow, made?: () => void) => void;
   /** Shares the flows this chat made or ran. */
   onShare?: (chat: string, folder: string) => void;
+  /** Folds the chat away, where something else stands beside it. */
+  onFold?: () => void;
+  /** Before anything is said on Home, the box stands in the middle with these over and under it. */
+  home?: { hero: ReactNode; below: ReactNode };
 }
 
 const IDEAS = {
-  folder: ["Explain what is in this folder", "Find problems here and suggest fixes", "Write a README for this project"],
   flow: ["Explain what this flow does", "Make it cheaper without losing quality", "Add a step that checks the result"],
   blank: ["Make a flow that researches a topic and checks the facts", "What kinds of steps are there?"],
 };
 
 /** Claude, beside the work: what was said, and the box to say more in. */
 export function AgentPanel(props: Props) {
-  const { talk, folder, defaultModel, canvas, free, onOpenFlow, onKeep, onShare } = props;
+  const { talk, folder, defaultModel, canvas, free, onOpenFlow, onKeep, onShare, onFold } = props;
   const { chat } = talk;
   const who = chatModel(talk.options.model || defaultModel);
-  /** A new chat that plans first, such as "Create with AI" opens. */
-  const planning = !canvas && talk.options.mode === "plan";
+  const home = chat.items.length === 0 ? props.home : undefined;
   const [skills, setSkills] = useState<SkillChoice[]>([]);
   /** Which question is on the screen. */
   const [asking, setAsking] = useState<"remote" | "forget" | "model" | null>(null);
@@ -80,7 +89,7 @@ export function AgentPanel(props: Props) {
   }, [folder]);
 
   const first = chat.items.find((item) => item.type === "you");
-  const title = first?.type === "you" ? first.text.trim().split("\n")[0] : "New conversation";
+  const title = first?.type === "you" ? titleOf(first.text) : "New conversation";
   const connected = chat.remote.state !== "off";
   /** The name Noon keeps this chat under. */
   const kept = chat.chat ?? chat.session;
@@ -116,17 +125,11 @@ export function AgentPanel(props: Props) {
     else setAsking("remote");
   };
 
-  const ideas = !canvas
-    ? planning
-      ? IDEAS.blank
-      : IDEAS.folder
-    : canvas.flow.graph.nodes.length
-      ? IDEAS.flow
-      : IDEAS.blank;
+  const ideas = canvas?.flow.graph.nodes.length ? IDEAS.flow : IDEAS.blank;
 
   return (
-    <section className="agent" aria-label={who.name}>
-      <header className="agent-head">
+    <section className="agent" aria-label={who.name} data-home={home ? true : undefined}>
+      {!home && <header className="agent-head">
         <Menu
           trigger={
             <button type="button" className="agent-title" title="Past conversations">
@@ -163,7 +166,14 @@ export function AgentPanel(props: Props) {
           disabled={locked || !chat.items.length}
           onClick={talk.clear}
         />
-      </header>
+        {onFold && (
+          <IconButton
+            label="Hide the chat"
+            icon={<PanelLeftClose size={17} aria-hidden="true" />}
+            onClick={onFold}
+          />
+        )}
+      </header>}
 
       {connected && (
         <p className="agent-remote" data-state={chat.remote.state} role="status">
@@ -196,20 +206,12 @@ export function AgentPanel(props: Props) {
         who={who.name}
         goesOn={afterPlan(talk.options.model || defaultModel)}
         welcome={
+          home?.hero ?? (
           <div className="agent-welcome">
-            <Sparkles size={26} aria-hidden="true" />
             <p>
-              <strong>
-                {canvas ? "What should this flow do?" : planning ? "What should the flow do?" : `What should ${who.name} do here?`}
-              </strong>
+              <strong>What should this flow do?</strong>
             </p>
-            <p className="hint">
-              {canvas
-                ? "Ask about the flow, or say what to change. You see a change before it is applied."
-                : planning
-                  ? "Say it in your own words. You see the plan first, and nothing is made until you approve it."
-                  : "It reads the files in this folder on its own, and asks before it changes anything."}
-            </p>
+            <p className="hint">Ask about the flow, or say what to change. You see a change before it is applied.</p>
             <div className="agent-ideas">
               {ideas.map((idea) => (
                 <button
@@ -226,13 +228,14 @@ export function AgentPanel(props: Props) {
               ))}
             </div>
           </div>
+          )
         }
         pasted={!canvas}
         onFollowUp={followUp}
         onApprove={canvas ? undefined : (file) => void talk.approvePlan(file, folder, defaultModel)}
         onRetry={retry}
         onModel={() => setAsking("model")}
-        proposal={(file, about) =>
+        proposal={(file, about, approval) =>
           canvas ? (
             <Proposal
               file={file}
@@ -241,17 +244,20 @@ export function AgentPanel(props: Props) {
               canvas={canvas}
               folder={folder}
               browser={talk.options.browser}
+              drafts={talk.drafts}
+              onFollowUp={followUp}
               onFix={(problem) =>
                 talk.setDraft(`That change could not be applied: ${problem}. Please fix it and send the whole file again.`)
               }
             />
           ) : (
             <SuggestedAnswer
+              approval={approval}
               file={file}
               who={who.name}
               drafts={talk.drafts}
               onFollowUp={followUp}
-              onKeep={onKeep}
+              onCreate={onKeep}
             />
           )
         }
@@ -281,14 +287,16 @@ export function AgentPanel(props: Props) {
         )}
         keys={(providers) => <KeyCard providers={providers} />}
         onOpenFlow={onOpenFlow}
+        onCreate={onKeep}
         onKeep={
           onKeep
             ? () =>
-                api.jobsAsFlow().then(onKeep, (e) =>
+                api.jobsAsFlow().then((flow) => onKeep(flow), (e) =>
                   showToast({ kind: "error", text: String(e) }),
                 )
             : undefined
         }
+        onMakeFlow={canvas || elsewhere ? undefined : () => followUp(MAKE_FLOW)}
       />
 
       {elsewhere && (
@@ -301,9 +309,11 @@ export function AgentPanel(props: Props) {
         defaultModel={defaultModel}
         canvas={canvas}
         skills={skills}
+        place={props.place}
         onRemote={toggleRemote}
         onNew={() => !locked && talk.clear()}
       />
+      {home?.below}
 
       {asking === "model" && (
         <ModelChooser
@@ -319,6 +329,8 @@ export function AgentPanel(props: Props) {
       {asking === "remote" && (
         <Dialog
           title="Turn on Remote Control?"
+          icon={Smartphone}
+          about="You can then follow this conversation, and go on with it, from claude.ai and the Claude app."
           onClose={() => setAsking(null)}
           actions={
             <>
@@ -338,7 +350,6 @@ export function AgentPanel(props: Props) {
             </>
           }
         >
-          <p>You can then follow this conversation, and go on with it, from claude.ai and the Claude app.</p>
           <ul className="agent-remote-facts">
             <li>Claude stays running on this computer, so Noon has to stay open.</li>
             <li>
@@ -353,6 +364,9 @@ export function AgentPanel(props: Props) {
       {asking === "forget" && (
         <Dialog
           title="Forget past conversations?"
+          icon={Trash2}
+          tone="danger"
+          about="Noon forgets its list of past conversations, in every folder. What Claude Code keeps is not touched."
           onClose={() => setAsking(null)}
           actions={
             <>
@@ -371,9 +385,7 @@ export function AgentPanel(props: Props) {
               </button>
             </>
           }
-        >
-          <p>Noon forgets its list of past conversations, in every folder. What Claude Code keeps is not touched.</p>
-        </Dialog>
+        />
       )}
     </section>
   );

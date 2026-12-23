@@ -285,6 +285,29 @@ pub fn tool_problem(tool: &crate::ToolRef) -> Option<String> {
     if !is_commit(&tool.git_ref) {
         return Some("`ref` must be a full commit (40 letters and digits), so that everyone gets the same code".into());
     }
+    if let Some(asset) = &tool.release {
+        let plain = |s: &str| {
+            !s.is_empty()
+                && s.len() <= 180
+                && !s.contains("..")
+                && s.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"-_.+".contains(&c))
+        };
+        let name = asset.asset.to_ascii_lowercase();
+        if !plain(&asset.tag)
+            || !plain(&asset.asset)
+            || !(name.ends_with(".exe") || name.ends_with(".zip"))
+            || asset.sha256.len() != 64
+            || !asset.sha256.bytes().all(|c| c.is_ascii_hexdigit())
+            || !(1..=25 * 1024 * 1024).contains(&asset.bytes)
+            || tool.run != "./program.exe"
+            || !tool.setup.is_empty()
+        {
+            return Some(
+                "Invalid portable release. Review the asset, checksum and start command.".into(),
+            );
+        }
+    }
     if tool.setup.len() > 10 {
         return Some("more than 10 setup lines".into());
     }

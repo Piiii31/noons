@@ -343,6 +343,11 @@ fn model_in(provider: Provider, one: &Value) -> Option<ModelInfo> {
         .or_else(|| one["name"].as_str())
         .or_else(|| one.as_str())?
         .to_string();
+    // OpenRouter lists this router with tool support, but it only selects a
+    // function. It refuses ordinary assistant output and Council research.
+    if provider == Provider::OpenRouter && id.starts_with("scaledown/toolcall-") {
+        return None;
+    }
     let name = one["name"]
         .as_str()
         .filter(|name| !name.trim().is_empty())
@@ -454,7 +459,14 @@ pub fn google_models(address: &str, key: &str) -> Result<Vec<ModelInfo>, String>
 
 /// Asks Codex's app server for the models of the person's account. `out` is what it says
 /// and `into` what it is told: one JSON message to a line.
-pub fn codex_models(out: impl BufRead, mut into: impl Write) -> Result<Vec<ModelInfo>, String> {
+fn codex_session<T>(
+    out: impl BufRead,
+    mut into: impl Write,
+    query: impl FnOnce(
+        &mut dyn FnMut(Value) -> Result<(), String>,
+        &mut dyn FnMut(u64) -> Result<Value, String>,
+    ) -> Result<T, String>,
+) -> Result<T, String> {
     let mut lines = out.lines();
     let mut say = |message: Value| {
         writeln!(into, "{message}")
@@ -484,50 +496,95 @@ pub fn codex_models(out: impl BufRead, mut into: impl Write) -> Result<Vec<Model
     }}))?;
     answer(1)?;
     say(json!({"method": "initialized"}))?;
+    query(&mut say, &mut answer)
+}
 
-    let mut found = Vec::new();
-    let mut cursor: Option<String> = None;
-    for id in 2..2 + MOST_PAGES {
-        let mut params = json!({"includeHidden": false});
-        if let Some(cursor) = &cursor {
-            params["cursor"] = json!(cursor);
-        }
-        say(json!({"id": id, "method": "model/list", "params": params}))?;
-        let page = answer(id)?;
-        for one in page["data"].as_array().into_iter().flatten() {
-            if one["hidden"].as_bool() == Some(true) {
-                continue;
+pub fn codex_models(out: impl BufRead, into: impl Write) -> Result<Vec<ModelInfo>, String> {
+    codex_session(out, into, |say, answer| {
+        let mut found = Vec::new();
+        let mut cursor: Option<String> = None;
+        for id in 2..2 + MOST_PAGES {
+            let mut params = json!({"includeHidden": false});
+            if let Some(cursor) = &cursor {
+                params["cursor"] = json!(cursor);
             }
-            let Some(model) = one["model"].as_str().or_else(|| one["id"].as_str()) else {
-                continue;
-            };
-            let mut listed = named(model, one["displayName"].as_str().unwrap_or(model));
-            listed.tools = Some(true);
-            listed.takes = match one["inputModalities"].as_array() {
-                Some(kinds) => kinds
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_string)
-                    .collect(),
-                // What it means by saying nothing.
-                None => words_and_maybe_pictures(true),
-            };
-            found.push(listed);
+            say(json!({"id": id, "method": "model/list", "params": params}))?;
+            let page = answer(id)?;
+            for one in page["data"].as_array().into_iter().flatten() {
+                if one["hidden"].as_bool() == Some(true) {
+                    continue;
+                }
+                let Some(model) = one["model"].as_str().or_else(|| one["id"].as_str()) else {
+                    continue;
+                };
+                let mut listed = named(model, one["displayName"].as_str().unwrap_or(model));
+                listed.tools = Some(true);
+                listed.takes = match one["inputModalities"].as_array() {
+                    Some(kinds) => kinds
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect(),
+                    // What it means by saying nothing.
+                    None => words_and_maybe_pictures(true),
+                };
+                found.push(listed);
+            }
+            cursor = page["nextCursor"]
+                .as_str()
+                .filter(|next| !next.is_empty())
+                .map(str::to_string);
+            if cursor.is_none() {
+                break;
+            }
         }
-        cursor = page["nextCursor"]
-            .as_str()
-            .filter(|next| !next.is_empty())
-            .map(str::to_string);
-        if cursor.is_none() {
-            break;
+        Ok(found)
+    })
+}
+
+/// Check both rolling windows. An unsupported account is unknown, never
+/// treated as proof that a model works.
+pub fn codex_quota(out: impl BufRead, into: impl Write) -> Result<Option<u64>, String> {
+    codex_session(out, into, |say, answer| {
+        say(json!({"id":2,"method":"account/rateLimits/read"}))?;
+        let reply = answer(2)?;
+        let limits = reply
+            .pointer("/rateLimitsByLimitId/codex")
+            .filter(|v| v.is_object())
+            .unwrap_or(&reply["rateLimits"]);
+        if !["primary", "secondary"]
+            .iter()
+            .any(|key| limits[*key]["usedPercent"].is_number())
+        {
+            return Err("Codex did not report usage windows for this account.".into());
         }
-    }
-    Ok(found)
+        Ok(["primary", "secondary"]
+            .into_iter()
+            .filter_map(|window| {
+                let w = &limits[window];
+                (w["usedPercent"].as_f64()? >= 100.).then(|| w["resetsAt"].as_u64().unwrap_or(0))
+            })
+            .max())
+    })
+}
+
+pub fn codex_exhausted(program: &Path, wait: Duration) -> Result<Option<u64>, String> {
+    with_codex(program, wait, codex_quota)
 }
 
 /// Starts Codex's app server, asks it for its models and lets it go. One that does not
 /// answer within `wait` is stopped.
 pub fn codex_list(program: &Path, wait: Duration) -> Result<Vec<ModelInfo>, String> {
+    with_codex(program, wait, codex_models)
+}
+
+fn with_codex<T: Send + 'static>(
+    program: &Path,
+    wait: Duration,
+    query: impl FnOnce(BufReader<std::process::ChildStdout>, std::process::ChildStdin) -> Result<T, String>
+        + Send
+        + 'static,
+) -> Result<T, String> {
     let mut command = Command::new(program);
     command
         .arg("app-server")
@@ -548,7 +605,7 @@ pub fn codex_list(program: &Path, wait: Duration) -> Result<Vec<ModelInfo>, Stri
     };
     let (done, found) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let _ = done.send(codex_models(BufReader::new(out), into));
+        let _ = done.send(query(BufReader::new(out), into));
     });
     let found = found
         .recv_timeout(wait)

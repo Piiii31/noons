@@ -1,0 +1,111 @@
+name: Try it on a Mac
+
+# Only for this branch: it tries Noon's work in apps on a real Mac and keeps the pictures.
+on:
+  push:
+    branches: [try-on-a-mac]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TARGET_DIR: ${{ github.workspace }}/target
+
+jobs:
+  apps:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Real apps
+            parts: facts textedit_new textedit calculator menus kept form_facts form_noon typed hidden others
+          - name: Browsers
+            parts: facts safari chrome firefox
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: try
+      - name: Build
+        run: |
+          for one in ax probe; do
+            cp Cargo.lock mac-try/$one/
+            cargo build --manifest-path mac-try/$one/Cargo.toml
+          done
+      - name: Try
+        if: always()
+        run: bash mac-try/apps.sh ${{ matrix.parts }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ matrix.name }}
+          path: mac-try/out
+
+  certificate:
+    name: Certificate
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build
+        run: |
+          cp Cargo.lock mac-try/ax/
+          cargo build --manifest-path mac-try/ax/Cargo.toml
+      - name: Try
+        run: bash mac-try/cert.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Certificate
+          path: mac-try/out
+
+  window:
+    name: Noon's window
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: try
+      - run: npm ci
+        working-directory: app
+      - name: Build the tool that looks at windows
+        run: |
+          cp Cargo.lock mac-try/ax/
+          cargo build --manifest-path mac-try/ax/Cargo.toml
+      - name: Sign as a release does, with a certificate made here
+        continue-on-error: true
+        run: |
+          bash .github/mac-certificate.sh make "$RUNNER_TEMP/own"
+          export MAC_CERTIFICATE="$(base64 < "$RUNNER_TEMP/own/noon.p12")"
+          export MAC_CERTIFICATE_PASSWORD="$(cat "$RUNNER_TEMP/own/password.txt")"
+          bash .github/mac-certificate.sh use
+          rm -r "$RUNNER_TEMP/own"
+      - name: Build Noon
+        run: |
+          npx tauri build --debug --bundles app || {
+            echo "SIGNED IT DOES NOT BUILD"
+            unset APPLE_SIGNING_IDENTITY
+            npx tauri build --debug --bundles app
+          }
+        working-directory: app
+      - name: Try
+        if: always()
+        run: bash mac-try/window.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Noon's window
+          path: mac-try/out

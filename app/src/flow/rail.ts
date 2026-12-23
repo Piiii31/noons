@@ -14,3 +14,18 @@ export const railToggled = (choice: RailChoice, narrow: boolean): RailChoice =>
 /** A choice read back from storage; anything unknown follows the window. */
 export const choiceFrom = (raw: string | null): RailChoice =>
   raw === "open" || raw === "closed" ? raw : "auto";
+
+/** The places gone through, for the back and forward buttons. */
+export interface Trail<T> {
+  places: T[];
+  at: number;
+}
+
+/** Going somewhere new forgets what was ahead; staying where one is changes nothing. */
+export const visit = <T>(trail: Trail<T>, place: T): Trail<T> =>
+  trail.places[trail.at] === place
+    ? trail
+    : { places: [...trail.places.slice(0, trail.at + 1), place], at: trail.at + 1 };
+
+export const stepAlong = <T>(trail: Trail<T>, by: 1 | -1): Trail<T> =>
+  trail.places[trail.at + by] === undefined ? trail : { ...trail, at: trail.at + by };

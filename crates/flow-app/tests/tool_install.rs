@@ -56,6 +56,7 @@ fn hub(files: &[(&str, &str)]) -> Hub<FakeWeb> {
 
 fn tool(setup: &[&str]) -> ToolRef {
     ToolRef {
+        release: None,
         name: "leads".into(),
         repo: "o/r".into(),
         git_ref: SHA.into(),

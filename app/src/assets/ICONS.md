@@ -7,7 +7,8 @@ licensed [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), fetched
 through [Iconify](https://iconify.design). They are in `../ui/icons.tsx`.
 
 Changes from the originals: made into React components, the left-panel pictures
-drawn mirrored, and line width and "no fill" moved onto the picture itself.
+drawn mirrored, and line width and "no fill" moved onto the picture itself. The
+sound wave and the monitor beside the message box are Noon's own drawings.
 
 ## Brand logos (`logos/`)
 

@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { api, type GithubAccount, type Published } from "../api";
 import type { Flow } from "../flow/types";
 import { Dialog } from "./Dialog";
-import { Copy, ExternalLink } from "./icons";
+import { CircleCheck, Copy, ExternalLink, Globe } from "./icons";
 import { showToast } from "./kit/toasts";
 
 /** Reads out the flow as it would be published, then publishes it as a Gist. */
@@ -58,6 +58,10 @@ export function PublishDialog(props: {
     return (
       <Dialog
         title="Published to GitHub"
+        icon={CircleCheck}
+        about={`${name} is on GitHub as a ${done.public ? "public" : "secret"} Gist. ${
+          done.public ? "It is listed on your profile." : "Only people who have the link can read it."
+        }`}
         onClose={props.onClose}
         actions={
           <button type="button" className="btn btn-primary" onClick={props.onClose}>
@@ -65,13 +69,7 @@ export function PublishDialog(props: {
           </button>
         }
       >
-        <p>
-          <strong>{name}</strong> is on GitHub as a {done.public ? "public" : "secret"} Gist.{" "}
-          {done.public
-            ? "It is listed on your profile."
-            : "Only people who have the link can read it."}
-        </p>
-        <p className="mono selectable mt-2">{done.url}</p>
+        <p className="mono selectable">{done.url}</p>
         <p className="mt-2 flex flex-wrap gap-2">
           <button
             type="button"
@@ -106,6 +104,10 @@ export function PublishDialog(props: {
   return (
     <Dialog
       title="Publish to GitHub"
+      icon={Globe}
+      about={`This puts ${name} on GitHub as a Gist: one file that you can send as a link, and that anyone can paste into Noon.${
+        account ? ` It goes to the account ${account.login}.` : ""
+      }`}
       onClose={props.onClose}
       actions={
         <>
@@ -123,14 +125,8 @@ export function PublishDialog(props: {
         </>
       }
     >
-      <p>
-        This puts <strong>{name}</strong> on GitHub as a Gist: one file that you can send as a link,
-        and that anyone can paste into Noon.
-        {account && <> It goes to the account <strong>{account.login}</strong>.</>}
-      </p>
-
-      <fieldset className="mt-3 publish-choice">
-        <legend className="font-extrabold">Who can read it</legend>
+      <fieldset className="publish-choice">
+        <legend>Who can read it</legend>
         <label>
           <input type="radio" name="who" checked={!isPublic} onChange={() => setPublic(false)} />
           <span>
@@ -153,7 +149,7 @@ export function PublishDialog(props: {
         {unknown.length > 0 &&
           ` These skills have no known source, so anyone who opens it cannot install them: ${unknown.join(", ")}.`}
       </p>
-      <details className="mt-2">
+      <details className="dialog-more mt-2">
         <summary>Read exactly what will be published</summary>
         <pre className="mono selectable scroll-box" tabIndex={0} aria-label="The text that will be published">
           {text ?? "Preparing…"}

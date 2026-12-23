@@ -1,23 +1,24 @@
-import { useState } from "react";
-import { askWords, flowTool, type ChatItem } from "../flow/chat";
+import { Questions } from "./Questions";
+import { Assignments } from "./draft/Assignments";
+import { useState, type ReactNode } from "react";
+import type { Ask } from "../flow/actions";
+import { ANSWERS, asksPerson, askWords, flowTool } from "../flow/chat";
 import { draftWords, flowFileIn, followUpWords, hasWork, workSummary, type Draft, type Noun } from "../flow/draft";
 import { Answer } from "./Answer";
 import { Changes, useReplaced } from "./draft/Changes";
 import { Suggested } from "./draft/Suggested";
 import { useSuggestion, type Source, type Suggestion } from "./draft/useSuggestion";
 import { showToast } from "./kit/toasts";
-
-type Ask = Extract<ChatItem, { type: "ask" }>;
+import type { Flow } from "../flow/types";
 
 const EDITS = ["Write", "Edit", "NotebookEdit"];
 const COMMANDS = ["Bash", "PowerShell"];
 
-const ANSWERS = {
-  allowed: "Allowed",
-  denied: "Denied",
-  revised: "Sent back with changes",
-  unanswered: "Not answered",
-  elsewhere: "Answered on another device",
+/** What goes into a box on a website or in an app, and what that text is called. */
+const INTO: Record<string, [does: string, label: string]> = {
+  type: ["Type in", "What it types"],
+  add: ["Add to", "What it adds"],
+  choose: ["Choose in", "What it chooses"],
 };
 
 const words = (value: unknown) => (typeof value === "string" ? value : "");
@@ -105,7 +106,7 @@ function Detail({ ask, drawn }: { ask: Ask; drawn: Drawn }) {
       <p>
         {why} {text("name")} can go on with this chat.
         {leaves && ` It is not on this computer, so this sends this chat off your computer.`}
-        {paid && ` Each use of ${text("name")} is charged.`}
+        {paid && ` Each use of ${text("name")} is charged. This includes a short model test before switching.`}
       </p>
     );
   }
@@ -224,8 +225,33 @@ function Detail({ ask, drawn }: { ask: Ask; drawn: Drawn }) {
       />
     );
   }
-  if (ask.tool === "WebFetch") return block(text("url"), "The address");
-  if (ask.tool === "WebSearch") return block(text("query"), "The search");
+  const acts = flow === "browser_interact" || flow === "desktop_act";
+  const into = acts && INTO[text("action")];
+  if (into)
+    return (
+      <>
+        <p>
+          {into[0]} {text("name") ? <strong>{text("name")}</strong> : "a box without a name"}
+          {text("app") && `, in ${text("app")}`}
+        </p>
+        {block(text("text"), into[1])}
+      </>
+    );
+  if (acts && text("action") !== "open") return <p>{ask.summary[0]?.toUpperCase() + ask.summary.slice(1)}</p>;
+  if (ask.tool === "WebFetch" || ["browser_navigate", "browser_screenshot", "browser_interact", "browser_request_login"].includes(flow ?? ""))
+    return block(text("url"), "The address");
+  // What it sees of them is in what a yes lets it.
+  if (flow === "desktop_list_windows") return null;
+  if (["desktop_task", "desktop_observe", "desktop_launch_app"].includes(flow ?? ""))
+    return (
+      <>
+        <p>
+          The app <strong>{text("app")}</strong>
+        </p>
+        {flow === "desktop_task" && block(text("task"), "What it will do there")}
+      </>
+    );
+  if (ask.tool === "WebSearch" || flow === "browser_search") return block(text("query"), "The search");
   return block(JSON.stringify(ask.input, null, 2), "What it will be given");
 }
 
@@ -244,6 +270,8 @@ function Wants({ wants }: { wants: string[] }) {
   );
 }
 
+const once = (want: string) => want.includes("this once");
+
 /** A question from whoever answers in the chat, and afterwards what was answered. */
 export function PermissionCard(props: {
   ask: Ask;
@@ -251,6 +279,8 @@ export function PermissionCard(props: {
   who?: string;
   /** What happens once a plan is approved, in a line. */
   goesOn?: string;
+  /** What was done, in one line, to stand for the question once it is answered. */
+  line?: ReactNode;
   onAnswer: (id: string, allowed: boolean, always?: boolean) => void;
   /** A person's unsent work on suggested flows, kept while they look elsewhere. */
   drafts?: Map<string, Draft>;
@@ -258,29 +288,49 @@ export function PermissionCard(props: {
   onRevise?: (id: string, words: string) => Promise<boolean>;
   /** Says something more about a suggestion that has been answered. */
   onFollowUp?: (words: string) => void;
+  /** Opens a planned flow on the canvas, in place of having it done here. */
+  onCreate?: (flow: Flow) => void;
 }) {
   const { ask, who = "Claude", goesOn = "" } = props;
   const plan = ask.tool === "ExitPlanMode";
   const mission = ["propose_mission", "continue_mission"].includes(flowTool(ask.tool) ?? "");
-  /** Whether another model, paid by use or elsewhere, is to go on with the chat. */
+  /** Whether another model is to go on with the chat. */
   const swap = ask.tool === "switch_model";
   const wants = plan
     ? `${who} has a plan`
     : swap
       ? ask.input.leaves === true
         ? "Go on with a model outside this computer?"
-        : "Go on with a model that is paid by use?"
+        : ask.input.paid !== false
+          ? "Go on with a model that is paid by use?"
+          : "Go on with another model?"
       : `${who} wants to ${askWords(ask.tool)}`;
   const suggestion = useSuggestion(sourceOf(ask), ask.id, props.drafts);
   const { before, draft } = suggestion;
   const noun: Noun = mission ? "piece" : "step";
   // A flow written over a saved one is read beside it while the question waits.
   const planned = plan && plannedFlow(ask) !== null;
-  const overwrites = (flowTool(ask.tool) === "write_flow" && ask.input.overwrite === true) || planned;
+  const writes = flowTool(ask.tool) === "write_flow";
+  const overwrites = (writes && ask.input.overwrite === true) || planned;
+  const create = planned ? props.onCreate : undefined;
   const replaced = useReplaced(overwrites && !ask.answer && before ? before.meta.name : null);
   /** Whether the person has changed or said something that is not sent. */
   const unsent = !ask.answer && !!props.onRevise && !!before && !!draft && hasWork(before, draft);
   const [opened, setOpened] = useState(false);
+  /** The yes is called by what it does. */
+  const yes = planned
+    ? "Create and go ahead"
+    : writes
+      ? overwrites
+        ? "Apply changes"
+        : "Create flow"
+      : plan
+        ? "Approve and go ahead"
+        : mission
+          ? "Approve the mission"
+          : swap
+            ? `Use ${ask.summary}`
+            : "Allow";
 
   /** While the question waits, the changes are its answer; afterwards, the next message. */
   const send = async (changed: Draft) => {
@@ -303,11 +353,18 @@ export function PermissionCard(props: {
     picture: !ask.answer || opened,
   };
 
+  if (asksPerson(ask.tool) && Array.isArray(ask.input.questions)) {
+    return <Questions key={ask.id} who={who} input={ask.input} done={ask.answer} submitted={ask.responses}
+      submit={text => props.onRevise?.(ask.id, text) ?? Promise.resolve(false)}
+      skip={() => props.onAnswer(ask.id, false)} />;
+  }
   if (ask.answer) {
     return (
       <details className="ask-done" onToggle={(e) => e.target === e.currentTarget && setOpened(e.currentTarget.open)}>
         <summary>
-          {swap ? (
+          {props.line ? (
+            props.line
+          ) : swap ? (
             `${ANSWERS[ask.answer]}: ${askWords(ask.tool)} ${ask.summary}`
           ) : (
             <>
@@ -328,6 +385,8 @@ export function PermissionCard(props: {
         <strong>{wants}</strong>
       </p>
       <Detail ask={ask} drawn={drawn} />
+      {suggestion.assignments && <Assignments state={suggestion.assignments}
+        revise={props.onRevise ? message => void props.onRevise!(ask.id, message) : undefined} />}
       {replaced && before && <Changes before={replaced.saved} after={before} runs={replaced.runs} />}
       <Wants wants={ask.wants} />
       {mission ? (
@@ -335,7 +394,13 @@ export function PermissionCard(props: {
           Nothing else is asked while it keeps inside these. It shows on a board beside the chat.
         </p>
       ) : (
-        (swap || ask.wants.length > 0) && <p className="hint">A yes holds for the rest of this chat.</p>
+        (swap || ask.wants.length > 0) && (
+          <p className="hint">
+            {ask.wants.length > 0 && ask.wants.every(once)
+              ? "This yes is for this once. Noon asks again the next time."
+              : `A yes holds for the rest of this chat${ask.wants.some(once) ? ", but what it says is for this once is asked about again" : ""}.`}
+          </p>
+        )
       )}
       {ask.risky && (
         <p className="warn">
@@ -347,9 +412,10 @@ export function PermissionCard(props: {
       )}
       {plan && (
         <p className="hint">
-          {planned ? "Approving saves this flow in the folder. " : ""}
-          {goesOn ? `${goesOn} ` : ""}To change the plan, press Change the plan and write what to change in the box
-          below.
+          {create && "Create flow opens it in the Playground, and you run it when you want. "}
+          {planned && "Create and go ahead saves it in the folder. "}
+          {goesOn && `${goesOn} `}
+          {!planned && "To change the plan, press Change the plan and write what to change in the box below."}
         </p>
       )}
       {unsent && (
@@ -363,25 +429,26 @@ export function PermissionCard(props: {
             Send my changes
           </button>
         )}
+        {create && (
+          <button
+            type="button"
+            className={unsent ? "btn" : "btn btn-primary"}
+            disabled={!draft || suggestion.assignments?.blocked}
+            onClick={() => create(draft!.flow)}
+          >
+            Create flow
+          </button>
+        )}
         <button
           type="button"
-          className={`btn ${ask.risky ? "btn-danger" : unsent ? "" : "btn-primary"}`}
+          className={`btn ${ask.risky ? "btn-danger" : unsent || create ? "" : "btn-primary"}`}
+          disabled={suggestion.assignments?.blocked}
           onClick={() => props.onAnswer(ask.id, true)}
         >
-          {unsent
-            ? mission
-              ? "Approve it without my changes"
-              : "Save it without my changes"
-            : plan
-              ? "Approve and go ahead"
-              : mission
-                ? "Approve the mission"
-                : swap
-                  ? `Use ${ask.summary}`
-                  : "Allow"}
+          {unsent ? `${mission ? "Approve" : writes && overwrites ? "Apply" : "Create"} it without my changes` : yes}
         </button>
         <button type="button" className="btn" onClick={() => props.onAnswer(ask.id, false)}>
-          {plan ? "Change the plan" : mission ? "Not now" : swap ? "Stop here" : "Deny"}
+          {planned || writes ? "Discard" : plan ? "Change the plan" : mission ? "Not now" : swap ? "Stop here" : "Deny"}
         </button>
         {EDITS.includes(ask.tool) && !ask.risky && (
           <button type="button" className="btn btn-quiet" onClick={() => props.onAnswer(ask.id, true, true)}>

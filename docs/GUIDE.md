@@ -9,6 +9,7 @@ pictures.
 - [The desktop app in detail](#the-desktop-app-in-detail)
 - [Bring in n8n workflows](#bring-in-n8n-workflows)
 - [Other models](#other-models)
+- [Reading the web and working in apps](#reading-the-web-and-working-in-apps)
 - [Pictures, sound and files](#pictures-sound-and-files)
 - [Token saver](#token-saver)
 - [Command line](#command-line)
@@ -27,51 +28,71 @@ pictures.
 While it loads, a small window with the logo sits in the middle of the screen;
 then Noon takes its place, at full size.
 
-It opens on **New**: a chat where you say what you want done. Above it you see
-whether a model is ready and which folder it works in, and the buttons **New
-flow**, **Create with AI** and **Open a file**. Your chats are kept at the left,
-under **Recent**.
+It opens on **Home**: one box where you say what you want, with the working folder
+beside it. Under it are three ways to start (**Try an example**, which only fills
+the box, **Build a flow** and **Open a flow**) and **Continue working**: up to three
+things to go back to, a run that waits for you first. Once you send something, the
+same box sits under the conversation.
 
-The first time, it also shows a **Connect a model** card with every model you
+The menu at the left goes to **New chat**, **Playground**, **Flows**, **Skills &
+tools**, **Runs** and **Schedules**. Your chats are listed under it, by the folder
+they worked in, then **Help** and **Settings**. Everything else is under **More**, at
+the top right: File, Edit, View, Run and Help.
+
+The **Playground** has the chat at the left, the flow in the middle and the details
+of what you choose at the right. In a small window they become three tabs: **Chat**,
+**Canvas** and **Details**.
+
+While no model works yet, Home offers **Connect a model**, with every one you
 can use: Claude Code, Gemini and Codex (programs with their own sign-in), Ollama, LM Studio or another server on this computer, or a key for
 OpenAI, the Anthropic API, OpenRouter, DeepSeek, Groq or Mistral. Press one and
 it opens its own steps: install it, sign in, or paste a key, then **Test**.
-You do not need Claude Code. The card goes away once a model works and you have
-run a flow, or press **Hide**. A free key from OpenRouter, or Ollama on this
+You do not need Claude Code. What you typed stays in the box meanwhile. A free key from OpenRouter, or Ollama on this
 computer, is enough to start.
 
 In the app you can:
 
-- press **Check my setup** on **New** to see what works and what needs you: Claude
+- press **Check my setup** (More, then Help) to see what works and what needs you: Claude
   Code, your folder, other models, GitHub, and the connectors and programs of the
   open flow. Each line that needs you has a button that goes to the fix. It only
   looks, so it costs nothing;
 - tick **Try it small first** in the box that opens when you press Run. It runs a
   copy of the flow on the cheapest Claude model, with loops and debates cut short
   and a stop at $0.25. The flow itself is not changed;
-- press **Run every morning** under Results after a run that worked, to open the
+- press **Run every morning** under **Result** after a run that worked, to open the
   schedule form;
-
 - open a flow someone sent you: choose the file, drop it on the window, or paste
   it. A summary of everything it would use is shown first, and missing skills can
   be installed from there;
-- talk to Claude on the **Agent** panel, beside the flow. It works as Claude Code
+- talk to a model in the chat, on Home or beside the flow. It works as Claude Code
   does in an editor: `/` for commands
-  and skills, `@` for a file, a mode button (Manual, Accept edits, Plan mode,
-  Auto; Shift+Tab changes it), a gauge of how full the conversation is, and your
-  past conversations for that folder. Claude asks before it changes anything
-  unless you let it edit on its own;
-- on Windows, speak instead of typing: the microphone beside **Send** opens
+  and skills, `@` for a file, a mode button (**Ask me first**, **Accept edits**,
+  **Plan first**, **Approve for me**; Shift+Tab changes it), a gauge of how full the
+  conversation is, and your past conversations for that folder. Claude asks before it
+  changes anything unless you let it edit on its own;
+- choose the model and how hard it thinks with one button in the box: "Haiku 5.5 High".
+  Models without levels show their name only;
+- see on the strip above the box what the chat can use: **This computer** says whether
+  it can open web pages, work in your apps or use your Chrome, and beside it is the
+  folder it works in, or the flow that is open;
+- read the answer first: when it is done, what the chat did folds into one line, such as
+  "Worked for 30 s, 3 actions". Click it to see each action and what you allowed. Failed
+  and denied actions stay in view. **Copy answer** copies the text, and a click on a link
+  copies its full address;
+- see the model and effort Noon suggests for each step of a new flow, such as
+  "Haiku 5.5 · Low effort", before you create it;
+- on Windows, speak instead of typing: the round button with the sound wave opens
   Windows voice typing. Noon never records; Windows turns your speech into
   text under your own speech settings;
 - build a flow from ready-made steps (writing or reviewing code, searching the
   web, working with files, working in parallel, asking for your approval), or
   describe what you want, on the empty canvas or through **Create with AI**.
-  Both open a new chat in Plan mode: whichever model answers plans the steps,
+  Both open a new chat with **Plan first**: whichever model answers plans the steps,
   picks a model for each from the ones you have, splits separate work into steps
   that run side by side, and looks for skills and ready-made programs on GitHub
-  and the web when the job needs one. You see the plan first. Press **Approve and go ahead**
-  and it saves the flow and carries on;
+  and the web when the job needs one. You see the plan first. **Create flow**
+  opens it in the Playground, where you run it when you want. **Create and go
+  ahead** saves it and has it done in the chat;
 - let a step use **helper agents** for many small jobs at once. It costs more.
   They show under the step while it runs, with what each is doing, and you can
   read each one's task and answer afterwards;
@@ -80,7 +101,7 @@ In the app you can:
   (Ctrl+A, Ctrl+click, or Shift and drag a box) to move, delete or **Merge**
   them. A line hands the answer along: it writes `{{step.output}}` into the
   next step, where you can see and move it;
-- change the open flow by saying what you want different on the **Agent** panel
+- change the open flow by saying what you want different in the chat beside it
   (Ctrl+E goes to its box). You see the steps it would add, remove or change,
   and anything it newly allows, before you press **Apply changes**; Undo takes
   it back. It cannot add connectors or raise the spending limit;
@@ -89,11 +110,12 @@ In the app you can:
 - add another flow into the open one, either as steps you join yourself or as
   **one step**: a single card with the flow inside, which you connect like any
   other. Double-click it to see or change its steps;
-- star a flow to keep it under **Favorites**, on **Flows** and in the list of steps;
+- keep a flow under **Favorites**, on the Flows page: More, then File, then **Add to
+  favorites**;
 - give the canvas the room: the menu at the left folds down to its pictures (the
-  button at its foot, and it stays as you left it), the list of steps folds away,
-  and so does the panel at the right, which can be dragged wider or narrower. It
-  shows Claude, and a step's settings while you have one chosen;
+  button at its top, and it stays as you left it), the chat hides, and the details
+  close with ×. Drag the edge between two parts to size them. More, then View, then
+  **Reset layout** brings the usual widths back;
 - see the flow as boxes from **Start** to **Notify you**, or as a plain list
   that works well from the keyboard;
 - set each step's model, how much it thinks and its mode, and add skills and
@@ -105,42 +127,50 @@ In the app you can:
 - see each step's model and connectors as cards hanging under it on the canvas,
   like n8n: each says what it is for and whether it answers, and one that is not
   ready is red with a **Connect** button in the line that says what the flow
-  uses. They can be hidden under **View**. When Claude plans a flow it puts a
+  uses. They can be hidden in Settings, under **Appearance**. When Claude plans a flow it puts a
   step that asks you first before anything that sends, posts or deletes;
 - search GitHub for skills, read every file, then install them for one folder or
   for all your projects;
-- have skills found for a step: press the search button under it, or ask on the
-  **Agent** panel. A small model reads each `SKILL.md` and keeps only those that
+- have skills found for a step: press the search button under it, or ask in the
+  chat. A small model reads each `SKILL.md` and keeps only those that
   fit, instead of matching words. They appear on the step as dashed names; press
   one to read why it was picked and what to watch for. Nothing is installed
   until you approve it;
-- run a flow, follow it under **Logs**, where each running step says what it is
-  doing, pause for your approval, copy or save the answer under **Results**
-  (formatted, or as the Markdown it was written in, and in a larger window to
-  read), and look at past runs under **History**;
-- see for each step what it was given as well as what it answered;
-- after a run fails or is stopped, press **Run again from** the step: finished
+- run a flow with **Run flow**, which becomes **Stop run** meanwhile. The line under
+  the canvas says how many steps run and what waits for you. Open it for the
+  **Logs**, where each running step says what it is doing, the answer under
+  **Result** to copy or save (formatted, or as the Markdown it was written in, and in
+  a larger window to read), and past runs under **History**;
+- press a step to see how it stands, what it was given, what it answered and what it
+  cost;
+- after a run fails or is stopped, press **Resume**: finished
   steps that have not changed keep their results, so you do not pay for them
   twice. Changing an input, a permission, a connector or the folder runs every
   step again, and changes to the files in the folder are not noticed, so use
-  **Run again** when they matter;
-- open **Runs** to search and filter every past run, give one a name and a note,
-  and delete one, several or all of them;
-- find the flows you saved or opened under **Flows**: open one, search them, or
+  **Start over** when they matter;
+- search and filter every past run on the **Runs** page, give one a name and a
+  note, and delete one, several or all of them;
+- find the flows you saved or opened under **Flows**, newest first: open one, search
+  them, duplicate one (the copy opens unsaved, the original stays as it is), or
   take one off the list (the file stays on disk);
+- see on **Skills & tools** what is **Installed**, **Discover** skills on GitHub, and
+  put right what the open flow is missing under **Needs setup**;
 - answer a question that wants a picture, a PDF, a file or a folder by dropping it
   on the box in the run window, or pressing **Choose**; typing a path is still
   there behind the pencil. Files a flow makes can be saved elsewhere with **Save a
   copy**;
-- be told when a run ends: a message slides in from the top of the window, and
-  the system shows one too when Noon is not in front;
+- be told when a flow or a chat ends or needs you: a message slides in from the top of
+  the window. When Noon is not in front, a small card in a corner of the screen says it,
+  and a press on it takes you there. The card stays away during a full-screen game or a
+  presentation; then, with a screen reader, and on a Mac or Linux, the system's own
+  notification says it;
 - connect GitHub once (make a token there, paste it in Settings) and publish a
-  flow as a secret or public Gist, to send as a link. You read the exact text
+  flow from **Share** as a secret or public Gist, to send as a link. You read the exact text
   first, and the token stays in your system keychain;
-- make it run on its own (**Schedule**): every day, every week or every few
+- make it run on its own (More, then File, then **Schedule**): every day, every week or every few
   hours, after another flow ends, or when a file arrives in a folder.
 
-**One chat can build and look after several flows.** On **New**, a job with
+**One chat can build and look after several flows.** On **Home**, a job with
 several parts becomes several flows and one that calls them. Before writing one,
 Noon looks at the flows you already have. A step is only ever put on a model you
 have: asked to save any other, Noon refuses and names the closest ones. While a
@@ -163,11 +193,11 @@ saves it as a file. Skills installed through Noon are written into the file
 with the exact commit they came from, so whoever receives it can install the same
 ones.
 
-**Settings** holds the theme, text size and spacing, the working folder, Claude
-Code, GitHub and a developer mode that adds the technical settings of a flow,
-in sections you can jump between. **Help** is a page you can search: how
+**Settings** shows one section at a time: Appearance, Folders and defaults, Other
+models, Accounts, Spending, GitHub, Notifications, and Advanced and data. Its search
+box finds a setting by name and takes you to it. **Help** is a page you can search: how
 to start, answers to "How do I…", the words the app uses and the keys. On the
-Playground, the **?** above the canvas (or F1) opens a short guide to that screen
+Playground, F1 opens a short guide to that screen
 first, with a button on to the full Help. To add another Claude account, type a
 name or press a suggestion (Work, Personal) under Accounts on Settings, and the
 app starts the sign-in for you and notices when you are done. The companies you
@@ -180,14 +210,43 @@ one account.
 At the bottom of the menu, round logos show what Noon can work with: Claude Code
 first, then a logo for every other company or program that is set up and works.
 A green ring means it works; one that needs you is dimmed with a dashed ring.
-Hover a logo to see them in words, and press it to open Settings.
+Hover a logo to see them in words, and press it to open **Other models** in Settings.
 Everything can be done from the keyboard. Work that was not saved is offered
 back the next time.
+
+### Where things moved
+
+The layout changed after v0.6. Every feature is still there; this is where it went.
+
+| Before | Now |
+|---|---|
+| File, Edit, View, Run and Help along the top | **More**, at the top right |
+| **New** page, with its status buttons and cards | **Home** (**New chat** in the menu), with one box |
+| **Check my setup** on Home | More, then Help |
+| Recent runs in the menu and on Home | **Runs**; unfinished ones under **Continue working** on Home |
+| **Agent** tab at the right | The chat at the left of the canvas |
+| **Step** and **Run** tabs at the right | The details at the right: press a step, or **Run settings** |
+| List of steps at the left | **Add step** over the canvas, or Ctrl+K |
+| Favorites and templates in that list | **Flows** |
+| Star beside the flow's name | More, then File, then **Add to favorites** |
+| **?** and the light or dark button | F1 or More, then Help; More, then View, or Settings, under Appearance |
+| **Publish** at the top | **Share**, then **Publish to GitHub** |
+| **View** button over the canvas (dots, cards under steps) | The last button beside **Pan**, or Settings, under Appearance |
+| **Skills** page | **Skills & tools** |
+| Developer mode, data and about, in Settings | **Advanced and data** |
+| Opening what an **Output** step made | The same: press the step |
+| Step cards an AI made | **Add step**, in the group they belong to |
+| A flow as one step, or one called by another | **Add step**, under **Flow control** |
+| n8n workflows | The same: drop the file, paste it on Home, or More, then File |
+| Token saver | Settings, under Other models, on the card of Claude Code |
+| Remote Control | The button over the conversation |
+| Switching account at a limit | The same box when it happens; accounts are in Settings, under Accounts |
+| Missions and flows the chat starts | The same: in the chat on Home |
 
 ## Bring in n8n workflows
 
 Noon reads n8n workflow files. Drop a `.json` file, or several, on the
-window, or copy a workflow in n8n and paste it on **New**. Each one becomes a flow
+window, or copy a workflow in n8n and paste it on Home. Each one becomes a flow
 you can read, change and run.
 
 - **Open.** Free and quick, with no model. A report says, node by node, what was
@@ -214,6 +273,26 @@ terms, so check them before you share a flow made from one.
 
 ## Other models
 
+Open **Settings > Other models** and select Claude Code, Gemini or Codex, even when it already says Ready. The card shows the program location, detection source, version check and model catalog when available. Anthropic API has its own card.
+
+**Choose folder** points to the directory containing the program. **Choose file** selects the executable directly. **Detect automatically** clears the saved choice. **Refresh** checks again after an installation or sign-in. The flow's working folder is independent, under **Folders and defaults**. Windows can use standalone Codex without installing Node.js.
+
+### Model checks
+
+When Noon chooses models automatically, it screens the connected catalog and checks candidates before using them. Recent successful checks are shared for five minutes. These tests can use account quota. Codex can also report exhausted usage windows. Other providers may only report that a request has been refused.
+
+Each step of a proposed flow takes one line: its card, its model, the effort, and "Tested" when the model answered a check. What still waits for you, such as a skill to install or a model to test, stands under that line. Use **Test this model** to approve a check that could cost money or retry a failed check. You can also request an alternative. A daily limit on OpenRouter free routes pauses other free routes as well.
+
+### Review a proposed flow
+
+A proposed step can name a discovered skill, program or connector. Read its source and setup before choosing **Install and attach**. Choose **Use an alternative** to request a revision. If an installation fails, retry it from the proposal. After configuring a missing connector or credential, choose **Recheck setup**. Imported workflows show their choices in the upgrade dialog.
+
+When several reviewed tools fit, use **Choose the best match** where revision is available. If you remove the final top-level step of a flow, Noon clears the canvas notes and zones with it. Undo restores the previous board.
+
+Expand **Agents & Timeline** on a job or in Runs to review progress, model changes and recorded costs. A paused job can offer a retry, a wait or a model change. Check the destination and price before switching.
+
+### Selecting a model in a file
+
 A step uses Claude unless its model says otherwise. Put the provider and a colon
 in front of the model name:
 
@@ -230,6 +309,8 @@ A name with no prefix is Claude, so every older flow works as before.
 |---|---|---|
 | `gemini:` | Google's Gemini CLI | the CLI, installed, with a Google AI Studio key |
 | `codex:` | OpenAI's Codex CLI | the CLI, installed and signed in |
+| `agy:` | Google's Antigravity CLI | the `agy` command, installed; run it once to sign in |
+| `hermes:` | [Hermes Agent](https://github.com/NousResearch/hermes-agent) | the `hermes` command; `hermes setup` chooses the model it uses |
 | `ollama:`, `lmstudio:`, `local:` | A server on your computer (or your network) | the server running; no key |
 | `openai:`, `anthropic:`, `openrouter:`, `deepseek:`, `groq:`, `mistral:` | The provider's API | an API key |
 | `custom.<name>:` | A service you added | its address and an API key |
@@ -245,6 +326,12 @@ is not in the list shows as paid. Where a list gives no price, the model is
 counted at a high one, so your spending limits still hold. A flow that uses one
 says `custom.<name>:model`, so someone you share it with adds a service of the
 same name, or picks another model.
+
+**Antigravity CLI and Hermes Agent** are agents with tools of their own. You install them from
+their own pages, which their tiles open. In a chat they ask Noon before they act, and a yes counts
+once. In a flow nobody is asked, so what they would have asked for is refused. They do not say
+what a step cost: Noon counts nothing for it, and a spending limit does not stop them. Set one
+where you pay.
 
 Noon no longer works with OpenCode. A flow that names an `opencode:` model says so
 before it runs, and you pick another; a saved choice of one in Settings is let go.
@@ -278,16 +365,17 @@ shown as a warning. Local models cost nothing; for the others it counts tokens
 against a price list, and the spending limits above apply.
 
 Claude, Gemini and Codex search the web on their own. For these
-servers and API providers, save a free [Tavily](https://tavily.com) key under
-**Settings > Other models**. It is kept in your computer's password store.
-Noon uses the same key when it looks for skills and programs, so that it can
+servers and API providers, install Obscura in Settings, under **Web and apps**
+(see [Reading the web](#reading-the-web-and-working-in-apps)). Its free search sends
+the search words to `api.keenable.ai` and needs no key.
+Noon uses the same search when it looks for skills and programs, so that it can
 also tell you of paid services, and of programs GitHub's own search misses.
-Without the key, Claude searches the web itself when it is the model that reads
+Without Obscura, Claude searches the web itself when it is the model that reads
 them; with another model the web is not searched, and Noon says so. A search
 stops after about five minutes and keeps what it has read, so a slow model for
 searching skills, chosen in Settings, gives less than a quick one. A
 step still needs the `WebSearch` permission, and before a run Noon tells you
-which steps will work without searching if the key is missing.
+which steps will work without searching if Obscura is missing.
 
 Models are not equally good at tools, and small and free ones are often poor at
 them, so the loop helps them. A number or a list that a model wrote as text is
@@ -296,8 +384,8 @@ uses a name it does not have, is told which names work instead of failing. (The
 idea is from [Hermes Agent](https://github.com/NousResearch/hermes-agent), written
 again in Rust here; nothing of its code is used.)
 
-The chat on the Agent panel works with any of these models too. Pick one from the
-model chip under the box, which opens the window every model is chosen in. A
+The chat works with any of these models too. Pick one from the
+model button under the box, which opens the window every model is chosen in. A
 model Noon runs itself reads and searches the folder by itself, asks you
 before it changes a file, runs a command or opens a page, keeps a list of its own
 steps, can hand a wide search to a helper that only looks, and can load your skills
@@ -317,12 +405,23 @@ read what they made.
 
 **A suggested flow is shown as a canvas.** Where a model asks to save a flow or
 start a mission, the card shows its steps and lines, with the full text one press
-away. **Preview and change** opens it large: read and rewrite what each step is
+away. **Edit plan** opens it large: read and rewrite what each step is
 told, add or remove steps, draw or cut lines, pin comments to steps, and say what
 you want done with the whole of it. **Send** gives the model your changes and
 comments as a plain list, which you can read before it goes. It reworks the flow
-and asks again with a new canvas. Nothing is saved until you press **Allow**; if
-you do that with changes not sent, the button says that it leaves them out.
+and asks again with a new canvas. Nothing is saved until you press **Create
+flow**, or **Apply changes** for a flow you have already; if you do that with
+changes not sent, the button says that it leaves them out. **Discard** puts the
+suggestion away.
+
+**What was done in a chat can become a flow.** When a model on Home has read pages,
+worked in an app, changed files or used a service for you, **Make a flow** stands under
+its answer. It asks the same model to write what was done as a flow, with an input for
+what will differ next time and only the permissions it needs. It comes as a suggested
+flow: look at it, change it, and create it to run it again or to share it. If it cannot be
+drawn, **Ask Noon to fix it** sends the reason back to the model. The model is told to leave
+your private details out. Look through it all the same before you share it. After other work
+that may come up again, such as a weekly text, the model offers a flow in words.
 
 A model that cannot use tools through its server is told what there is and asks in
 words, which Noon reads in the ways small models write it. Ollama is asked for
@@ -338,9 +437,10 @@ picture or a file. So a model that is not Claude still knows about your
 connectors, can ask for one, and can say that a key is missing. When it needs a
 connector or a key it writes a small block that the app turns into a card (a
 button to find a connector, or one that opens Settings), and it never asks for a
-key in the chat. In **Plan** mode a model proposes its plan on a card with
-**Approve and go ahead** and **Change the plan**; approving moves the chat to
-**Auto**, which for a model Noon runs itself means Noon's own list of
+key in the chat. In **Plan** mode a model proposes its plan on a card. A plan in words has
+**Approve and go ahead** and **Change the plan**; one that is a flow has **Create
+flow**, **Create and go ahead**, **Edit plan** and **Discard**. Going ahead moves
+the chat to **Auto**, which for a model Noon runs itself means Noon's own list of
 safe things (reads and edits inside the folder, a few safe commands), and anything
 that deletes, sends, installs or reaches outside the folder still asks. For Gemini
 CLI and Codex CLI the plan card becomes a flow you can read first.
@@ -360,7 +460,7 @@ agreed to.
 Wherever a model is chosen, a window opens with a box to search in. Press the star
 beside a model to keep it under **Favorites**, at the top. The choice that follows
 Settings stands alone above them all. The model that searches skills for your steps
-is chosen on the Skills screen, on the skill card in the chat, or in Settings.
+is chosen on Skills & tools, under **Discover**, on the skill card in the chat, or in Settings.
 
 **What a model reads and writes** is said under its name, such as "Reads text and
 images · Writes text", where its maker or its provider's list says: OpenRouter,
@@ -388,21 +488,140 @@ window or written to a log. A key in an environment variable (`OPENAI_API_KEY`,
 `MISTRAL_API_KEY`) is used when none is saved. A server that needs a key is only
 reached over `https`, except on your own computer.
 
-Not yet tried for real: Gemini CLI and Codex CLI (written from their
-documentation and tested against stand-in programs), the installers (only on
-Windows, and never run for real in tests), any provider's live service except
-OpenRouter's free models (the others are tested against a fake server), the Remote
+Not yet tried for real: Gemini CLI, Codex CLI, Antigravity CLI and Hermes Agent (written from
+their documentation and tested against stand-in programs), the installers (only on
+Windows, and never run for real in tests), any provider's live service except OpenRouter's
+free models (the others are tested against a fake server), the Remote
 Control feature, adding a second Claude account (the window was only tried with a
 stand-in that pretends to sign in), and a model that returns a picture or a video inside its reply
 (only files a step saves are shown). Please open an issue if a provider does not
 behave. When a model call fails the run panel says what happened in plain words
 and has a **Copy details** button for the exact text, with keys removed.
 
+## Reading the web and working in apps
+
+Any model, free and local ones too, can read full web pages with a browser of Noon's
+own, also pages that a script builds. This works on Windows, macOS and Linux. Set it up once in
+Settings, under **Web and apps**:
+
+- **Obscura** is the first choice, a small browser with no window. Noon downloads one
+  fixed version (about 70 MB) from its GitHub page and checks it.
+- **Microsoft Edge** is tried once when Obscura cannot read a page, and is what a model
+  clicks and types with. It is on your computer already; Noon adds what drives it, which
+  needs Node.js.
+
+Neither uses your own browser or its sign-ins, and neither opens addresses on your
+computer or home network, except a site of your own that you allow (see below). A search goes through Obscura to the free service
+`api.keenable.ai`, and a chat tells you so before it sends your search words.
+
+**In a chat**, ask your question. Noon asks once whether the model may read public
+pages. It asks again only for an address that you did not type and that no page or search
+showed, since a page could make a model send something out through a link. Under the
+answer, **Sources** says which addresses were opened and when, which a search only listed,
+and which nobody opened. "Opened" means that Noon read the page and kept a copy, not that
+the page is right.
+
+**On a website**, a model can also open a page, press buttons, type, choose from a list and
+go back:
+
+> On example.com/contact, fill in my name and choose "Sales". Do not send it.
+
+- Noon asks once for each site, and once for each button it does not know to be harmless.
+  To send, buy, pay, publish, upload, delete or install something it asks every time, also
+  with **Approve for me**. It takes the name of the button from the page, not from what the
+  model says.
+- Noon types no passwords, card numbers or codes. When a site needs a sign-in, it opens a
+  window for you: sign in, tick "Keep me signed in" if the site offers it, and close the
+  window (on a Mac, press Cmd+Q in it). Noon is not connected to that window. The sign-in is kept for that site and that
+  folder, apart from your own browser, and a chat asks before it uses it. Settings, under
+  **Web and apps**, lists these sign-ins, each with **Forget**.
+- A site of your own on this computer, such as `localhost:3000`, can be opened after a
+  question of its own. The yes is for that address and nothing else on your computer.
+- **This computer** above the message box has **What this chat may do…**: every yes that
+  still holds, each with **Take back**. **Stop** ends the browser at once.
+- It cannot upload files, and what a page wants to download is not kept.
+- In a flow, a step that may open pages can do the same, and asks during the run. When
+  nobody is there, as in a scheduled run, the answer is no.
+
+**In a flow**, add the card **Research the web**, or turn on **Open full pages** for the
+steps. A flow file says `Browse`, or `Browse(example.com)` for one site. The sources are
+shown with the result of the run. Copies of pages stay on your computer: a flow you share
+carries what it may open, never what it read. Whoever opens it is told what to install.
+
+**In an app on your computer**, any model can read a window as text, press its buttons, choose
+from its lists and type in it, also a model that cannot see pictures. This part, with your own
+browser, works on Windows and Linux, not yet on a Mac. There is nothing to install: turn on
+**Apps on this computer** in Settings, under **Web and apps**. Then the same chat or step can read
+a page and put what it found into an app:
+
+> Read the price on example.com/keyboard and type it into Notepad.
+
+- Noon asks twice for each app: once to read it, and it says which company's model gets the
+  words, and once to use it. It also asks before it opens an app.
+- It asks before it presses a button it does not know to be harmless. To send, buy, pay,
+  publish, delete or install something, or to replace a longer text, it asks every time, and
+  shows you what is filled in. In a run nobody watches, the answer is no.
+- It types no passwords, card numbers or codes, and does not show them to the model.
+- Password managers, banking apps, terminals, file managers, the settings of your computer and
+  Noon itself are left alone.
+- Your own browser works too: "Open my Chrome and open youtube.com". Noon asks about each site
+  there. It sees only the page in front, not your other tabs or the address bar, and leaves
+  sites alone that may hold passwords or money. Keep a part of the browser's window free: a
+  browser stops a page that nobody can see.
+- It finds a button by what it is, not by its place on the screen, and looks at the window
+  again before each press. When something has changed there, it presses nothing.
+- While it works, the sides of the screen light up, a cursor marked **Noon** goes to what it
+  uses, and a small card says which app it is in. Press **Stop** on the card or in Noon to end
+  it at once.
+- Your mouse does not move. On Windows some apps take text only from the keyboard: Noon then
+  brings their window to the front, once you are not typing. When Noon's own window lies over the
+  app, it steps aside.
+- A flow names each app: `Desktop(notepad)` in the file, or **Add app** in the flow's settings.
+  With `Desktop(chrome)` its steps can open pages in your Chrome.
+- It cannot read apps that draw everything themselves, such as games, or apps that run as
+  administrator. On Windows it was tried with Google Chrome, the classic Notepad and small test
+  apps, not yet with Office or with apps from the Store.
+
+**On Linux** Noon uses the accessibility service, as screen readers do. The switch in Settings
+turns it on, and off again if it was off before. Some things are different there:
+
+- Close Chrome and open it again once after you turned this on, so that Noon can read its pages.
+- In Chrome, and in apps made with it such as VS Code, only you can type. Noon reads them, presses
+  their buttons, and asks you for the text. Firefox and most other apps take text from Noon.
+- Noon presses the shortcuts that stand in an app's own menus, such as Ctrl+S, and no others. It
+  never uses your keyboard.
+- Some lists, check boxes and menus open only with your keyboard, mostly in newer GNOME apps. Noon
+  leaves them closed, and the model asks you to choose there.
+- With Wayland no program is told where the things of another one are, so there is a light and a
+  card, but no cursor. A new window or a question that an app opens there takes your keyboard.
+  GNOME stops that after `gsettings set org.gnome.desktop.wm.preferences focus-new-windows strict`.
+- On a screen at 125 or 150 % an older GNOME, such as the one of Ubuntu 24.04, shows Noon a little
+  soft. Started with `GDK_BACKEND=wayland` it is sharp, but without the light and the card.
+- It was tried on Ubuntu 24.04 with Mousepad, GNOME Text Editor, FeatherPad, LibreOffice Writer,
+  Firefox and Chrome, not yet with KDE or with apps from Flathub.
+
+**Freefall** is a second way, on Windows only, for apps that Noon cannot read. It looks at
+pictures of the window, so it needs a model that can see them.
+[Freefall](https://github.com/walidboulanouar/freefall) is a free program made by others, and a
+preview. Its maker has not signed it, so Noon does not install it for you: get it from its
+page, install it, press **Look again** and turn it on. A model uses it when Noon's own way does
+not work, or when you ask for it.
+
+- The app has to be open already. Freefall adds text to a box. It cannot clear or replace text
+  that is there.
+- In your own browser Freefall only looks, and Noon presses and types itself, so your keyboard
+  stays yours. The pictures show the whole window, with the names of your tabs.
+- Noon says which company's model is sent the pictures. With a model on this computer they
+  stay here.
+- The line round the app is Windows' own, and says that its window is being looked at. Pressing
+  **Esc** twice ends it too.
+- What the model costs inside Freefall is not counted in the limit of a chat or a run.
+
 ## Pictures, sound and files
 
 A step's answer does not have to be text. When a step ends its answer with the
 path of a file it saved (the planner is told to ask for that), Noon shows the
-file as what it is, under the answer in **Results** and in **Runs**:
+file as what it is, under the answer in **Result** and in **Runs**:
 
 - a **picture** (png, jpg, gif, webp) with its name as the description;
 - a **sound** or a **video** (wav, mp3, ogg, mp4, webm), with controls and never
@@ -418,13 +637,13 @@ that could run (an `.exe`, a script) is never opened, only shown in its folder.
 Names and cells are always shown as plain text, never as markup. Large files are
 cut off with a note. Nothing is uploaded.
 
-To make a flow that produces pictures, say so in the box on **New**. The planner picks
+To make a flow that produces pictures, say so in the box on Home. The planner picks
 a model, connector or program that can make one, and the last step saves the file
 and says where.
 
 ## Token saver
 
-Off until you turn it on, on Settings under **Claude Code**. It is
+Off until you turn it on under **Settings > Other models > Claude Code**. It is
 [TokenEconomizer](https://github.com/microsoft/TokenEconomizer), open-source
 code from Microsoft (MIT). Noon downloads one fixed version, under 1 MB, and
 needs Python 3.10 or newer to run it.
@@ -447,6 +666,35 @@ flowagent check examples/flows/hello.md
 flowagent run examples/flows/hello.md --input topic="desktop apps"
 flowagent import workflow.json -o flow.md   # an n8n workflow, as a flow
 ```
+
+## When a model stops
+
+A model can reach its limit, stop being reachable, or be given more than it can
+read. Noon then moves to another model you connected that can do the job (one
+that uses tools, when the step needs them), and says so. One that is free, on
+your plan or on this computer takes over by itself; one that is charged by use
+asks first, and a job on this computer never leaves it unasked. The new model is
+told what was done and which flows are still going. A model at its limit is left
+alone, by the chat and by every run, until the limit lifts. When nothing else
+fits, the step stops and keeps its work, and you can wait, try again, or choose
+a model. Switch off **Move to another model by itself** in **Settings >
+Accounts** to be asked every time.
+
+## Weighing a big job with several models
+
+When a job asked in the chat has many parts and much to choose from, a few of
+your models can weigh it: each looks at one side of what was found (what is
+ready-made, what runs on this computer, keys and money, what is missing), they
+argue, and one decides. What it draws is shown on a card, with **Create flow**
+and **Create and go ahead**; nothing runs before that. It costs about 6 to 8 model calls, asks first
+when a model is charged by use, and small jobs do without it. **Settings >
+Folders and defaults** switches it off or sets how many weigh it.
+
+## Watching a flow the chat started
+
+Its card lists each step with its model and how it stands, and each opens to
+what it was asked and answered. **Open the flow** shows the same run on the
+canvas. A step stopped at a limit is answered on the card.
 
 ## Past runs and schedules
 
@@ -472,6 +720,8 @@ file in a folder while Noon is open: at most 4 flows in a chain, and 20 runs an
 hour for a folder.
 
 Run history is kept on your computer, with the inputs and every step's output.
+A run opened on the Runs page shows when each step ran, on which model, and for
+how long.
 Only the newest 500 runs are kept. Set `FLOWAGENT_DATA` to choose where.
 
 ## Skills
@@ -675,8 +925,8 @@ See [the measurements](spikes.md).
 A flow from someone else is a program that can spend your money and, with
 permissions, act on your computer.
 
-- On the Agent panel, Claude reads and searches the folder on its own,
-  read-only commands included. In Manual mode, the one it starts in, it asks
+- In the chat, Claude reads and searches the folder on its own,
+  read-only commands included. With **Ask me first**, the mode it starts in, it asks
   before it changes anything or looks outside the folder. The folder's `.claude` settings are never loaded and
   its skills are given no permissions of their own; its `CLAUDE.md` is passed on
   as notes. "Use my Claude Code setup" brings your own settings, with whatever
@@ -687,7 +937,8 @@ permissions, act on your computer.
   it on, and ends when you turn it off, start a new conversation or close the
   app.
 - Nothing runs until you confirm. The command line prints a summary of what the
-  flow uses; the app shows it when you open a flow and again before a run.
+  flow uses; the app shows it when you open a flow and again before a run. What the
+  steps may do is said in words, and **Show details** has the exact rules.
 - A safe step can only use the tools listed in `permissions` and those of its
   connectors. There is no mode that skips permission checks.
 - An auto step can do more than the flow lists, and a browser step acts on

@@ -1,9 +1,12 @@
 // What a person is told when a step runs into the limit of an account, or of the
-// money it may spend.
+// money it may spend, or when its model cannot be had or cannot take that much.
 
 import { money } from "./form";
 
-/** A step at its limit, waiting for the person to say what to do. */
+/** At its limit; not there to be had; given more than it can read. */
+export type Why = "limit" | "gone" | "long";
+
+/** A step stopped by its model, waiting for the person to say what to do. */
 export interface LimitPause {
   node: string;
   /** Seconds since 1970, when Claude said when it lifts. */
@@ -16,6 +19,14 @@ export interface LimitPause {
   until: number | null;
   /** Set when the step stopped for the money it may spend, not for an account's limit. */
   spend: Spend | null;
+  why: Why;
+}
+
+/** One line for a step whose model let it down, for the log of a run. */
+export function troubleWords(node: string, why: Why): string {
+  if (why === "gone") return `${node} cannot use its model`;
+  if (why === "long") return `${node} has more to read than its model takes`;
+  return `${node} reached a limit`;
 }
 
 /** What a step has spent, and the most it was allowed, in dollars. */

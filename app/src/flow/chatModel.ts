@@ -5,14 +5,14 @@
 
 import type { ChatMode } from "./chat";
 import { aboutWords, featuredModels, programModels, shortName, type ModelInfo } from "./modelSearch";
-import { claudeModels, modelName, supportsAuto, validEffort } from "./models";
+import { claudeModels, liveClaudeModels, modelName, supportsAuto, validEffort } from "./models";
 import { joinModel, PROVIDERS, providerInfo, splitModel, type ProviderId } from "./providers";
 
 export interface ChatModel {
   provider: ProviderId;
   /** Who answers, in the words of the panel: "Claude", "Gemini", "OpenRouter". */
   name: string;
-  /** Claude Code's own features: Auto mode, Remote Control, Chrome, the person's setup. */
+  /** Claude Code's own features: its own check of what is safe, Remote Control, Chrome, the person's setup. */
   byClaude: boolean;
   /** Gemini or Codex: a program of its own, with no plan to put to the person. */
   byProgram: boolean;
@@ -24,7 +24,7 @@ export function chatModel(model: string | undefined): ChatModel {
     provider,
     name: providerInfo(provider).label,
     byClaude: provider === "claude",
-    byProgram: provider === "gemini" || provider === "codex",
+    byProgram: provider === "agy" || provider === "hermes" || provider === "gemini" || provider === "codex",
   };
 }
 
@@ -57,7 +57,7 @@ export function chatModelGroups(
     provider: "claude",
     models: [
       one("", `As in Settings (${modelName(defaultModel)})`),
-      ...claudeModels().filter((each) => each.group === "newest" || each.id === chosen).map((each) => one(each.id, each.name)),
+      ...claudeModels().filter((each) => liveClaudeModels().length > 0 || each.group === "newest" || each.id === chosen).map((each) => one(each.id, each.name)),
     ],
   };
   const had = splitModel(chosen);
@@ -111,13 +111,13 @@ export function autoHint(model: string | undefined): string {
 export function afterPlan(model: string | undefined): string {
   if (chatModel(model).byProgram) return "";
   return chatAuto(model)
-    ? "Then it goes ahead in Auto, so it does the plan without asking about each step."
+    ? "Then it goes ahead with Approve for me, so it does the plan without asking about each step."
     : "Then it goes ahead and asks before each change.";
 }
 
 /**
  * How a chat is started for a model: what the model does not have is left out, so
- * that nothing is on that the screen does not show. A mode it cannot have is Manual.
+ * that nothing is on that the screen does not show. A mode it cannot have becomes "Ask me first".
  */
 export function chatSettings(
   model: string,

@@ -80,6 +80,8 @@ pub enum Reply {
     Deny(String),
     /// Not as it is: with what Claude is told, after which it may send it again.
     Revise(String),
+    /// JSON mapping question text to the person's submitted answer.
+    Answers(String),
 }
 
 #[derive(Debug)]
@@ -153,7 +155,7 @@ pub trait Converse: Send + Sync + 'static {
 }
 
 const TOOLS: &str =
-    "Read,Glob,Grep,Edit,Write,NotebookEdit,Bash,PowerShell,WebSearch,WebFetch,TodoWrite,ExitPlanMode";
+    "Read,Glob,Grep,Edit,Write,NotebookEdit,Bash,PowerShell,WebSearch,WebFetch,TodoWrite,ExitPlanMode,AskUserQuestion";
 
 /// `SKILL_LIMITS`, and none of Claude Code's own skills.
 const APP_SKILLS_ONLY: &str =
@@ -416,6 +418,11 @@ fn read(line: &str) -> Vec<Line> {
 fn answer(request: &str, reply: Reply, input: Value) -> Value {
     let response = match reply {
         Reply::Allow => json!({ "behavior": "allow", "updatedInput": input }),
+        Reply::Answers(text) => {
+            let mut updated = input;
+            updated["answers"] = serde_json::from_str(&text).expect("validated answers");
+            json!({ "behavior": "allow", "updatedInput": updated })
+        }
         // Claude Code has only yes and no; the words say that it is to try again.
         Reply::Deny(message) | Reply::Revise(message) => {
             json!({ "behavior": "deny", "message": message })

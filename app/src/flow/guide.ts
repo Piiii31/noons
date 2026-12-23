@@ -15,7 +15,7 @@ export const GUIDE_STEPS: GuideStep[] = [
   {
     art: "add",
     title: "Add a step",
-    say: "Press the + on the right of a step, or pick one from the list on the left. Press Ctrl+K to search the list.",
+    say: "Press the + on the right of a step, or Add step over the canvas. Ctrl+K opens the same list, ready to search.",
   },
   {
     art: "join",
@@ -25,17 +25,17 @@ export const GUIDE_STEPS: GuideStep[] = [
   {
     art: "set",
     title: "Set up a step",
-    say: "Press a step. The panel on the right sets what it does, which model it uses, and the connectors and skills it may use.",
+    say: "Press a step. Its details open beside the canvas: what it does, which model it uses, and the connectors and skills it may use.",
   },
   {
     art: "ask",
     title: "Ask the AI",
-    say: "On the Agent tab at the right, say what to change. Nothing changes until you press Apply changes.",
+    say: "In the chat beside the canvas, say what to change. Nothing changes until you press Apply changes.",
   },
   {
     art: "run",
     title: "Run it",
-    say: "Press Run flow. Read each answer under Results. The Runs page keeps every run to come back to.",
+    say: "Press Run flow. Read the answer under Result, below the canvas. The Runs page keeps every run to come back to.",
   },
 ];
 

@@ -1,3 +1,4 @@
+import { ReleaseDetails } from "./ReleaseDetails";
 import type { ToolCandidate } from "../api";
 import { setupWord } from "../flow/tools";
 import { Check } from "./fields";
@@ -35,6 +36,7 @@ export function ToolOffer(props: {
           {tool.files} files, {bytesWord(tool.bytes)}
         </span>
       </p>
+      {tool.tool.release && <ReleaseDetails release={tool.tool.release} />}
       {tool.needs.length > 0 && (
         <p className="hint selectable">It needs from you: {tool.needs.join(", ")}.</p>
       )}
@@ -49,7 +51,7 @@ export function ToolOffer(props: {
         </div>
       )}
       <div className="hint selectable">
-        It would run these lines on this computer, one at a time and without a shell, to set itself up:
+        {!tool.tool.release && "Setup commands run one at a time on this computer without a shell."}
         <ul className="tool-lines">
           {tool.setup.length === 0 && <li>Nothing: it needs no setup.</li>}
           {tool.setup.map((line) => {

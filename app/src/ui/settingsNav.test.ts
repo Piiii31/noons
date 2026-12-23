@@ -1,40 +1,27 @@
 import { describe, expect, it } from "vitest";
-import { activeSection, SECTIONS } from "./settingsNav";
+import { FINDABLE, findSettings, SECTIONS } from "./settingsNav";
 
-const tops = (...values: number[]) => values.map((top, at) => ({ id: SECTIONS[at].id, top }));
+const found = (text: string) => findSettings(text).map((one) => one.name);
 
-describe("which section the list highlights", () => {
-  it("is the last one that has reached the top of the page", () => {
-    expect(activeSection(tops(-400, -90, 300, 700))).toBe(SECTIONS[1].id);
-    expect(activeSection(tops(-1000, -800, -20, 500))).toBe(SECTIONS[2].id);
+describe("searching the settings", () => {
+  it("finds a setting by its name, and by a word a person would use for it", () => {
+    expect(found("text size")).toEqual(["Text size"]);
+    expect(found("dark")).toEqual(["Theme"]);
+    expect(found("keenable")).toEqual(["Searching the web"]);
+    expect(found("budget month")).toEqual(["Most to spend in a month"]);
   });
 
-  it("counts one that is about to arrive, so the list does not lag behind the eye", () => {
-    expect(activeSection(tops(-400, 90, 600))).toBe(SECTIONS[1].id);
+  it("finds a company by its name", () => {
+    expect(found("openrouter")).toEqual(["OpenRouter"]);
   });
 
-  it("is the first one at the top of the page", () => {
-    expect(activeSection(tops(150, 500, 900))).toBe(SECTIONS[0].id);
+  it("finds nothing for no words, and for words that are nowhere", () => {
+    expect(found("  ")).toEqual([]);
+    expect(found("zzzz")).toEqual([]);
   });
 
-  it("is the last one when the page cannot scroll further", () => {
-    expect(activeSection(tops(-900, -700, -500, -300, -100, 200, 400, 600), true)).toBe(SECTIONS[7].id);
-  });
-
-  it("names nothing when there is nothing", () => {
-    expect(activeSection([])).toBe("");
-  });
-});
-
-describe("the sections", () => {
-  it("each have a name and a different id", () => {
-    expect(new Set(SECTIONS.map((s) => s.id)).size).toBe(SECTIONS.length);
-    expect(SECTIONS.every((s) => s.name.length > 0)).toBe(true);
-    expect(SECTIONS).toHaveLength(11);
-  });
-
-  it("puts spending right after accounts", () => {
-    const ids = SECTIONS.map((s) => s.id);
-    expect(ids.indexOf("spending")).toBe(ids.indexOf("accounts") + 1);
+  it("covers every section, and lists nothing twice in one", () => {
+    expect(new Set(FINDABLE.map((one) => one.section)).size).toBe(SECTIONS.length);
+    expect(new Set(FINDABLE.map((one) => one.section + one.name)).size).toBe(FINDABLE.length);
   });
 });

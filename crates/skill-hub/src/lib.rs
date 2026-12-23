@@ -9,8 +9,8 @@ use std::io;
 
 pub use fetch::{Cached, Fetch, Web};
 pub use github::{
-    parse_source, Hub, RemoteFile, RemoteSkill, RepoHit, RepoLook, SkillFile, SkillFiles, Snapshot,
-    Source, OFFICIAL,
+    encode, parse_source, Hub, RemoteFile, RemoteSkill, RepoHit, RepoLook, SkillFile, SkillFiles,
+    Snapshot, Source, OFFICIAL,
 };
 pub use install::{install, installed, remove, Installed, Origin};
 pub use scan::{scan, Report};

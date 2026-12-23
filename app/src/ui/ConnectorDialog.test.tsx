@@ -17,7 +17,7 @@ describe("adding a connector when Claude Code does the work", () => {
     const html = shown();
     expect(at(html, "In your Claude Code")).toBeGreaterThan(-1);
     expect(at(html, "In your Claude Code")).toBeLessThan(at(html, "Ready made"));
-    expect(at(html, "Ready made")).toBeLessThan(at(html, "look one up by name"));
+    expect(at(html, "Ready made")).toBeLessThan(at(html, "Look one up by name"));
   });
 
   test("does not hide Claude Code's own list behind a button", () => {

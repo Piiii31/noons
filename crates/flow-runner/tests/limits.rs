@@ -112,11 +112,18 @@ fn the_wait_runs_to_the_reset_and_a_little_over() {
 async fn a_patient_gate_waits_until_its_cap_is_used() {
     let gate = LimitGate::patient(Duration::from_secs(140));
     let asked = |resets_at| Paused {
+        model_locked: false,
+        min_context: 0,
+        needs_tools: false,
+        needs_connectors: false,
+        needs_programs: false,
+        needs_browser: false,
         node: "a".into(),
         limit: Limit {
             resets_at,
             reason: "limit".into(),
             spend: None,
+            why: Why::Limit,
         },
         model: None,
     };
@@ -138,6 +145,8 @@ enum Turn {
     Limit { worked: bool },
     /// An error that is not a limit.
     Error(&'static str),
+    /// Ends without a result.
+    Broke(EngineError),
 }
 
 /// Stands in for Claude, following a script. After the script it answers
@@ -222,6 +231,7 @@ impl Engine for Scripted {
                 text: text.into(),
                 ..Default::default()
             }),
+            Some(Turn::Broke(error)) => Err(error),
             Some(Turn::Says(text)) => Ok(NodeResult {
                 subtype: "success".into(),
                 text: text.into(),
@@ -440,6 +450,7 @@ async fn another_account_takes_over_with_a_note_of_what_was_written() {
         vec![LimitChoice::Switch(Switch {
             account: AccountChange::Folder(other.clone()),
             model: None,
+            costs_nothing_more: false,
         })],
         |o| o.keep_sessions = true,
     )
@@ -464,6 +475,7 @@ async fn a_new_model_and_account_are_kept_for_the_steps_that_follow() {
         vec![LimitChoice::Switch(Switch {
             account: AccountChange::Folder(other.clone()),
             model: Some("sonnet".into()),
+            costs_nothing_more: false,
         })],
         |_| {},
     )
@@ -584,10 +596,12 @@ async fn going_back_to_the_own_account_is_a_switch_too() {
             LimitChoice::Switch(Switch {
                 account: AccountChange::Folder(other.clone()),
                 model: None,
+                costs_nothing_more: false,
             }),
             LimitChoice::Switch(Switch {
                 account: AccountChange::Own,
                 model: None,
+                costs_nothing_more: false,
             }),
         ],
         |_| {},
@@ -610,6 +624,7 @@ fn switch_to(model: &str) -> LimitChoice {
     LimitChoice::Switch(Switch {
         account: AccountChange::Keep,
         model: Some(model.into()),
+        costs_nothing_more: false,
     })
 }
 
@@ -699,4 +714,230 @@ async fn going_on_with_another_model_is_said() {
         })
         .collect();
     assert_eq!(said, ["opus reached its limit. Going on with vendor/free."]);
+}
+
+// ── a model that is gone, or cannot take that much ───────────────────────────
+
+fn warnings(ran: &Ran) -> Vec<&str> {
+    ran.events
+        .iter()
+        .filter_map(|event| match event {
+            RunEvent::Warning { message, .. } => Some(message.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_model_that_is_gone_or_full_is_told_from_other_failures() {
+    let why = |text: &str| trouble_of_result(&failed(text), None).map(|limit| limit.why);
+    assert_eq!(
+        why("OpenRouter has no model called vendor/x."),
+        Some(Why::Gone)
+    );
+    assert_eq!(
+        why("Could not reach Ollama at http://localhost:11434. Is it running?"),
+        Some(Why::Gone)
+    );
+    assert_eq!(
+        why("the server answered 400: maximum context length is 8192 tokens"),
+        Some(Why::Long)
+    );
+    // Too large for a minute's allowance is too long, not a limit to wait out.
+    assert_eq!(
+        why("Request too large for model (rate_limit_exceeded)"),
+        Some(Why::Long)
+    );
+    assert_eq!(why("You've hit your limit"), Some(Why::Limit));
+    assert_eq!(why("File not found"), None);
+}
+
+#[test]
+fn a_guard_or_a_time_limit_is_not_the_models_trouble() {
+    for error in [
+        EngineError::Guard("made the same `Read` call 5 times in a row".into()),
+        EngineError::Timeout(Duration::from_secs(60)),
+        EngineError::Remote("not allowed".into()),
+        // Nor is a crash nothing is known about.
+        EngineError::NoResult {
+            code: Some(1),
+            stderr: "ENOENT".into(),
+        },
+        // A program that cannot be started is this computer's matter: the step
+        // fails and says so.
+        EngineError::NotFound,
+        EngineError::Spawn(std::io::Error::other("program not found")),
+    ] {
+        assert_eq!(trouble_of_error(&error), None, "{error}");
+    }
+    // Nor are the limits a person put on the step.
+    let own = NodeResult {
+        subtype: "error_max_turns".into(),
+        ..failed("the context length")
+    };
+    assert_eq!(trouble_of_result(&own, None), None);
+}
+
+#[tokio::test]
+async fn a_model_that_cannot_be_reached_is_left_for_another() {
+    let ran = run(
+        Scripted::new([
+            Turn::Error("Could not reach OpenRouter: dns"),
+            Turn::Says("the report"),
+        ]),
+        "nodes: [{id: a, type: agent, model: 'openrouter:vendor/one', prompt: 'write the report'}]",
+        vec![switch_to("openrouter:vendor/two")],
+        |_| {},
+    )
+    .await;
+    assert_eq!(ran.report.outputs["a"], "the report");
+    assert_eq!(ran.asked.lock().unwrap()[0].limit.why, Why::Gone);
+    assert!(ran
+        .events
+        .iter()
+        .any(|e| matches!(e, RunEvent::Paused { why: Why::Gone, .. })));
+    assert_eq!(
+        warnings(&ran),
+        ["vendor/one could not be had. Going on with vendor/two."]
+    );
+    // Which model each call is made with is said before it is made.
+    let models: Vec<&str> = ran
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            RunEvent::Model { model, .. } => model.as_deref(),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(models, ["openrouter:vendor/one", "openrouter:vendor/two"]);
+}
+
+#[tokio::test]
+async fn a_model_taken_because_it_costs_nothing_more_is_said_to() {
+    let ran = run(
+        Scripted::new([Turn::Limit { worked: false }, Turn::Says("x")]),
+        "nodes: [{id: a, type: agent, model: opus, prompt: one}]",
+        vec![LimitChoice::Switch(Switch {
+            account: AccountChange::Keep,
+            model: Some("openrouter:vendor/free".into()),
+            costs_nothing_more: true,
+        })],
+        |_| {},
+    )
+    .await;
+    assert_eq!(
+        warnings(&ran),
+        ["opus reached its limit. Going on with vendor/free, which costs nothing more."]
+    );
+}
+
+#[tokio::test]
+async fn with_no_other_the_step_fails_in_the_providers_own_words() {
+    let said = "OpenRouter has no model called vendor/x.";
+    let ran = run(Scripted::new([Turn::Error(said)]), ONE, vec![], |_| {}).await;
+    assert_eq!(ran.report.failed[0].1, said);
+    assert_eq!(ran.paused(), 1);
+}
+
+#[tokio::test]
+async fn with_nobody_to_ask_a_model_that_is_gone_is_not_paused() {
+    let engine = Arc::new(Scripted::new([Turn::Error("model not found")]));
+    let (tx, mut rx) = unbounded_channel();
+    let report = run_flow(&flow(ONE), engine, RunOptions::default(), tx)
+        .await
+        .unwrap();
+    assert_eq!(report.failed[0].1, "model not found");
+    while let Some(event) = rx.recv().await {
+        assert!(!matches!(event, RunEvent::Paused { .. }), "{event:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_run_nobody_watches_does_not_wait_for_a_model_that_is_gone() {
+    let gate = LimitGate::patient(Duration::from_secs(3600));
+    for why in [Why::Gone, Why::Long] {
+        let paused = Paused {
+            model_locked: false,
+            min_context: 0,
+            needs_tools: false,
+            needs_connectors: false,
+            needs_programs: false,
+            needs_browser: false,
+            node: "a".into(),
+            limit: Limit {
+                resets_at: None,
+                reason: "no".into(),
+                spend: None,
+                why,
+            },
+            model: None,
+        };
+        assert_eq!(gate.ask(paused).await, LimitChoice::Stop);
+    }
+}
+
+#[tokio::test]
+async fn a_step_with_another_try_of_its_own_takes_that_first() {
+    let ran = run(
+        Scripted::new([Turn::Error("model not found"), Turn::Says("ok")]),
+        "nodes: [{id: a, type: agent, model: opus, on_fail: {model: haiku}, prompt: one}]",
+        vec![],
+        |_| {},
+    )
+    .await;
+    assert_eq!(ran.paused(), 0);
+    assert_eq!(ran.report.outputs["a"], "ok");
+    assert_eq!(ran.engine.seen()[1].model.as_deref(), Some("haiku"));
+}
+
+#[tokio::test]
+async fn a_guard_that_stops_a_step_is_not_paused() {
+    for error in [
+        EngineError::Guard("made the same call".into()),
+        EngineError::Timeout(Duration::from_secs(60)),
+    ] {
+        let ran = run(
+            Scripted::new([Turn::Broke(error)]),
+            ONE,
+            vec![LimitChoice::Now],
+            |_| {},
+        )
+        .await;
+        assert_eq!(ran.paused(), 0);
+        assert_eq!(ran.report.failed.len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn a_model_known_to_be_resting_is_not_called() {
+    let ran = run(
+        Scripted::new([Turn::Says("x")]),
+        "nodes: [{id: a, type: agent, model: opus, prompt: one}]",
+        vec![switch_to("openrouter:vendor/free")],
+        |o| {
+            let gate = RestingGate::new(|model| (model == Some("opus")).then_some(4_000_000_000));
+            o.resting = Some(gate);
+        },
+    )
+    .await;
+    let calls = ran.engine.seen();
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert_eq!(calls[0].model.as_deref(), Some("openrouter:vendor/free"));
+    let asked = ran.asked.lock().unwrap();
+    assert_eq!(asked[0].limit.resets_at, Some(4_000_000_000));
+    assert_eq!(asked[0].limit.why, Why::Limit);
+}
+
+#[tokio::test]
+async fn with_nobody_to_ask_a_resting_model_is_still_tried() {
+    let engine = Arc::new(Scripted::new([Turn::Says("x")]));
+    let opts = RunOptions {
+        resting: Some(RestingGate::new(|_| Some(4_000_000_000))),
+        ..Default::default()
+    };
+    let (tx, _rx) = unbounded_channel();
+    let report = run_flow(&flow(ONE), engine.clone(), opts, tx)
+        .await
+        .unwrap();
+    assert_eq!(report.outputs["a"], "x");
 }

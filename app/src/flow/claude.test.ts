@@ -16,7 +16,7 @@ describe("what the app says about Claude Code", () => {
 
   it("names the file you chose when nothing runs there", () => {
     const notice = claudeNotice({ state: "notFound" }, "D:\\tools\\claude.exe");
-    expect(notice.title).toContain("file you chose");
+    expect(notice.title).toContain("selected location");
     expect(notice.help).toContain("D:\\tools\\claude.exe");
   });
 

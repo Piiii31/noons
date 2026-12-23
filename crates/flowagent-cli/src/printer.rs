@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::io::Write;
 
-use flow_runner::{HelperNews, RunEvent};
+use flow_runner::{HelperNews, RunEvent, Why};
 
 /// Drops characters that could move the cursor, recolour or reorder text.
 /// Everything printed from a flow file or a model goes through this.
@@ -81,20 +81,27 @@ impl<W: Write> Printer<W> {
             RunEvent::Failed { node, error } => {
                 self.end(node, format!("failed: {}", clean(&error)))
             }
+            RunEvent::LeftOut { node, error } => self.end(
+                node,
+                format!("failed, and the flow went on without it: {}", clean(&error)),
+            ),
             RunEvent::Paused {
                 node,
                 resets_at,
                 reason,
+                why,
                 ..
             } => {
                 let until = match resets_at {
                     Some(at) => format!(" (it lifts at unix time {at})"),
                     None => String::new(),
                 };
-                self.text(
-                    &node,
-                    &format!("\n! at a limit: {}{until}\n", clean(&reason)),
-                );
+                let what = match why {
+                    Why::Limit => "at a limit",
+                    Why::Gone => "the model cannot be had",
+                    Why::Long => "too much for the model to read",
+                };
+                self.text(&node, &format!("\n! {what}: {}{until}\n", clean(&reason)));
             }
             RunEvent::Resumed { node } => self.text(&node, "\n(going on)\n"),
             // Passing words for a screen that can replace them, and what only
@@ -105,6 +112,7 @@ impl<W: Write> Printer<W> {
             | RunEvent::Kept(_)
             | RunEvent::Session { .. }
             | RunEvent::Spent { .. }
+            | RunEvent::Model { .. }
             | RunEvent::Fingerprint { .. } => {}
             RunEvent::Skipped(node) => self.end(node, "skipped: something before it failed".into()),
             // A loop never writes text of its own, so each round is a block that

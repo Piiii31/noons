@@ -1,0 +1,7 @@
+[["desktop_observe", {"app": "textedit"}],
+ 1,
+ ["desktop_act", {"app": "textedit", "action": "add", "control": "=<textbox", "text": "\nTea"}],
+ 6,
+ ["desktop_act", {"app": "textedit", "action": "add", "control": "=<textbox", "text": "\nThis line comes only when Stop does not work."}],
+ 6,
+ "Not stopped."]

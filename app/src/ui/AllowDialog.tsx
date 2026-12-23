@@ -1,5 +1,7 @@
-import { SWITCHES, type Group } from "../flow/permissions";
+import { GROUPS, type Group } from "../flow/permissions";
+import { Allowed } from "./Allowed";
 import { Dialog } from "./Dialog";
+import { ShieldCheck } from "./icons";
 
 /** A step card never turns on a permission by itself: it asks here first. */
 export function AllowDialog(props: {
@@ -11,10 +13,12 @@ export function AllowDialog(props: {
   onWithout: () => void;
   onAllow: () => void;
 }) {
-  const needed = SWITCHES.filter(({ group }) => props.needs.includes(group));
   return (
     <Dialog
       title={`Allow what “${props.card}” needs?`}
+      icon={ShieldCheck}
+      tone="amber"
+      about="This is a setting of the whole flow, so every step in it will be able to do this. You can turn it off again under Run settings."
       onClose={props.onCancel}
       actions={
         <>
@@ -30,15 +34,7 @@ export function AllowDialog(props: {
         </>
       }
     >
-      <p>This is a setting of the whole flow, so every step in it will be able to:</p>
-      <ul className="my-2 grid gap-1">
-        {needed.map(({ group, label, hint }) => (
-          <li key={group}>
-            <strong>{label}.</strong> {hint}
-          </li>
-        ))}
-      </ul>
-      <p className="hint">You can turn it off again under Run Settings.</p>
+      <Allowed tools={props.needs.flatMap((group) => GROUPS[group])} beyond={false} />
     </Dialog>
   );
 }

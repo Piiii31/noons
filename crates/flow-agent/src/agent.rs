@@ -80,6 +80,7 @@ pub struct AgentEngine {
     pub keys: Keys,
     /// Where a provider is, when it is not where it usually is.
     pub addresses: HashMap<Provider, String>,
+    pub program_paths: HashMap<Provider, String>,
     pub prices: Prices,
     /// Where conversations are kept, so that a step can go on after a stop.
     pub memory: Option<Memory>,
@@ -121,6 +122,7 @@ impl AgentEngine {
         Self {
             keys,
             addresses: HashMap::new(),
+            program_paths: HashMap::new(),
             prices: Prices::default(),
             memory: None,
             context_tokens: 32_000,
@@ -711,7 +713,7 @@ impl AgentEngine {
                 talk.approve();
                 "The person approved the plan. You can now change files and run commands: Write, Edit and Bash are available. Edits in the folder and commands that only look or check go ahead without asking; anything that installs, deletes or leaves the folder is asked about first. Do the plan now.".into()
             }
-            Reply::Deny(why) | Reply::Revise(why) => {
+            Reply::Deny(why) | Reply::Revise(why) | Reply::Answers(why) => {
                 let why = why.trim().trim_end_matches('.');
                 let why = if why.is_empty() {
                     String::new()
@@ -843,7 +845,13 @@ fn tools_offered(
             talk.planning(),
         ));
         if let Some(toolbox) = &talk.toolbox {
-            definitions.extend(box_definitions(toolbox.as_ref()));
+            let ours = box_definitions(toolbox.as_ref());
+            // With a real browser there, one way to read the web is enough, and it keeps copies.
+            let named = |one: &Value, name: &str| one["function"]["name"] == name;
+            if ours.iter().any(|one| named(one, "browser_navigate")) {
+                definitions.retain(|one| !named(one, "WebFetch") && !named(one, "WebSearch"));
+            }
+            definitions.extend(ours);
         }
     }
     definitions.extend(pool.definitions(rules));
@@ -891,7 +899,7 @@ pub(crate) async fn use_built_in(
                         let why = why.trim().trim_end_matches('.').to_string();
                         return denied(name, why, events, denials);
                     }
-                    Reply::Revise(words) => return words,
+                    Reply::Revise(words) | Reply::Answers(words) => return words,
                 }
             }
             tools::run(rules, name, input).await

@@ -106,6 +106,7 @@ export function ModelFinderView(props: ViewProps) {
   return (
     <Dialog
       title="Find a model"
+      icon={Search}
       wide
       onClose={props.onClose}
       actions={
@@ -218,6 +219,7 @@ export function ModelFinderView(props: ViewProps) {
               {kept.length === total ? `${total} models` : `${kept.length} of ${total} models`}
               {kept.length > MOST_SHOWN && `. Showing the first ${MOST_SHOWN}: type more of the name to narrow it down`}
             </p>
+            <div className="finder-area">
             {kept.length === 0 ? (
               <p>
                 No model fits.{" "}
@@ -244,6 +246,7 @@ export function ModelFinderView(props: ViewProps) {
                 ))}
               </ul>
             )}
+            </div>
           </>
         )}
 

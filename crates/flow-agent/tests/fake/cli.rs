@@ -7,6 +7,9 @@ use std::io::{Read, Write};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "acp") {
+        return acp();
+    }
     if args.first().is_some_and(|a| a == "app-server") {
         return app_server();
     }
@@ -170,5 +173,46 @@ fn app_server() {
         };
         let _ = writeln!(out, "{answer}");
         let _ = out.flush();
+    }
+}
+
+fn acp() {
+    use serde_json::{json, Value};
+    let mut command = None;
+    for line in std::io::stdin().lines() {
+        let input: Value = serde_json::from_str(&line.unwrap()).unwrap();
+        let result = match input["method"].as_str() {
+            Some("initialize") => {
+                json!({"protocolVersion":1,"agentCapabilities":{"loadSession":true}})
+            }
+            Some("session/new" | "session/load") => {
+                json!({"sessionId":"acp-session","configOptions":[{"id":"model","category":"model","options":[{"value":"flash","name":"Flash"}]}]})
+            }
+            Some("session/set_config_option") => {
+                assert_eq!(input["params"]["value"], "flash");
+                json!({})
+            }
+            Some("session/prompt") => {
+                command = Some(input["id"].clone());
+                println!(
+                    "{}",
+                    json!({"jsonrpc":"2.0","method":"session/request_permission","id":71,"params":{"sessionId":"acp-session","toolCall":{"title":"Synthetic write"},"options":[{"kind":"allow_once","optionId":"ok"}]}})
+                );
+                continue;
+            }
+            None => {
+                assert_eq!(input["result"]["outcome"]["outcome"], "cancelled");
+                println!(
+                    "{}",
+                    json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"acp-session","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"declined safely"}}}})
+                );
+                json!({"stopReason":"end_turn","usage":{"inputTokens":12,"outputTokens":2}})
+            }
+            _ => panic!("Unexpected request"),
+        };
+        println!(
+            "{}",
+            json!({"jsonrpc":"2.0","id":command.take().unwrap_or_else(||input["id"].clone()),"result":result})
+        );
     }
 }

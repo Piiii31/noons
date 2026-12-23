@@ -1,21 +1,23 @@
-// Draws the launch window's checks. The app calls noonChecks each time one of them ends.
+// Keep internal readiness checks in the main window's notification channel.
 window.noonChecks = function (reports) {
   var list = document.getElementById("checks");
   if (!list) return;
-  list.replaceChildren.apply(
-    list,
-    reports.map(function (report) {
-      var line = document.createElement("li");
-      line.dataset.state = report.state;
-      var title = document.createElement("span");
-      title.textContent = report.title;
-      line.append(title);
-      if (report.words) {
-        var words = document.createElement("small");
-        words.textContent = report.words;
-        line.append(words);
-      }
-      return line;
-    }),
-  );
+  var agents = reports.filter(function (report) {
+    return ["claude", "codex", "gemini", "hermes", "agy"].includes(report.id);
+  });
+  var lines = [];
+  function add(text, state) {
+    var line = document.createElement("li");
+    line.dataset.state = state;
+    line.textContent = text;
+    lines.push(line);
+  }
+  agents.forEach(function (agent) {
+    if (agent.state === "info") add(agent.title + " · " + agent.words, "info");
+    if (agent.state === "warn") add(agent.words, "warn");
+  });
+  if (agents.some(function (agent) { return agent.state === "checking"; })) {
+    add("Checking CLI versions…", "checking");
+  }
+  list.replaceChildren.apply(list, lines);
 };

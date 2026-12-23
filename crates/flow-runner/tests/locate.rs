@@ -70,3 +70,37 @@ fn a_folder_named_like_the_program_is_not_the_program() {
     fs::create_dir_all(root.path().join("home/.local/bin/claude.exe")).unwrap();
     assert!(locate_in("claude", &places(root.path()), true).is_none());
 }
+
+#[test]
+fn standalone_codex_precedes_npm_and_an_explicit_directory_is_pinned() {
+    let root = tempfile::tempdir().unwrap();
+    let native = root
+        .path()
+        .join("local/Programs/OpenAI/Codex/bin/codex.exe");
+    touch(&native);
+    touch(&root.path().join("appdata/npm/codex.cmd"));
+    assert_eq!(locate_in("codex", &places(root.path()), true), Some(native));
+    let dir = root.path().to_str().unwrap();
+    assert!(flow_runner::resolve_cli("codex", Some(dir)).is_err());
+    let file = root
+        .path()
+        .join(if cfg!(windows) { "codex.exe" } else { "codex" });
+    touch(&file);
+    assert_eq!(
+        flow_runner::resolve_cli("codex", Some(dir)).unwrap().path,
+        file
+    );
+}
+
+#[test]
+#[ignore = "checks the standalone Codex installation on this Windows computer"]
+fn installed_standalone_codex() {
+    let cli = flow_runner::resolve_cli("codex", None).unwrap();
+    println!("{:?}", cli);
+    assert!(cli.path.ends_with("Programs/OpenAI/Codex/bin/codex.exe"));
+    assert!(std::process::Command::new(cli.path)
+        .arg("--version")
+        .status()
+        .unwrap()
+        .success());
+}

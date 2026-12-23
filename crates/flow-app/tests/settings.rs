@@ -194,3 +194,26 @@ fn an_added_service_is_kept_and_what_names_one_that_is_gone_is_let_go() {
     settings.save(dir.path()).unwrap();
     assert_eq!(Settings::load(dir.path()), settings);
 }
+
+#[test]
+fn program_directory_survives_reload_and_is_used_by_engine() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir
+        .path()
+        .join(if cfg!(windows) { "codex.exe" } else { "codex" });
+    std::fs::write(&file, "").unwrap();
+    let path = dir.path().display().to_string();
+    let mut settings = Settings::default();
+    settings.program_paths.insert("codex".into(), path.clone());
+    settings.save(dir.path()).unwrap();
+    let loaded = Settings::load(dir.path());
+    assert_eq!(
+        loaded
+            .resolve_program(flow_runner::Provider::Codex)
+            .unwrap()
+            .path,
+        file
+    );
+    let engine = flow_app::providers::agent_engine(dir.path(), &loaded, flow_app::Keychain);
+    assert_eq!(engine.program_paths[&flow_runner::Provider::Codex], path);
+}

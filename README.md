@@ -25,6 +25,7 @@
 Noon turns a job you would hand to an AI into a **flow**: a few steps you can
 see, change, run again and send to anyone. A flow is one plain `.md` file. It
 runs on Claude Code, Gemini, Codex, a model on your own computer or an API key, and it stops spending when you say.
+It can read the web, use websites and work in the apps of your computer, after your yes.
 
 > **Chats are for asking. Flows are for doing the same work again, and trusting it.**
 
@@ -46,14 +47,13 @@ it tomorrow, or give it to a colleague. A flow is the job written down:
 Windows, `.dmg` for macOS, `.AppImage`, `.deb` or `.rpm` for Linux. The newest
 version is at the top.
 
-Noon has been used by hand on Windows only. The automatic tests of every version
-run on Windows, macOS and Linux, but nobody has told us yet how the macOS and
-Linux installers do.
+Noon is used by hand on Windows, and was tried on Ubuntu 24.04. The automatic
+tests of every version run on Windows, macOS and Linux, but nobody has told us yet
+how the macOS and Linux installers do.
 
-> **On Linux, use v0.6.1 or newer.** In v0.2.0 to v0.6.0, when a model that Noon
-> runs itself (such as OpenRouter or Ollama) started a command that took too
-> long, stopping it could close all your open programs, for example on
-> Ubuntu 24.04. Windows and macOS were not affected.
+> **On Linux, use v0.6.1 or newer.** In v0.2.0 to v0.6.0, when a model other than
+> Claude Code started a command that took too long, stopping it could close all your
+> open programs, for example on Ubuntu 24.04. Windows and macOS were not affected.
 
 Or build it yourself. You need [Rust](https://rustup.rs) and
 [Node.js](https://nodejs.org) 22 or newer:
@@ -74,23 +74,23 @@ Noon was called FlowAgent before v0.3. The `flowagent` command and the
 
 ## A minute to your first flow
 
-1. **Connect a model.** The first time, the page **New** shows a **Connect a
-   model** card with every model you can use. Pick one and follow its steps. You
-   do not need Claude Code: a free [OpenRouter](https://openrouter.ai) key, or
+1. **Connect a model.** While none works yet, **Home** has a **Connect a model**
+   button that shows every one you can use. Pick one and follow its steps. You do
+   not need Claude Code: a free [OpenRouter](https://openrouter.ai) key, or
    [Ollama](https://ollama.com) on your computer, is enough.
-2. **Say what you want.** Type it in the box on **New**. Noon draws the flow in
-   the chat. Press **Preview and change** to rewrite, add or remove steps.
-   Nothing is saved or run until you press **Allow**. You can also start from a
-   template, a file, or an empty canvas.
-3. **Run it.** Press **Run flow**, and tick **Try it small first** for a cheap
-   copy. When a flow needs a picture, a PDF or a file, you drop it on the box
-   instead of typing a path. Your chats are kept under **Recent**, the flows
-   you saved under **Flows**, and every answer with its cost under **Runs**.
+2. **Say what you want.** Type it in the box on **Home**, press **Build a flow**, or
+   open one with **Open a flow**. A suggested flow is drawn in the chat, and
+   **Preview and change** lets you rewrite, add or remove steps. Nothing is saved
+   or run until you say yes.
+3. **Run it.** Press **Run flow**, and tick **Try it small first** for a cheap copy.
+   When a flow needs a picture, a PDF or a file, you drop it on the box instead of
+   typing a path. The answers and their cost are kept under **Runs**, and the flows
+   you saved under **Flows**.
 
-Press **Check my setup** on **New** to see what works and what still needs you.
-Press F1 for a short guide to the screen you are on.
+If something is not ready, **Check my setup** (under **More**, then **Help**) says
+what needs you. Press F1 for a short guide to the screen you are on.
 
-![The page New: a card to connect a model, and the chat where you say what you want](docs/images/home.png)
+![Home: one box to say what you want, with the last things you worked on below](docs/images/home.png)
 
 ## What you get
 
@@ -100,19 +100,20 @@ Press F1 for a short guide to the screen you are on.
   change it or send it back with comments, and it is saved or run only after your
   yes. One chat can look after several flows, and give a big job to many small
   helpers.
+- **Do it once, keep it as a flow.** When a chat has done a job you may want again,
+  Noon offers to make a flow of it.
 - **Visual flows.** Join steps on a canvas yourself, or let an AI plan them.
 - **One file per flow.** Plain markdown: easy to read, review and share. Every
   flow you save or open is listed under **Flows**.
-- **Templates and a chat beside the canvas.** Ask an AI to explain a flow or change
-  it, and see exactly what it would add or remove before you press **Apply changes**.
+- **One window, three parts.** The chat is beside the flow, and a step's details open
+  when you press it. Ask an AI to explain or change the flow, and see exactly what it
+  would add or remove before you press **Apply changes**.
 - **Bring in n8n workflows.** Drop an n8n `.json` file and it opens as a flow, with
   the services it needs shown as connectors.
 - **An Output step, and steps an AI invents.** Add **Output** to see the result as
   what it is (text, picture, video, table, file) and save it. If no step fits, an AI
   can make a new step card with its own name and picture. The card travels inside
   the flow file, and whoever opens the flow can add it to their own list.
-
-![A chat in which Noon suggests a flow of four steps, drawn as a canvas, and waits for Allow or Deny](docs/images/chat.png)
 
 **Run them on any model**
 
@@ -130,9 +131,10 @@ Press F1 for a short guide to the screen you are on.
 
 **Trust them**
 
-- **You choose how much it does alone.** Four modes: **Manual** asks before each
-  change, **Accept edits** lets it change files, **Plan** shows a plan first, and
-  **Auto** goes ahead with what is safe.
+- **You choose how much it does alone.** **Ask me first**, **Accept edits**, **Plan
+  first**, or **Approve for me**, which goes ahead with what is safe.
+- **You can take a yes back.** **What this chat may do…** lists every yes that still
+  holds. To send, buy, pay, publish or delete, a model asks every time.
 - **Limits that do not lose work.** A limit pauses the run. Wait and carry on, try
   again, switch account or model, or stop.
 - **Spending stops.** A live meter, a warning near the limit, and a pause that
@@ -148,7 +150,33 @@ Press F1 for a short guide to the screen you are on.
   step that failed; finished steps are not paid for twice.
 - **Results that look like results.** A picture, a sound or a table is shown as one.
 
-![A finished run: every step is done, the answer is below the canvas, and it cost under one cent](docs/images/app.png)
+![A flow on the canvas, with the chat on the left and the details of a step on the right](docs/images/app.png)
+
+## Reading the web and working in your apps
+
+Any model can do this, free and local ones too. You switch it on under **Web and
+apps** in Settings, and Noon asks before a chat uses a site or an app.
+
+> Read the price on example.com/keyboard and type it into Notepad.
+
+- **Read web pages**, also those that a script builds. The answer says which pages
+  were opened.
+- **Use a website:** press, type and choose. Noon types no passwords: you sign in
+  yourself, in a window of its own.
+- **Work in your apps** in the background, while you use your mouse for something
+  else. Noon finds a button by its name, so the model does not need to see pictures.
+- **Use the Chrome you have open**, with your sign-ins, after a yes for each site.
+
+![Noon writes a shopping list in a text editor on Linux while somebody types in the window in front. The sides of the screen light up, a cursor marked Noon shows where it works, and a card has a Stop button](docs/images/apps.png)
+
+| | Windows | Linux | macOS |
+|---|---|---|---|
+| Read the web and use websites | Yes | Yes | Yes |
+| Work in your apps and your own browser | Yes | Yes | Not yet |
+| Light, cursor and card on the screen | Yes | Yes. No cursor on Wayland | Not yet |
+
+The [guide](docs/GUIDE.md#reading-the-web-and-working-in-apps) says what it asks, what
+it never does, and which apps it was tried with.
 
 ## Tools a flow can use
 
@@ -158,7 +186,12 @@ after your yes.
 | Tool | What it does |
 |---|---|
 | **Files and commands** | Reads and changes files in the folder you chose, and runs commands |
-| **Web search** | Claude, Gemini and Codex search on their own. For every other model, save a free [Tavily](https://tavily.com) key |
+| **[Obscura](https://github.com/h4ckf0r0day/obscura)** | A small browser with no window. Reads full web pages |
+| **Microsoft Edge** or **Google Chrome** | Presses and types on websites. Noon starts one of its own, apart from the browser you use |
+| **Your own Chrome or Edge** | Works on a page you have open, with your sign-ins |
+| **Apps on your computer** | Reads a window as text, presses its buttons and types |
+| **[Freefall](https://github.com/walidboulanouar/freefall)** (preview, Windows) | A second way into apps, from pictures of the window. You install it yourself |
+| **Web search** | Claude, Gemini and Codex search on their own. Every other model searches through Obscura, or with a free [Tavily](https://tavily.com) key |
 | **Connectors** (MCP servers) | GitHub, Linear, Stripe, Sentry, Context7 and a separate browser are ready to add. Any other one works too |
 | **Skills** | Found on GitHub from inside Noon. You can read every file before you install one |
 | **Programs from GitHub** | A flow can name a public program for a job. You see it and its setup first, and nothing downloads until you say |
@@ -173,11 +206,13 @@ after your yes.
 | **Claude Code** | your Claude account, no key | your Claude plan |
 | **Codex CLI** | its own sign-in | your plan there |
 | **Gemini CLI** | a Google AI Studio key | free models, or by the token |
+| **Antigravity CLI** | your own account, in the program | your plan there |
+| **Hermes Agent** | the model you set up in Hermes | what that model costs |
 | **Ollama**, **LM Studio**, any local server | nothing to sign in to | free, nothing leaves your computer |
 | **OpenAI**, **Anthropic API**, **OpenRouter**, **DeepSeek**, **Groq**, **Mistral** | a key, kept in your system keychain | by the token (OpenRouter has free models) |
 | **Any other service that speaks the OpenAI way**, added by you | its address and a key | what its own list says |
 
-![The window where you choose a model: what each one costs, reads and writes, with a star for your favorites](docs/images/models.png)
+![The window a model is chosen in, with OpenRouter models, their prices and what each can read](docs/images/models.png)
 
 > Claude is the best tried, and free models on OpenRouter were tried for real. The
 > others are written from their documentation and tested against stand-in programs
@@ -221,10 +256,11 @@ the [guide](docs/GUIDE.md#safety).
 
 Ideas we would like help with. None is promised.
 
-- Reading web pages, and working in the apps on your computer. This is being built now.
+- Working in the apps of a Mac. This is being built now.
 - Using it on macOS and Linux. The installers are built there, but we have not
   heard from anybody who tried them.
-- Trying Gemini CLI, Codex CLI and local servers for real, and fixing what that shows.
+- Trying Gemini CLI, Codex CLI, Antigravity CLI, Hermes Agent and local servers for real,
+  and fixing what that shows.
 - More example flows.
 
 ## Contributing
@@ -245,7 +281,7 @@ Where the code is:
 | `crates/flow-core` | The flow file format and its checks |
 | `crates/flow-runner` | Runs a flow on Claude Code, Gemini CLI or Codex CLI |
 | `crates/flow-agent` | Turns an API key or a local model into an agent that can use your computer |
-| `crates/flow-app` | History, schedules and drafting |
+| `crates/flow-app` | History, schedules, drafting, and the hands for websites and apps |
 | `crates/skill-hub` | Finds and installs skills |
 | `crates/flowagent-cli` | The `flowagent` command |
 | `examples/` | Flows to learn from |

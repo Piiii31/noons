@@ -11,7 +11,8 @@ import {
   type N8nNeed,
 } from "../flow/n8n";
 import type { Flow } from "../flow/types";
-import { Dialog } from "./Dialog";
+import { Dialog, Section } from "./Dialog";
+import { Workflow } from "./icons";
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
@@ -35,33 +36,31 @@ function Row(props: { workflow: N8nImported; action?: ReactNode }) {
   const { flow, report, needs } = props.workflow;
   const services = servicesOf([props.workflow]);
   return (
-    <section className="mt-4 selectable">
-      <div className="flex flex-wrap items-center gap-2">
-        <h3 className="font-extrabold">{flow.meta.name}</h3>
-        {props.action}
-      </div>
-      <p className="hint">
-        {`${plural(report.nodes, "node")} became ${plural(stepCount(flow), "step")}. `}
-        {`${report.carried.length} carried over, ${report.rewritten.length} said in words, ${report.leftOut.length} left out.`}
-      </p>
-      {services.length > 0 && <p className="mt-1">{`Needs ${services.join(", ")}`}</p>}
+    <Section
+      title={flow.meta.name}
+      about={
+        `${plural(report.nodes, "node")} became ${plural(stepCount(flow), "step")}. ` +
+        `${report.carried.length} carried over, ${report.rewritten.length} said in words, ${report.leftOut.length} left out.`
+      }
+    >
+      {services.length > 0 && <p>{`Needs ${services.join(", ")}`}</p>}
       {needs.length > 0 && (
         <p className="hint">Connect them, or let the AI look for connectors, before you run it.</p>
       )}
       {report.schedule && (
-        <p className="mt-1">
+        <p>
           {`n8n started this by itself: ${report.schedule}. `}
           Noon does not start flows by itself. After you open it, make a schedule on the Schedules page if you want
           the same.
         </p>
       )}
       {report.keysRemoved > 0 && (
-        <p className="warn mt-1">
+        <p className="warn">
           {`${plural(report.keysRemoved, "key")} ${report.keysRemoved === 1 ? "was" : "were"} found in the file and left out. `}
           Do not share the original file.
         </p>
       )}
-      <details className="mt-1">
+      <details className="dialog-more">
         <summary>What became of each node</summary>
         <Group title="Carried over" lines={report.carried} />
         <Group title="Said in words" lines={report.rewritten} />
@@ -79,7 +78,8 @@ function Row(props: { workflow: N8nImported; action?: ReactNode }) {
           </div>
         )}
       </details>
-    </section>
+      {props.action}
+    </Section>
   );
 }
 
@@ -102,8 +102,9 @@ export function N8nDialog(props: {
   return (
     <Dialog
       title={several ? `${workflows.length} n8n workflows` : (workflows[0]?.flow.meta.name ?? "n8n workflow")}
+      icon={Workflow}
+      about={`Read from ${props.source}. Nothing was run. Noon rewrote each node in words, so read the steps before you run them.`}
       onClose={props.onCancel}
-      wide
       actions={
         <>
           <button type="button" className="btn" onClick={props.onCancel}>
@@ -129,16 +130,13 @@ export function N8nDialog(props: {
         </>
       }
     >
-      <p className="hint">
-        {`Read from ${props.source}. Nothing was run. Noon rewrote each node in words, so read the steps before you run them.`}
-      </p>
       {several && (
-        <p className="hint mt-1">
+        <p className="hint mb-3">
           Putting them in one flow keeps every step side by side. You can draw the lines between them yourself.
         </p>
       )}
       {props.problems.length > 0 && (
-        <div className="bad selectable mt-2">
+        <div className="bad selectable mb-3">
           <p>These files could not be read:</p>
           <ul>
             {props.problems.map((problem, i) => (
@@ -147,27 +145,26 @@ export function N8nDialog(props: {
           </ul>
         </div>
       )}
-      <section className="mt-4">
-        <h3 className="font-extrabold">With AI</h3>
-        <p className="hint">
-          {several
-            ? "The AI joins the workflows into one flow and removes what is done twice. "
-            : "The AI keeps what this workflow is for and makes it better. "}
-          It looks for skills, programs from GitHub and connectors that do the weak steps better. You read its plan
-          before anything is installed or run. It uses the model you choose next, and what that model costs.
-        </p>
+      <Section
+        title="With AI"
+        about={`${
+          several
+            ? "The AI joins the workflows into one flow and removes what is done twice."
+            : "The AI keeps what this workflow is for and makes it better."
+        } It looks for skills, programs from GitHub and connectors that do the weak steps better. You read its plan before anything is installed or run. It uses the model you choose next, and what that model costs.`}
+      >
         <textarea
-          className="field mt-2"
+          className="field"
           aria-label="What should the result do better? (optional)"
           placeholder="What should the result do better? (optional)"
           rows={2}
           value={wish}
           onChange={(e) => setWish(e.target.value)}
         />
-        <button type="button" className="btn mt-2" onClick={() => props.onClaude(jobFor(workflows, wish))}>
+        <button type="button" className="btn" onClick={() => props.onClaude(jobFor(workflows, wish))}>
           {several ? "Mix with AI" : "Upgrade with AI"}
         </button>
-      </section>
+      </Section>
       {workflows.map((workflow, i) => (
         <Row
           key={i}

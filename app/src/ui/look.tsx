@@ -4,6 +4,8 @@ import { STEP_NAMES } from "../flow/labels";
 import type { IconProps, IconType } from "./icons";
 import type { Card, StepGroupId } from "./Palette";
 import { STEP_ICONS, STEP_TONES } from "./stepIcons";
+import { PRESETS } from "../flow/presets";
+import { CodeDuo, FilesDuo, FileTextDuo, GlobeDuo } from "./icons";
 
 /** How a step is shown: its name for its kind, its picture and its colour. */
 export interface Look {
@@ -52,6 +54,16 @@ export function cardLook(style: StepStyle): Look {
 export function lookOf(node: FlowNode, styles?: Record<string, StepStyle>): Look {
   const card = styleOf(node, styles);
   if (card) return cardLook(card);
+  if (node.type === "agent" && node.preset) {
+    const found = PRESETS.find(p => p.id === node.preset);
+    // A file can name a card there is none of.
+    const icons: Partial<Record<string, IconType>> = {code: CodeDuo, search: GlobeDuo, research: FileTextDuo, files: FilesDuo};
+    const Icon = icons[node.preset];
+    if (found && Icon) {
+      const tone = node.preset === "code" ? "rose" : node.preset === "files" ? "amber" : "lime";
+      return {name: found.name, Icon, tone, custom: false};
+    }
+  }
   return { name: STEP_NAMES[node.type], tone: STEP_TONES[node.type], Icon: STEP_ICONS[node.type], custom: false };
 }
 

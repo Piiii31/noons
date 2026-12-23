@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { askWords, chatReducer, EMPTY_CHAT, flowTool, toolTitle, type Chat, type ChatAction } from "./chat";
-import { canKeep, doingNow, isLive, type FlowJob } from "./jobs";
+import { askWords, chatReducer, didWords, EMPTY_CHAT, flowTool, type Chat, type ChatAction } from "./chat";
+import { canKeep, doingNow, isLive, runStateOf, type FlowJob, type JobStep } from "./jobs";
 import { conversationOf } from "./talks";
 
 const job = (patch: Partial<FlowJob> = {}): FlowJob => ({
@@ -73,8 +73,8 @@ describe("the tools for working with flows", () => {
   it("are told in plain words", () => {
     expect(askWords("mcp__noon__run_flow")).toBe("run a flow");
     expect(askWords("mcp__noon__write_flow")).toBe("save a new flow");
-    expect(toolTitle("mcp__noon__start_flow")).toBe("Start flow");
-    expect(toolTitle("Bash")).toBe("Bash");
+    expect(didWords("mcp__noon__start_flow")).toBe("Started the flow");
+    expect(didWords("mcp__github__create_issue")).toBe("Used github: create_issue");
   });
 });
 
@@ -87,5 +87,78 @@ describe("keeping what the model ran as one flow", () => {
   it("is not offered for a mission's pieces, which already are one flow", () => {
     expect(canKeep([job({ state: "succeeded", piece: "design" })])).toBe(false);
     expect(canKeep([job({ state: "succeeded", piece: "design" }), job({ id: "r2", state: "succeeded" })])).toBe(true);
+  });
+});
+
+const step = (id: string, patch: Partial<JobStep> = {}): JobStep => ({
+  id,
+  title: id,
+  model: null,
+  state: "waiting",
+  doing: null,
+  asked: null,
+  answer: null,
+  error: null,
+  warnings: [],
+  costUsd: 0,
+  started: null,
+  ended: null,
+  ...patch,
+});
+
+describe("a flow the chat started, followed on the canvas", () => {
+  const steps = [
+    step("wait"),
+    step("work", { state: "running", doing: "reading", asked: "find leads", started: 5 }),
+    step("held", { state: "paused" }),
+    step("done", { state: "done", answer: "three leads", costUsd: 0.2 }),
+    step("broke", { state: "failed", error: "no key" }),
+    step("left", { state: "left_out", error: "no answer" }),
+    step("passed", { state: "skipped" }),
+  ];
+
+  it("shows every step as the canvas shows one", () => {
+    const state = runStateOf(job({ steps }));
+
+    expect(state.id).toBe("r1");
+    expect(state.status).toBe("running");
+    expect(Object.keys(state.nodes)).not.toContain("wait");
+    expect(state.nodes.work).toMatchObject({ status: "running", given: "find leads", doing: "reading", runs: 1 });
+    expect(state.nodes.held).toMatchObject({ status: "running", paused: true });
+    expect(state.nodes.done).toMatchObject({ status: "done", output: "three leads", cost: 0.2 });
+    expect(state.nodes.broke).toMatchObject({ status: "failed", error: "no key" });
+    expect(state.nodes.left.status).toBe("failed");
+    expect(state.nodes.passed.status).toBe("skipped");
+  });
+
+  it("brings what waits for the person along", () => {
+    const state = runStateOf(
+      job({
+        state: "paused",
+        asks: [{ node: "held", message: "Send it?", input: "Dear all", plan: false }],
+        limits: [
+          {
+            node: "work",
+            reason: "full",
+            why: "limit",
+            model: "sonnet",
+            resetsAt: 9,
+            spend: null,
+            until: null,
+          },
+        ],
+      }),
+    );
+
+    expect(state.checkpoints).toHaveLength(1);
+    expect(state.limits).toEqual([
+      { node: "work", reason: "full", why: "limit", model: "sonnet", resetsAt: 9, spend: null, until: null },
+    ]);
+  });
+
+  it("says how a run that is over ended", () => {
+    expect(runStateOf(job({ state: "succeeded" })).status).toBe("succeeded");
+    expect(runStateOf(job({ state: "stopped" })).status).toBe("cancelled");
+    expect(runStateOf(job({ state: "failed", error: "broke" })).error).toBe("broke");
   });
 });

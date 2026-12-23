@@ -29,7 +29,7 @@ const relay: Found = {
 describe("looking a connector up in the registry", () => {
   test("offers a box, a button and says what is sent", () => {
     const html = renderToStaticMarkup(<RegistrySearch onPick={() => {}} />);
-    expect(html).toContain("Or look one up by name");
+    expect(html).toContain("Look one up by name");
     expect(html).toContain("Look it up");
     expect(html).toContain("Only the words you typed are");
     // Nothing to look for yet, so the button waits.

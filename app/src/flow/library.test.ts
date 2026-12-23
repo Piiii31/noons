@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SavedFlow } from "../api";
-import { onlyMatching } from "./library";
+import { onlyMatching, onlyNamed } from "./library";
 
 const flow = (name: string, description = "", path = `C:/flows/${name}.md`): SavedFlow => ({
   path,
@@ -31,5 +31,14 @@ describe("onlyMatching", () => {
   it("looks in the folder the file is in", () => {
     const here = [flow("A", "", "C:/work/clients/a.md"), flow("B", "", "C:/home/b.md")];
     expect(onlyMatching(here, "clients").map((one) => one.name)).toEqual(["A"]);
+  });
+});
+
+describe("onlyNamed", () => {
+  it("finds the one flow with that name, and no flow when it could be the wrong one", () => {
+    const news = flow("News");
+    expect(onlyNamed([news, flow("Mail")], "News")).toBe(news);
+    expect(onlyNamed([news, flow("News", "", "D:/other/News.md")], "News")).toBeUndefined();
+    expect(onlyNamed([{ ...news, missing: true }], "News")).toBeUndefined();
   });
 });

@@ -121,7 +121,14 @@ fn arguments_must_be_a_short_list_of_plain_text() {
 #[test]
 fn the_readme_is_there_for_a_step_to_learn_the_tool_from() {
     let dir = tempfile::tempdir().unwrap();
-    fs::write(dir.path().join("README.md"), "# Leads\nUse --city.").unwrap();
+    fs::write(
+        dir.path().join("README.md"),
+        format!(
+            "# Leads\n{}\n## Usage\nUse --city.",
+            "Overview ".repeat(5000)
+        ),
+    )
+    .unwrap();
     let mut server = cargo_server(dir.path());
     let called = ask(
         &mut server,
@@ -134,6 +141,13 @@ fn the_readme_is_there_for_a_step_to_learn_the_tool_from() {
         .unwrap()
         .contains("--city"));
 
+    assert!(
+        called["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .len()
+            < 6500
+    );
     let empty = tempfile::tempdir().unwrap();
     let mut server = cargo_server(empty.path());
     let called = ask(

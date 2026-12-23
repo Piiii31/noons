@@ -24,6 +24,26 @@ const question = heard({
   wants: [],
 });
 
+describe("how long a turn took", () => {
+  const timed = (steps: [number, ChatAction][]) =>
+    steps.reduce((chat, [second, action]) => chatReducer(chat, action, second * 1000), EMPTY_CHAT).items[0];
+
+  it("leaves out the time a person took to answer", () => {
+    const yes: ChatAction = { type: "answered", id: "a", allowed: true };
+    expect(timed([[0, said("go")], [5, question], [65, yes], [70, done()]])).toMatchObject({ took: 10 });
+    // Stopped while it still waited.
+    expect(timed([[0, said("go")], [5, question], [65, done({ stopped: true })]])).toMatchObject({ took: 5 });
+  });
+
+  it("starts anew with each message", () => {
+    const chat = ([[0, said("one")], [4, done()], [100, said("two")], [103, done()]] as [number, ChatAction][]).reduce(
+      (chat, [second, action]) => chatReducer(chat, action, second * 1000),
+      EMPTY_CHAT,
+    );
+    expect(chat.items).toMatchObject([{ took: 4 }, { took: 3 }]);
+  });
+});
+
 describe("a conversation", () => {
   it("gathers what Claude says into one answer, split by what it does", () => {
     const chat = run([
@@ -269,6 +289,15 @@ describe("when another model takes over", () => {
       text: "Sonnet reached its limit. Going on with X (free).",
     });
     expect(chat.standIn).toBe("openrouter:x:free");
+  });
+
+  it("says it is looking before anyone has taken over", () => {
+    const text = "Sonnet reached its limit. Looking for another model…";
+    const chat = run([said("hi"), heard({ kind: "looking", text })]);
+
+    expect(chat.items.at(-1)).toEqual({ type: "note", tone: "quiet", text });
+    expect(chat.standIn).toBe(null);
+    expect(chat.busy).toBe(true);
   });
 
   it("says why: gone, or a chat too long", () => {

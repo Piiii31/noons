@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Read;
 use std::path::Path;
 
 use flow_runner::skill_search_dirs;
@@ -18,12 +19,23 @@ pub fn available_skills(workdir: &Path) -> Vec<(String, String)> {
             if !flow_core::is_skill_name(&name) {
                 continue;
             }
-            if let Ok(text) = fs::read_to_string(entry.path().join("SKILL.md")) {
-                found.entry(name).or_insert_with(|| about(&text));
+            if let Some(description) = local_about(&entry.path()) {
+                found.entry(name).or_insert(description);
             }
         }
     }
     found.into_iter().collect()
+}
+
+/// Cataloging only needs front matter. Keep full file reads for security review.
+pub(crate) fn local_about(dir: &Path) -> Option<String> {
+    let mut bytes = Vec::new();
+    fs::File::open(dir.join("SKILL.md"))
+        .ok()?
+        .take(8192)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    Some(about(&String::from_utf8_lossy(&bytes)))
 }
 
 /// The `description` in the header, on one line.

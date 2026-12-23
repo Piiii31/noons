@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, try-on-a-mac]
   pull_request:
 
 permissions:
@@ -25,6 +25,15 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
+      - name: Work in an app on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y at-spi2-core dbus gir1.2-gtk-3.0 python3-gi xauth xvfb
+          dbus-run-session -- xvfb-run -a cargo test -p flow-app --test reach a_real_window -- --ignored
+      - name: Work in an app on a Mac
+        if: runner.os == 'macOS'
+        run: cargo test -p flow-app --test reach a_real_window -- --ignored
 
   app:
     name: Desktop app
@@ -44,6 +53,8 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+      - name: Check external agent notices and distribution policy
+        run: node app/check-agent-policy.mjs
       - run: npm ci
         working-directory: app
       - run: npm test

@@ -4,7 +4,7 @@ import type { ClaudeStatus } from "../flow/claude";
 import type { ConnectorState } from "../flow/connectorStatus";
 import { checkSetup, summarize, type Check, type CheckFix, type CheckTone } from "../flow/health";
 import { Dialog } from "./Dialog";
-import { CircleAlert, CircleCheck, CircleDashed } from "./icons";
+import { CircleAlert, CircleCheck, CircleDashed, ListTodo } from "./icons";
 
 interface Props {
   claude: ClaudeStatus | null;
@@ -14,6 +14,8 @@ interface Props {
   /** What the open flow uses, so a connector or program that is not ready is found before a run. */
   connectors: { name: string; state: ConnectorState | undefined }[];
   programs: ToolState[];
+  browser: boolean | null;
+  desktop: boolean | null;
   /** Asks Claude Code and the connectors again. */
   onRecheck: () => void;
   onFix: (fix: CheckFix) => void;
@@ -68,15 +70,18 @@ export function SetupCheck(props: Props) {
         providers: providers ?? [],
         connectors: props.connectors,
         programs: props.programs,
+        browser: props.browser,
+        desktop: props.desktop,
       }),
-    [props.claude, props.folder, props.folderChosen, props.github, props.connectors, props.programs, providers],
+    [props.claude, props.folder, props.folderChosen, props.github, props.connectors, props.programs, props.browser, props.desktop, providers],
   );
   const { words, problems } = summarize(checks);
 
   return (
     <Dialog
       title="Check my setup"
-      wide
+      icon={ListTodo}
+      about="This only looks. It does not start a run or use any model, so it costs nothing."
       onClose={props.onClose}
       actions={
         <>
@@ -111,9 +116,6 @@ export function SetupCheck(props: Props) {
           />
         ))}
       </ul>
-      <p className="hint mt-3">
-        This only looks. It does not start a run or use any model, so it costs nothing.
-      </p>
     </Dialog>
   );
 }

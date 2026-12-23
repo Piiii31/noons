@@ -96,12 +96,20 @@ const beside = (button: Element): Point => {
   return { x: box.right, y: box.top + box.height / 2 };
 };
 
-/** How many of a step's skills fit on its card. */
-const SHOWN_SKILLS = 2;
+/** Reserve a spot for each kind when a step has both skills and programs. */
+const SHOWN_ATTACHMENTS = 2;
 
 export function Station({ data, selected }: NodeProps<StationNode>) {
   const { node, state, note, problem, ready, bare, onAdd, onDuplicate, onRemove } = data;
   const skills = stepSkills(node);
+  const programs = node.type === "agent" ? node.tools ?? [] : [];
+  const attachments = [
+    ...skills.map(name => ({ name, kind: "Skill", icon: Box })),
+    ...programs.map(name => ({ name, kind: "Program", icon: Link2 })),
+  ];
+  const shown = skills.length && programs.length
+    ? [attachments[0], attachments[skills.length]]
+    : attachments.slice(0, SHOWN_ATTACHMENTS);
   const offered = data.onSkill ? (data.offered ?? []) : [];
   const look = data.look ?? lookOf(node);
   const Icon = look.Icon;
@@ -122,6 +130,7 @@ export function Station({ data, selected }: NodeProps<StationNode>) {
         <span className="station-name">
           <span>{node.id}</span>
         </span>
+        {node.type === "agent" && node.preset && <span className="station-detail">{look.name}</span>}
         <span className="station-detail station-said">{note ?? said}</span>
         {note === undefined && said !== kind && <span className="station-detail">{kind}</span>}
         {StateIcon && (
@@ -144,15 +153,15 @@ export function Station({ data, selected }: NodeProps<StationNode>) {
             })}
           </span>
         )}
-        {skills.length > 0 && (
-          <span className="station-marks" title={`Skills: ${skills.join(", ")}`}>
-            {skills.slice(0, SHOWN_SKILLS).map((name) => (
-              <span key={name} className="tag tag-skill">
-                <Box size={12} aria-hidden="true" />
+        {attachments.length > 0 && (
+          <span className="station-marks" title={attachments.map(({kind, name}) => kind + " · " + name).join("\n")}>
+            {shown.map(({ name, kind, icon: AttachmentIcon }) => (
+              <span key={kind + name} className="tag tag-skill" aria-label={kind + " " + name}>
+                <AttachmentIcon size={12} aria-hidden="true" />
                 <span>{name}</span>
               </span>
             ))}
-            {skills.length > SHOWN_SKILLS && <span className="tag">+{skills.length - SHOWN_SKILLS} more</span>}
+            {attachments.length > shown.length && <span className="tag">+{attachments.length - shown.length} more</span>}
           </span>
         )}
         {data.looking && (

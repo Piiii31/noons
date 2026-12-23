@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api, type ToolInfo, type ToolState } from "../api";
 import type { Flow } from "../flow/types";
 import { Dialog } from "./Dialog";
+import { Box } from "./icons";
 import { ToolPanel } from "./ToolPanel";
 
 /** Adds a program of the flow, or gives it the values it reads. */
@@ -34,7 +35,9 @@ export function ToolDialog(props: {
 
   return (
     <Dialog
-      title={`Program: ${props.name}`}
+      title={props.name}
+      icon={Box}
+      about="A program this flow carries. Its steps can run it."
       onClose={props.onClose}
       actions={
         <button type="button" className="btn btn-primary" onClick={props.onClose}>

@@ -89,6 +89,13 @@ describe("following a run", () => {
     expect(again.log.map((line) => line.text)).toEqual(["a started", "a finished", "a started again"]);
   });
 
+  it("marks a step that was left out, and says the flow goes on", () => {
+    const state = play(event("started", "a"), event("left_out", { node: "a", error: "it broke" }));
+    expect(state.nodes.a).toMatchObject({ status: "failed", error: "it broke" });
+    expect(state.status).toBe("running");
+    expect(state.log.at(-1)?.text).toBe("a failed, and the flow goes on without it");
+  });
+
   it("marks failures, skips and warnings", () => {
     const state = play(
       event("started", "a"),
@@ -255,6 +262,7 @@ describe("a limit", () => {
         model: "opus",
         until: null,
         spend: null,
+        why: "limit",
       },
     ]);
     expect(state.log.at(-1)).toMatchObject({ kind: "waiting", node: "a" });
@@ -266,6 +274,23 @@ describe("a limit", () => {
     expect(going.limits).toEqual([]);
     expect(going.nodes.a.paused).toBe(false);
     expect(going.nodes.a.status).toBe("running");
+  });
+
+  it("remembers that the model could not be had", () => {
+    const state = play(
+      event("started", "a"),
+      event("paused", { node: "a", resets_at: null, reason: "no such model", why: "gone" }),
+      { ...paused(), why: "gone" } as Update,
+    );
+    expect(state.limits[0].why).toBe("gone");
+    expect(state.log.at(-1)).toMatchObject({ text: "a cannot use its model" });
+  });
+
+  it("keeps the model a step's latest call uses, with no line for it", () => {
+    const before = play(event("started", "a"));
+    const after = apply(before, event("model", { node: "a", model: "opus" }));
+    expect(after.log).toEqual(before.log);
+    expect(after.nodes.a).toEqual({ ...before.nodes.a, model: "opus" });
   });
 
   it("is not shown twice when the report and the question both arrive", () => {
@@ -364,5 +389,28 @@ describe("a spending limit", () => {
       }),
     );
     expect(state.log.at(-1)).toMatchObject({ kind: "waiting", text: "a reached its spending limit" });
+  });
+});
+
+describe("a person's no", () => {
+  const no = (node: string, error = "rejected at the checkpoint") => event("failed", { node, error });
+  const over = { type: "done", run: "r1", status: "failed", cost_usd: 0.1, error: null } as Update;
+
+  it("stops the run where it was said, and is not told as a failure", () => {
+    const state = play(event("started", "ok"), no("ok"), over);
+    expect(state).toMatchObject({ status: "cancelled", declined: "ok" });
+    expect(state.nodes.ok).toMatchObject({ status: "stopped", error: undefined });
+    expect(state.log.map((line) => line.text)).toEqual(["ok started", "ok was declined", "The run was stopped"]);
+  });
+
+  it("holds for a plan, and for a step inside a Repeat", () => {
+    expect(play(event("started", "write"), no("write", "the plan was rejected"), over).declined).toBe("write");
+    const inside = play(event("started", "ok"), no("ok"), no("again", "`ok` failed inside the loop: rejected at the checkpoint"), over);
+    expect(inside).toMatchObject({ status: "cancelled", declined: "ok" });
+  });
+
+  it("does not hide another step that did fail", () => {
+    const state = play(event("started", "a"), event("failed", { node: "a", error: "broke" }), no("ok"), over);
+    expect(state.status).toBe("failed");
   });
 });

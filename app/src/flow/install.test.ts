@@ -21,8 +21,10 @@ describe("the lines an install prints", () => {
 });
 
 describe("which install a provider's card offers", () => {
-  it("knows the three that are installed from a card", () => {
+  it("offers installers and official setup guides on program cards", () => {
     expect(installFor("gemini")).toBe("gemini");
+    expect(installFor("hermes")).toBe("hermes");
+    expect(installFor("agy")).toBe("agy");
     expect(installFor("codex")).toBe("codex");
     expect(installFor("ollama")).toBe("ollama");
     expect(installFor("openai")).toBeNull();

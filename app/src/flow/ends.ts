@@ -1,7 +1,7 @@
 // The boxes a flow is drawn between. They are on the canvas only: no flow file
 // has them, and nothing can delete them or connect to them.
 
-import { COLUMN, parseEdge } from "./graph";
+import { COLUMN, parseEdge, ROW } from "./graph";
 import type { Graph } from "./types";
 
 // `~` is not allowed in a step's name, so no step can be mistaken for these.
@@ -23,10 +23,15 @@ export function ends(
   const level = (these: string[]) =>
     these.reduce((sum, id) => sum + places[id].y, 0) / these.length;
   const across = ids.map((id) => places[id].x);
+  const after = { x: Math.max(...last.map((id) => places[id].x)) + COLUMN, y: level(last) };
+  const taken = ids.some(
+    (id) => Math.abs(places[id].x - after.x) < COLUMN && Math.abs(places[id].y - after.y) < ROW,
+  );
 
   return {
     start: { x: Math.min(...across) - COLUMN, y: level(first) },
-    notify: { x: Math.max(...across) + COLUMN, y: level(last) },
+    // Beside the last step, which is not the furthest right when the flow goes on in a next row.
+    notify: taken ? { ...after, x: Math.max(...across) + COLUMN } : after,
     edges: [
       ...first.map((id): [string, string] => [START, id]),
       ...last.map((id): [string, string] => [id, NOTIFY]),

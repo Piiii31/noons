@@ -1,7 +1,7 @@
 import { GUIDE_KEYS, GUIDE_STEPS, type GuideArt } from "../flow/guide";
 import { SHORTCUTS } from "../flow/shortcuts";
 import { Dialog } from "./Dialog";
-import { Link2, Play, Plus, SlidersHorizontal, Sparkles, type IconType } from "./icons";
+import { CircleHelp, Link2, Play, Plus, SlidersHorizontal, Sparkles, type IconType } from "./icons";
 
 const ART: Record<GuideArt, [IconType, "lime" | "rose" | "amber"]> = {
   add: [Plus, "lime"],
@@ -11,12 +11,14 @@ const ART: Record<GuideArt, [IconType, "lime" | "rose" | "amber"]> = {
   run: [Play, "lime"],
 };
 
-/** A short walk through the Playground, opened from the question mark above it. */
+/** A short walk through the Playground, opened with F1. */
 export function FlowGuide(props: { onClose: () => void; onFullHelp: () => void }) {
   const keys = GUIDE_KEYS.flatMap((name) => SHORTCUTS.filter((each) => each.name === name));
   return (
     <Dialog
       title="How this screen works"
+      icon={CircleHelp}
+      about="A flow is a list of jobs for an AI model. You draw the jobs in order, then press Run."
       onClose={props.onClose}
       actions={
         <>
@@ -29,9 +31,6 @@ export function FlowGuide(props: { onClose: () => void; onFullHelp: () => void }
         </>
       }
     >
-      <p className="hint guide-lead">
-        A flow is a list of jobs for an AI model. You draw the jobs in order, then press Run.
-      </p>
       <ol className="guide-steps">
         {GUIDE_STEPS.map((step, at) => {
           const [Icon, tone] = ART[step.art];

@@ -591,6 +591,7 @@ fn only_what_is_set_up_is_offered() {
     use flow_app::providers::ProviderStatus;
 
     let server = |id: &str, needs_key: bool, has_key: bool| ProviderStatus {
+        detection: Default::default(),
         id: id.into(),
         reach: "server",
         installed: None,
@@ -681,7 +682,7 @@ async fn with_no_way_to_search_the_web_that_is_said_and_how_to_get_one() {
         .unwrap();
 
     assert!(answer.contains("The web was not searched"), "{answer}");
-    assert!(answer.contains("Tavily"), "{answer}");
+    assert!(answer.contains("Obscura"), "{answer}");
 }
 
 #[test]
@@ -692,6 +693,7 @@ fn an_added_services_models_can_be_picked_and_are_paid_by_use() {
     let added = flow_runner::Provider::from_id("custom.inferway").unwrap();
     let connected = Connected {
         statuses: vec![ProviderStatus {
+            detection: Default::default(),
             id: "custom.inferway".into(),
             reach: "server",
             installed: None,
@@ -732,4 +734,466 @@ fn an_added_services_models_can_be_picked_and_are_paid_by_use() {
         .problem("custom.elsewhere:a/b")
         .unwrap()
         .contains("not set up"));
+}
+
+fn proposed(bindings: &str) -> flow_core::Flow {
+    flow_core::parse(&format!("---\nflowagent: 1\nname: Shops\nbindings:\n  lookup: {bindings}\n---\n\x60\x60\x60flow\nnodes:\n  - {{ id: lookup, type: agent, prompt: Find shops }}\n  - {{ id: confirm, type: checkpoint, message: Review results }}\nedges: [lookup -> confirm]\n\x60\x60\x60\n")).unwrap()
+}
+
+#[tokio::test]
+async fn review_installs_exact_revisions_and_persists_both_assignments() {
+    let bench = bench(with_program(web()));
+    let (tools, _) = bench.tools(true);
+    tools
+        .call("find_skills", needs("write the news"))
+        .await
+        .unwrap();
+    tools
+        .call("find_programs", needs("find shops"))
+        .await
+        .unwrap();
+    let reads = *bench.reads.lock().unwrap();
+    tools
+        .call("find_programs", needs("find shops"))
+        .await
+        .unwrap();
+    assert_eq!(*bench.reads.lock().unwrap(), reads);
+    let proposal = proposed(&format!(
+        "{{card: search, skills: [{NEWS}], programs: [o/shops]}}"
+    ));
+    let folder = bench.folder.path();
+    let review = bench
+        .conductor
+        .review_flow(folder, proposal.clone(), None)
+        .unwrap();
+    assert_eq!(review.assignments.iter().filter(|a| a.pending).count(), 2);
+    assert!(review.ready().is_err());
+    let review = bench
+        .conductor
+        .review_flow(folder, proposal.clone(), None)
+        .unwrap();
+    let answer = format!(
+        "Here is the proposal.\n{}",
+        flow_core::to_markdown(&proposal).unwrap()
+    );
+    let mut base = proposal.clone();
+    base.meta.permissions = vec!["WebFetch".into(), "WebSearch".into()];
+    let preview = bench
+        .conductor
+        .review_answer(folder, &answer, Some(&base))
+        .unwrap();
+    let previous = preview.assignments.into_iter().find(|a| a.pending).unwrap();
+    base.meta.description = "Edited since preview".into();
+    assert!(bench
+        .conductor
+        .install_assignment(folder, &answer, Some(&base), previous)
+        .await
+        .unwrap_err()
+        .contains("changed"));
+    for assignment in review.assignments.into_iter().filter(|a| a.pending) {
+        let mut stale = assignment.clone();
+        stale.revision = "changed".into();
+        assert!(bench
+            .conductor
+            .install_assignment(folder, &answer, None, stale)
+            .await
+            .is_err());
+        bench
+            .conductor
+            .install_assignment(folder, &answer, None, assignment)
+            .await
+            .unwrap();
+    }
+    bench.conductor.reset();
+    let flow = bench
+        .conductor
+        .review_flow(folder, proposal, None)
+        .unwrap()
+        .ready()
+        .unwrap();
+    assert!(flow.meta.bindings.is_empty());
+    assert!(flow.meta.permissions.contains(&"WebSearch".into()));
+    assert_eq!(flow.meta.requires.skills.len(), 1);
+    assert_eq!(flow.meta.requires.tools.len(), 1);
+    let file = folder.join("saved.md");
+    flow_app::write_flow(&file, &flow).unwrap();
+    let saved = flow_app::read_flow(&file).unwrap();
+    assert_eq!(saved, flow);
+    let flow_core::NodeKind::Agent(agent) = &saved.graph.nodes[0].kind else {
+        panic!()
+    };
+    assert_eq!(agent.skills, ["zz-news-writing"]);
+    assert_eq!(agent.tools, [saved.meta.requires.tools[0].name.clone()]);
+    assert!(flow_core::validate(&saved).is_ok());
+}
+
+#[test]
+fn a_research_card_may_open_pages_and_nothing_more() {
+    let bench = bench(web());
+    let look = |flow| {
+        let review = bench.conductor.review_flow(bench.folder.path(), flow, None);
+        review.unwrap().ready().unwrap()
+    };
+    let mut flow = proposed("{card: research}");
+    let flow_core::NodeKind::Agent(agent) = &mut flow.graph.nodes[0].kind else {
+        panic!()
+    };
+    // Words that would make any other step a search.
+    agent.prompt = "Research the web for shops".into();
+    let done = look(flow.clone());
+    assert_eq!(done.meta.permissions, ["Browse"]);
+    let flow_core::NodeKind::Agent(agent) = &done.graph.nodes[0].kind else {
+        panic!()
+    };
+    assert_eq!(agent.preset.as_deref(), Some("research"));
+    // A site the author chose is not widened.
+    flow.meta.permissions = vec!["Browse(shop.example)".into()];
+    assert_eq!(look(flow).meta.permissions, ["Browse(shop.example)"]);
+}
+
+#[test]
+fn generated_steps_cannot_fake_native_controls_or_target_deleted_nodes() {
+    let bench = bench(web());
+    for card in ["parallel", "debate", "approval", "loop", "flow"] {
+        let flow = proposed(&format!("{{card: {card}}}"));
+        let error = bench
+            .conductor
+            .review_flow(bench.folder.path(), flow, None)
+            .unwrap_err();
+        assert!(error.contains("native"), "{error}");
+    }
+    let mut stale = proposed("{card: files}");
+    stale.graph.nodes.remove(0);
+    assert!(bench
+        .conductor
+        .review_flow(bench.folder.path(), stale, None)
+        .is_err());
+}
+
+#[tokio::test]
+async fn lead_proposal_reuses_native_steps_and_keeps_email_behind_a_checkpoint() {
+    let bench = bench(with_program(web()));
+    let (tools, _) = bench.tools(true);
+    tools
+        .call("find_skills", needs("write the news"))
+        .await
+        .unwrap();
+    tools
+        .call("find_programs", needs("find shops"))
+        .await
+        .unwrap();
+    let markdown = r#"---
+flowagent: 1
+name: Find leads
+bindings:
+  lookup: {card: search, programs: [o/shops]}
+  verify: {card: search}
+  personalize: {skills: [NEWS_ID]}
+  confirm: {card: approval}
+---
+```flow
+nodes:
+  - {id: start, type: split}
+  - {id: lookup, type: agent, prompt: Find shops in public listings}
+  - {id: verify, type: agent, prompt: Research potential leads in trade publications}
+  - {id: compare, type: merge}
+  - {id: weigh, type: debate, participants: [{role: Sales}, {role: Reviewer}], prompt: Shortlist leads}
+  - {id: personalize, type: agent, prompt: Write personalized introductions}
+  - {id: confirm, type: checkpoint, message: Approve recipients and emails?}
+  - {id: send, type: agent, prompt: Send approved emails only}
+edges: [start -> lookup, start -> verify, lookup -> compare, verify -> compare, compare -> weigh, weigh -> personalize, personalize -> confirm, confirm -> send]
+```
+"#.replace("NEWS_ID", NEWS);
+    let folder = bench.folder.path();
+    let review = bench
+        .conductor
+        .review_answer(folder, &markdown, None)
+        .unwrap();
+    assert_eq!(review.assignments.iter().filter(|a| a.pending).count(), 2);
+    assert_eq!(
+        review
+            .assignments
+            .iter()
+            .filter(|a| a.id == "search")
+            .count(),
+        2
+    );
+    for item in review.assignments.into_iter().filter(|a| a.pending) {
+        bench
+            .conductor
+            .install_assignment(folder, &markdown, None, item)
+            .await
+            .unwrap();
+    }
+    let graph = bench
+        .conductor
+        .review_answer(folder, &markdown, None)
+        .unwrap()
+        .ready()
+        .unwrap();
+    tools.save_plan(&markdown).unwrap().unwrap();
+    let library = flow_app::Library::new(bench.data.path());
+    let saved = library.find("Find leads").unwrap();
+    assert_eq!(graph, saved);
+    tools
+        .call(
+            "write_flow",
+            json!({"markdown": markdown, "overwrite": true}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(library.find("Find leads").unwrap(), graph);
+    assert_eq!(library.list().len(), 1);
+    assert!(graph.meta.permissions.contains(&"WebFetch".into()));
+    assert!(matches!(
+        graph.graph.nodes[6].kind,
+        flow_core::NodeKind::Checkpoint(_)
+    ));
+    assert!(
+        matches!(&graph.graph.nodes[1].kind, flow_core::NodeKind::Agent(a) if a.tools.len() == 1)
+    );
+    assert!(
+        matches!(&graph.graph.nodes[5].kind, flow_core::NodeKind::Agent(a) if a.skills.len() == 1)
+    );
+}
+
+#[test]
+fn missing_connector_stays_visible_but_is_not_runnable() {
+    let bench = bench(web());
+    let mut proposal = proposed("{card: assistant}");
+    if let flow_core::NodeKind::Agent(agent) = &mut proposal.graph.nodes[0].kind {
+        agent.mcp = vec!["zz-missing-mail".into()];
+    }
+    let text = flow_core::to_markdown(&proposal).unwrap();
+    let review = bench
+        .conductor
+        .review_answer(bench.folder.path(), &text, None)
+        .unwrap();
+    assert!(review
+        .assignments
+        .iter()
+        .any(|a| a.kind == "setup" && a.step == "lookup"));
+    assert!(review.ready().is_err());
+}
+
+#[tokio::test]
+async fn saved_research_attaches_to_a_new_graph_even_if_the_model_omits_bindings() {
+    let bench = bench(with_program(web()));
+    let (tools, _) = bench.tools(true);
+    tools
+        .call("find_programs", needs("find shops"))
+        .await
+        .unwrap();
+    let mut flow = proposed("{card: assistant}");
+    flow.meta.bindings.clear();
+    let source = flow_core::to_markdown(&flow).unwrap();
+    bench.conductor.reset();
+    let review = bench
+        .conductor
+        .review_flow(bench.folder.path(), flow, None)
+        .unwrap();
+    assert!(review
+        .assignments
+        .iter()
+        .any(|a| a.id == "o/shops" && a.step == "lookup" && a.pending));
+    assert!(review.ready().is_err());
+    let reviewed = bench
+        .conductor
+        .review_answer(bench.folder.path(), &source, None)
+        .unwrap();
+    let item = reviewed
+        .assignments
+        .into_iter()
+        .find(|a| a.id == "o/shops")
+        .unwrap();
+    assert!(item.reason.is_some());
+    bench
+        .conductor
+        .install_assignment(bench.folder.path(), &source, None, item)
+        .await
+        .unwrap();
+    let saved = bench
+        .conductor
+        .review_answer(bench.folder.path(), &source, None)
+        .unwrap()
+        .ready()
+        .unwrap();
+    assert_eq!(saved.meta.requires.tools.len(), 1);
+}
+
+#[test]
+fn ordinary_assistants_do_not_replace_native_controls_or_service_connections() {
+    let b = bench(web());
+    let review = |prompt: &str| {
+        let mut flow = proposed("{card: assistant}");
+        let flow_core::NodeKind::Agent(a) = &mut flow.graph.nodes[0].kind else {
+            panic!()
+        };
+        a.prompt = prompt.into();
+        b.conductor.review_flow(b.folder.path(), flow, None)
+    };
+    for (prompt, card) in [
+        ("Search online for cafes", "search"),
+        ("Review the code for bugs", "code"),
+        ("Organize files by date", "files"),
+    ] {
+        let flow = review(prompt).unwrap().ready().unwrap();
+        let reloaded = flow_core::parse(&flow_core::to_markdown(&flow).unwrap()).unwrap();
+        let flow_core::NodeKind::Agent(a) = &reloaded.graph.nodes[0].kind else {
+            panic!()
+        };
+        assert_eq!(a.preset.as_deref(), Some(card));
+    }
+    for prompt in [
+        "Ask me to approve this",
+        "Run a debate over {{inputs.topic}}",
+        "Loop over each invoice",
+        "Run the saved flow X",
+    ] {
+        assert!(review(prompt).unwrap_err().contains("native"));
+    }
+    let missing = review("Post the digest to Slack").unwrap();
+    assert!(missing
+        .assignments
+        .iter()
+        .any(|a| a.kind == "setup" && a.id == "slack"));
+    assert!(missing.ready().is_err());
+    std::fs::write(
+        b.data.path().join("connectors.json"),
+        r#"{"slack":{"url":"https://example.org/mcp"}}"#,
+    )
+    .unwrap();
+    let ready = review("Post the digest to Slack").unwrap().ready().unwrap();
+    assert_eq!(ready.meta.requires.mcp[0].name, "slack");
+    let flow_core::NodeKind::Agent(a) = &ready.graph.nodes[0].kind else {
+        panic!()
+    };
+    assert_eq!(a.mcp, ["slack"]);
+    assert!(review("Draft a note about posting to Slack")
+        .unwrap()
+        .ready()
+        .unwrap()
+        .meta
+        .requires
+        .mcp
+        .is_empty());
+}
+
+#[tokio::test]
+async fn both_chat_engines_can_ask_without_granting_tool_permissions() {
+    let b = bench(web());
+    let asker: Asker = Arc::new(|tool, input| {
+        assert_eq!(tool, "ask_user");
+        assert_eq!(input["questions"][0]["question"], "Audience?");
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        tx.send(Reply::Answers(r#"{"Audience?":"Shops and cafes"}"#.into()))
+            .unwrap();
+        rx
+    });
+    let hands = b
+        .conductor
+        .toolbox_asking(b.folder.path().into(), None, asker);
+    assert!(hands
+        .tools()
+        .iter()
+        .any(|s| s.name == "ask_user" && s.looks));
+    let answer = hands
+        .call("ask_user", json!({"questions":[{"question":"Audience?"}]}))
+        .await
+        .unwrap();
+    assert_eq!(answer, r#"{"Audience?":"Shops and cafes"}"#);
+    assert!(hands
+        .call("ask_user", json!({"questions":[]}))
+        .await
+        .is_err());
+}
+
+#[tokio::test]
+async fn a_specialized_write_asks_for_discovery_but_never_installs_on_its_own() {
+    let bench = bench(with_program(web()));
+    let (tools, asked) = bench.tools(true);
+    let file = flow_core::to_markdown(&proposed("{card: assistant}"))
+        .unwrap()
+        .replace("Find shops", "Find sales leads for private@example.com");
+    let result = tools.call("write_flow", json!({"markdown":file})).await;
+    assert!(result.is_err(), "{result:?}");
+    assert!(asked
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|tool| tool == "find_skills"));
+    assert!(*bench.reads.lock().unwrap() > 0);
+    let review = bench
+        .conductor
+        .review_answer(bench.folder.path(), &file, None)
+        .unwrap();
+    assert!(review
+        .assignments
+        .iter()
+        .any(|a| a.step == "lookup" && a.pending));
+    assert!(review.ready().is_err());
+}
+
+#[test]
+fn native_research_does_not_collect_unrelated_global_skills() {
+    let b = bench(web());
+    let dir = b.skills().join("zz-shops-lookup");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("SKILL.md"),
+        "---\ndescription: Find shops\n---\nDetails",
+    )
+    .unwrap();
+    let review = b
+        .conductor
+        .review_flow(b.folder.path(), proposed("{card: search}"), None)
+        .unwrap();
+    assert!(review.assignments.iter().any(|a| a.id == "search"));
+    assert!(!review.assignments.iter().any(|a| a.kind == "skill"));
+}
+
+#[test]
+fn local_description_can_match_without_a_name_in_the_prompt() {
+    let b = bench(web());
+    let dir = b.skills().join("zz-shops-lookup");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("SKILL.md"),
+        "---\ndescription: Find shops\n---\nDetails",
+    )
+    .unwrap();
+    let r = b
+        .conductor
+        .review_flow(b.folder.path(), proposed("{card: assistant}"), None)
+        .unwrap();
+    assert!(r
+        .assignments
+        .iter()
+        .any(|a| a.step == "lookup" && a.id == "zz-shops-lookup" && !a.pending));
+}
+
+#[tokio::test]
+async fn a_paid_or_cooling_route_cannot_bypass_review_during_a_write() {
+    let b = bench(web());
+    let mut pool = offered();
+    pool.resting = flow_app::Resting::in_dir(b.data.path());
+    pool.resting.put(FREE, flow_runner::unix_now() + 600);
+    b.conductor.offer(pool);
+    let input = flow_on(&[FREE, PAID]);
+    let review = b
+        .conductor
+        .review_checked(b.folder.path(), input["markdown"].as_str().unwrap(), None)
+        .await
+        .unwrap();
+    assert!(review
+        .assignments
+        .iter()
+        .any(|a| a.step == "s0" && a.pending && a.detail.contains("cooling")));
+    assert!(review
+        .assignments
+        .iter()
+        .any(|a| a.step == "s1" && a.pending && a.detail.contains("charge")));
+    assert!(review.ready().is_err());
+    let (tools, _) = b.tools(true);
+    assert!(tools.call("write_flow", input).await.is_err());
 }

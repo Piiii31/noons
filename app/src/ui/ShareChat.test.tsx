@@ -25,7 +25,7 @@ describe("sharing the flows of a chat", () => {
   });
 
   it("says when the chat has nothing to share", () => {
-    expect(listed([])).toContain("has not made or run a flow");
+    expect(listed([])).toContain("has no saved flow yet");
   });
 
   it("says that it is looking, and what went wrong", () => {

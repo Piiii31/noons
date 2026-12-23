@@ -288,6 +288,35 @@ impl<F: Fetch> Hub<F> {
             .collect())
     }
 
+    /// Resolve metadata only. Asset bytes are fetched separately after approval.
+    pub async fn latest_release(&self, repo: &str) -> Result<serde_json::Value, HubError> {
+        if !flow_core::is_repo(repo) {
+            return Err(HubError::BadSource(repo.into()));
+        }
+        self.json(
+            format!("{API}/repos/{repo}/releases/latest"),
+            Duration::from_secs(300),
+        )
+        .await
+    }
+
+    pub async fn release_bytes(&self, tool: &flow_core::ToolRef) -> Result<Vec<u8>, HubError> {
+        if let Some(why) = flow_core::tool_problem(tool) {
+            return Err(HubError::BadResponse(why));
+        }
+        let asset = tool
+            .release
+            .as_ref()
+            .ok_or_else(|| HubError::BadResponse("No release selected".into()))?;
+        let url = format!(
+            "{SITE}/{}/releases/download/{}/{}",
+            tool.repo,
+            encode(&asset.tag, ""),
+            encode(&asset.asset, "")
+        );
+        self.fetch.get(&url, Duration::ZERO).await
+    }
+
     /// The commit a name stands for: the default branch when none is given.
     async fn resolve(&self, repo: &str, git_ref: Option<&str>) -> Result<String, HubError> {
         match git_ref {
@@ -792,7 +821,7 @@ fn is_safe_path(path: &str) -> bool {
 }
 
 /// Percent-encodes everything that could change what an address means.
-fn encode(text: &str, keep: &str) -> String {
+pub fn encode(text: &str, keep: &str) -> String {
     text.bytes()
         .map(|b| {
             let c = b as char;

@@ -21,6 +21,52 @@ const plan = (patch: Partial<Ask> = {}): Ask => ({
 const draw = (ask: Ask, who = "Claude", goesOn = "") =>
   renderToStaticMarkup(<PermissionCard ask={ask} who={who} goesOn={goesOn} onAnswer={vi.fn()} />);
 
+test("a web page is asked about by its address, and what a yes covers", () => {
+  const wants = ["read public web pages in a browser of Noon's own, without your sign-ins"];
+  const html = draw(plan({ tool: "mcp__noon__browser_navigate", input: { url: "https://shop.example/a" }, wants }));
+  expect(html).toContain("Claude wants to open a web page");
+  expect(html).toContain("https://shop.example/a</pre>");
+  expect(html).toContain("read public web pages");
+  expect(html).toContain("for the rest of this chat");
+});
+
+test("acting on a website shows the address, all of the text, or the button", () => {
+  const act = (input: Record<string, unknown>, summary: string) => draw(plan({ tool: "browser_interact", input, summary }));
+  expect(act({ action: "open", url: "https://shop.example/a?q=1" }, "open https://shop.example/a?q=1")).toContain("https://shop.example/a?q=1</pre>");
+  const typed = act({ action: "type", control: "e4", name: "Your name", text: "Bo <b>" }, "");
+  expect(typed).toContain("Type in <strong>Your name</strong>");
+  expect(typed).toContain("Bo &lt;b&gt;</pre>");
+  expect(act({ action: "click", control: "e5", name: "Send" }, 'press "Send"')).toContain("<p>Press &quot;Send&quot;</p>");
+  const login = draw(plan({ tool: "mcp__noon__browser_request_login", input: { url: "https://shop.example/" } }));
+  expect(login).toContain("Claude wants to let you sign in to a site");
+  expect(login).toContain("https://shop.example/</pre>");
+  const wants = ['press "Send" on shop.example, this once'];
+  expect(draw(plan({ tool: "browser_interact", input: { action: "click", name: "Send" }, summary: 'press "Send"', wants }))).toContain("This yes is for this once.");
+});
+
+test("a task in an app shows the app and all of the task", () => {
+  const html = draw(plan({ tool: "mcp__noon__desktop_task", input: { app: "notepad", task: "Type <b>hello</b>" } }));
+  expect(html).toContain("Claude wants to work in an app on this computer");
+  expect(html).toContain("<strong>notepad</strong>");
+  expect(html).toContain("Type &lt;b&gt;hello&lt;/b&gt;</pre>");
+  const wants = ["see and control the app notepad", "do this in notepad, this once: Send it"];
+  expect(draw(plan({ tool: "mcp__noon__desktop_task", input: { app: "notepad", task: "Send it" }, wants }))).toContain("is asked about again");
+});
+
+test("working in an app shows all of the text, or the button", () => {
+  const act = (input: Record<string, unknown>, summary = "") =>
+    draw(plan({ tool: "mcp__noon__desktop_act", input: { app: "notepad", ...input }, summary }));
+  const added = act({ action: "add", control: "c2", name: "Notes", text: "Bo <b>" });
+  expect(added).toContain("Add to <strong>Notes</strong>, in notepad");
+  expect(act({ action: "type", text: "Hello" }, "type")).toContain("Type in a box without a name, in notepad");
+  expect(added).toContain("Bo &lt;b&gt;</pre>");
+  expect(act({ action: "click", name: "Send" }, 'press "Send", in notepad')).toContain("<p>Press &quot;Send&quot;, in notepad</p>");
+  const seen = draw(plan({ tool: "desktop_observe", input: { app: "notepad" } }));
+  expect(seen).toContain("Claude wants to read an app on this computer");
+  expect(seen).toContain("<strong>notepad</strong>");
+  expect(draw(plan({ tool: "desktop_list_windows", input: {} }))).not.toContain("{}");
+});
+
 describe("a plan put to the person", () => {
   test("says who made it and has two clear ways to answer", () => {
     const html = draw(plan(), "OpenRouter");
@@ -192,8 +238,8 @@ describe("a suggested flow or mission", () => {
     );
   };
 
-  test("is offered as a picture to preview and change", () => {
-    expect(draw(mission())).toContain("Preview and change");
+  test("is offered as a picture that can be edited", () => {
+    expect(draw(mission())).toContain("Edit plan");
     expect(draw(flowAsk({ tool: "mcp__noon__write_flow", input: { markdown: "x" } }))).toContain("x");
   });
 
@@ -250,6 +296,15 @@ describe("a model that is paid by use, asked before it takes over", () => {
       ...patch,
     });
 
+  test("asks about a model that costs nothing without speaking of money", () => {
+    const html = draw(
+      swap({ input: { from: "Sonnet", model: "haiku", name: "Haiku", why: "limit", leaves: false, paid: false } }),
+    );
+    expect(html).toContain("Go on with another model?");
+    expect(html).not.toContain("charged");
+    expect(html).not.toContain("paid by use");
+  });
+
   test("says when going on would send the chat off this computer", () => {
     const html = draw(
       swap({ input: { from: "qwen3", model: "sonnet", name: "Sonnet", why: "gone", leaves: true, paid: false } }),
@@ -297,16 +352,31 @@ describe("a plan that is a flow", () => {
   test("is drawn, with the words around it", () => {
     const html = draw(planned());
     expect(html).toContain("Drawing the flow");
-    expect(html).toContain("Preview and change");
+    expect(html).toContain("Edit plan");
     expect(html).toContain("I will write a report.");
     expect(html).toContain("Ask me anything.");
     expect(html).toContain("Read the whole file");
-    expect(html).toContain("Approving saves this flow");
+  });
+
+  test("is made or discarded, and having it done here is a choice of its own", () => {
+    const html = renderToStaticMarkup(<PermissionCard ask={planned()} onAnswer={vi.fn()} onCreate={vi.fn()} />);
+    expect(html).toMatch(/btn-primary[^>]*>Create flow</);
+    expect(html).toContain("Create and go ahead");
+    expect(html).toContain("you run it when you want");
+    expect(html).toContain("Discard");
+    expect(html).not.toContain("Change the plan");
+  });
+
+  test("a flow to save is created, or changed when there is one already", () => {
+    const write = (input: object) => draw(plan({ tool: "mcp__noon__write_flow", input: { markdown: FLOW, ...input } }));
+    expect(write({})).toContain("Create flow");
+    expect(write({})).toContain("Discard");
+    expect(write({ overwrite: true })).toContain("Apply changes");
   });
 
   test("a plan in words alone is not drawn and saves nothing", () => {
     const html = draw(plan());
-    expect(html).not.toContain("Preview and change");
-    expect(html).not.toContain("Approving saves");
+    expect(html).not.toContain("Edit plan");
+    expect(html).not.toContain("Create");
   });
 });

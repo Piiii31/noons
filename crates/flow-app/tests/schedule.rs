@@ -387,6 +387,15 @@ impl Engine for Limited {
             is_error,
             text: match is_error {
                 true => "You've hit your limit|9999999999".into(),
+                false if req.prompt.starts_with("Connectivity test.") => {
+                    assert!(
+                        req.permissions.is_empty()
+                            && req.skills.is_empty()
+                            && req.mcp_config.is_none()
+                    );
+                    assert!(std::fs::read_dir(req.cwd).unwrap().next().is_none());
+                    "NOON_OK".into()
+                }
                 false => format!("out:{model}"),
             },
             ..Default::default()

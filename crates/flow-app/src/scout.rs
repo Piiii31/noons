@@ -30,7 +30,7 @@ const SCOUT_LIMIT: Duration = Duration::from_secs(90);
 
 /// Something that does the job and is not fetched by Noon: a paid service, a site,
 /// or a program it cannot set up.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Elsewhere {
     pub step: String,
     pub name: String,
@@ -280,10 +280,8 @@ pub(crate) async fn scout<E: Engine>(
         for need in needs {
             let about = line(&need.search, 200);
             progress(format!("Searching the web for: {about}"));
-            let web = web.clone();
             let question = format!("{about}: open source and paid tools");
-            let found = tokio::task::spawn_blocking(move || web.ask(&question)).await;
-            match found.map_err(|e| e.to_string()).and_then(|found| found) {
+            match web.ask(&question).await {
                 Ok(text) => {
                     scouted.web = true;
                     pages.push((need.step.clone(), text.chars().take(MOST_PAGES).collect()));

@@ -1,0 +1,54 @@
+[
+  {
+    "id": "assistant",
+    "name": "AI Assistant",
+    "about": "Ask the AI to do anything",
+    "needs": []
+  },
+  {
+    "id": "code",
+    "name": "Write or Review Code",
+    "about": "Reads and fixes the code in your folder",
+    "needs": [
+      "read",
+      "write"
+    ]
+  },
+  {
+    "id": "search",
+    "name": "Search the Web",
+    "about": "Finds answers with their sources",
+    "needs": [
+      "web"
+    ]
+  },
+  {
+    "id": "research",
+    "name": "Research the Web",
+    "about": "Opens the pages and gives dated sources",
+    "needs": [
+      "browse"
+    ]
+  },
+  {
+    "id": "files",
+    "name": "Work with Files",
+    "about": "Reads and changes files in your folder",
+    "needs": [
+      "read",
+      "write"
+    ]
+  },
+  {
+    "id": "parallel",
+    "name": "Work in Parallel",
+    "about": "Shares a job between two steps",
+    "needs": []
+  },
+  {
+    "id": "approval",
+    "name": "Ask for Approval",
+    "about": "Waits until you say yes",
+    "needs": []
+  }
+]

@@ -13,6 +13,7 @@ use flow_runner::{preflight, PreflightError, RunOptions};
 use serde::{Deserialize, Serialize};
 
 use crate::library::Library;
+use crate::reach::with_reach;
 use crate::rights::{rights_of, said};
 use crate::roles::fill_roles;
 use crate::run::alone_options;
@@ -243,6 +244,7 @@ impl Schedules {
             new.user_settings,
             new.auto_approve,
         );
+        let options = with_reach(&self.data, &filled, "", None, options);
         preflight(&filled, &options)?;
         Ok((flow, kept))
     }
@@ -415,7 +417,8 @@ pub(crate) fn renewed(
         }
         let text = to_markdown(&new).map_err(|e| e.to_string())?;
         fill_roles(&mut new, &Settings::load(data));
-        preflight(&new, options).map_err(|e| e.to_string())?;
+        let options = with_reach(data, &new, "", None, options.clone());
+        preflight(&new, &options).map_err(|e| e.to_string())?;
         Ok(text)
     })())
 }

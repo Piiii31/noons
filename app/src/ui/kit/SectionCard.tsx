@@ -7,11 +7,12 @@ export function SectionCard(props: {
   about: string;
   icon: ReactNode;
   tone: "lime" | "rose" | "amber";
+  hidden?: boolean;
   children: ReactNode;
 }) {
   const title = `${props.id}-title`;
   return (
-    <section id={props.id} className="set-card" aria-labelledby={title}>
+    <section id={props.id} className="set-card" aria-labelledby={title} hidden={props.hidden}>
       <header>
         <span className="badge" data-tone={props.tone} aria-hidden="true">
           {props.icon}

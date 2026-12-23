@@ -7,11 +7,12 @@ const fed = () => addNode(emptyFlow(), [], "agent", "opus");
 const step = (flow: Flow, id: string) => flow.graph.nodes.find((n) => n.id === id) as AgentNode;
 
 describe("ready-made step cards", () => {
-  it("are the six of the picture", () => {
+  it("are the six of the picture, and research", () => {
     expect(PRESETS.map((p) => p.name)).toEqual([
       "AI Assistant",
       "Write or Review Code",
       "Search the Web",
+      "Research the Web",
       "Work with Files",
       "Work in Parallel",
       "Ask for Approval",
@@ -31,6 +32,7 @@ describe("ready-made step cards", () => {
       assistant: [],
       code: ["read", "write"],
       search: ["web"],
+      research: ["browse"],
       files: ["read", "write"],
       parallel: [],
       approval: [],

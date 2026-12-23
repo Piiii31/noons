@@ -332,3 +332,57 @@ async fn a_managing_step_is_given_the_flow_tools_over_a_connector_of_its_own() {
     let answer = &report.outputs["m"];
     assert!(answer.contains("made: build it"), "{answer}");
 }
+
+/// Says when it is given up before it is done.
+#[derive(Debug)]
+struct Long(Arc<tokio::sync::Notify>);
+
+impl Toolbox for Long {
+    fn tools(&self) -> Vec<ToolSpec> {
+        Vec::new()
+    }
+
+    fn call<'a>(
+        &'a self,
+        _name: &'a str,
+        _input: Value,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ToolAnswer> + Send + 'a>> {
+        struct Ended(Arc<tokio::sync::Notify>);
+        impl Drop for Ended {
+            fn drop(&mut self) {
+                self.0.notify_one();
+            }
+        }
+        Box::pin(async move {
+            let _ended = Ended(self.0.clone());
+            std::future::pending().await
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_call_ends_when_the_one_who_asked_has_gone_or_the_connector_closes() {
+    let ended = Arc::new(tokio::sync::Notify::new());
+    let (bridge, auth, port) = started().await;
+    bridge.serve(Arc::new(Long(ended.clone())));
+    let body = rpc(1, "tools/call", json!({ "name": "x" }));
+    let ask = || async {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let head = format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: {auth}\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        );
+        stream.write_all((head + &body).as_bytes()).await.unwrap();
+        // Time to reach the tool.
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        stream
+    };
+    let soon = std::time::Duration::from_secs(5);
+
+    drop(ask().await);
+    tokio::time::timeout(soon, ended.notified()).await.unwrap();
+
+    let _still = ask().await;
+    drop(bridge);
+    tokio::time::timeout(soon, ended.notified()).await.unwrap();
+}

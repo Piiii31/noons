@@ -3,6 +3,7 @@
 
 import type { ReaderNow } from "../api";
 import type { FlowJob } from "./jobs";
+import type { Flow } from "./types";
 
 export type ChatMode = "ask" | "edits" | "plan" | "auto";
 
@@ -13,6 +14,7 @@ export type ChatUpdate =
   | { kind: "toolDone"; id: string; ok: boolean }
   /** What a tool that takes a while is doing right now. */
   | { kind: "doing"; text: string }
+  | { kind: "looking"; text: string }
   | {
       kind: "ask";
       id: string;
@@ -53,6 +55,16 @@ export type Trouble = "limit" | "gone" | "long";
 
 type Asked = Extract<ChatUpdate, { kind: "ask" }>;
 type Switched = Extract<ChatUpdate, { kind: "switched" }>;
+export type Answered = "allowed" | "denied" | "revised" | "created" | "unanswered" | "elsewhere";
+
+export const ANSWERS: Record<Answered, string> = {
+  allowed: "Allowed",
+  denied: "Denied",
+  revised: "Sent back with changes",
+  created: "Created",
+  unanswered: "Not answered",
+  elsewhere: "Answered on another device",
+};
 
 const PAID_HOW: Record<NonNullable<ReaderNow["pays"]>, string> = {
   free: "free",
@@ -76,17 +88,29 @@ export function switchedWords({ from, name, why, pays }: Switched): string {
 export interface About {
   name: string;
   path: string | null;
+  /** The flow as it was when the message was sent. Not kept once the app closes. */
+  flowThen?: Flow;
 }
 
 export type ChatItem =
-  | { type: "you"; text: string; about?: About; elsewhere?: boolean; /** Sent in Plan mode. */ planning?: boolean }
+  | { type: "you"; text: string; about?: About; elsewhere?: boolean; /** Sent in Plan mode. */ planning?: boolean; /** Seconds its turn took, without the waiting for a person. */ took?: number }
   /** A flow the model started: the card is kept up to date as the flow goes. */
   | { type: "job"; job: FlowJob }
   | { type: "claude"; text: string }
-  | { type: "tool"; id: string; name: string; summary: string; state: "running" | "ok" | "failed"; doing?: string }
+  | {
+      type: "tool";
+      id: string;
+      name: string;
+      summary: string;
+      state: "running" | "ok" | "failed";
+      doing?: string;
+      /** What the person said to it. Only in a chat brought back: before that, the question is beside it. */
+      answer?: Answered | null;
+    }
   | (Omit<Asked, "kind"> & {
       type: "ask";
-      answer: "allowed" | "denied" | "revised" | "unanswered" | "elsewhere" | null;
+      responses?: string;
+      answer: Answered | null;
     })
   /** `again` marks a turn that failed, which can be tried again. */
   | { type: "note"; tone: "bad" | "quiet"; text: string; again?: boolean };
@@ -114,6 +138,8 @@ export interface Chat {
   window: number | null;
   queue: Queued[];
   remote: { state: "off" | "connecting" | "on"; url: string | null };
+  /** When the turn began, moved on by each wait for a person, and since when it waits. */
+  clock?: { from: number; waits: number | null };
 }
 
 export const EMPTY_CHAT: Chat = {
@@ -146,7 +172,7 @@ export interface Resumed {
 export type ChatAction =
   | { type: "said"; text: string; folder: string; about?: About; planning?: boolean }
   | { type: "update"; update: ChatUpdate }
-  | { type: "answered"; id: string; allowed: boolean; revised?: boolean }
+  | { type: "answered"; id: string; allowed: boolean; revised?: boolean; created?: boolean; words?: string }
   /** The message could not be sent at all. */
   | { type: "failed"; error: string }
   | { type: "queued"; message: Queued }
@@ -159,7 +185,34 @@ export type ChatAction =
   | { type: "picked" }
   | { type: "cleared" };
 
-export function chatReducer(chat: Chat, action: ChatAction): Chat {
+export function chatReducer(chat: Chat, action: ChatAction, now = Date.now()): Chat {
+  const after = change(chat, action);
+  // Another chat took its place, so the turn that was going on is not its turn.
+  if (action.type === "resumed" || action.type === "cleared") return after;
+  return timed(action.type === "said" ? EMPTY_CHAT : chat, after, now);
+}
+
+const waits = (chat: Chat) => chat.items.some((item) => item.type === "ask" && item.answer === null);
+
+/** Writes on a message how long its turn took. The time a person took to answer is not work. */
+function timed(before: Chat, after: Chat, now: number): Chat {
+  if (!after.busy && !before.busy) return after;
+  const clock = before.busy && before.clock ? { ...before.clock } : { from: now, waits: null };
+  if (waits(after)) clock.waits ??= now;
+  else if (clock.waits !== null) {
+    clock.from += now - clock.waits;
+    clock.waits = null;
+  }
+  const took = Math.round((now - clock.from) / 1000);
+  const at = after.busy || took < 1 ? -1 : after.items.findLastIndex((item) => item.type === "you");
+  return {
+    ...after,
+    clock,
+    items: at < 0 ? after.items : after.items.map((item, i) => (i === at ? { ...item, took } : item)),
+  };
+}
+
+function change(chat: Chat, action: ChatAction): Chat {
   switch (action.type) {
     case "cleared":
       return EMPTY_CHAT;
@@ -178,9 +231,17 @@ export function chatReducer(chat: Chat, action: ChatAction): Chat {
         items: [...chat.items, { type: "note", tone: "bad", text: action.error, again: true }],
       };
     case "answered": {
-      const answer = action.revised ? ("revised" as const) : action.allowed ? ("allowed" as const) : ("denied" as const);
+      const answer = action.created
+        ? ("created" as const)
+        : action.revised
+          ? ("revised" as const)
+          : action.allowed
+            ? ("allowed" as const)
+            : ("denied" as const);
       const items = chat.items.map((item) =>
-        item.type === "ask" && item.id === action.id ? { ...item, answer } : item,
+        item.type === "ask" && item.id === action.id ? { ...item, answer,
+          ...(asksPerson(item.tool) && action.words ? {responses: action.words} : {}),
+        } : item,
       );
       return { ...chat, items };
     }
@@ -242,6 +303,8 @@ function hear(chat: Chat, update: ChatUpdate): Chat {
       // Summed up and going on with the same one, the person's model stays theirs.
       return update.why === "long" && update.from === update.name ? said : { ...said, standIn: update.to };
     }
+    case "looking":
+      return add({ type: "note", tone: "quiet", text: update.text });
     case "context":
       return { ...chat, used: update.used };
     case "window":
@@ -297,19 +360,24 @@ function hear(chat: Chat, update: ChatUpdate): Chat {
   }
 }
 
-const ACTS: Record<string, string> = {
-  Bash: "run a command",
-  PowerShell: "run a command",
-  Write: "write a file",
-  Edit: "change a file",
-  NotebookEdit: "change a notebook",
-  Read: "read a file",
-  Glob: "look for files",
-  Grep: "search in files",
-  WebFetch: "open a web page",
-  WebSearch: "search the web",
+/** What each tool does, to finish "Claude wants to …", and what is said once it is done. */
+const ACTS: Record<string, [does: string, did: string]> = {
+  Bash: ["run a command", "Ran"],
+  PowerShell: ["run a command", "Ran"],
+  Write: ["write a file", "Wrote"],
+  Edit: ["change a file", "Changed"],
+  NotebookEdit: ["change a notebook", "Changed"],
+  Read: ["read a file", "Read"],
+  Glob: ["look for files", "Looked for files named"],
+  Grep: ["search in files", "Searched files for"],
+  WebFetch: ["open a web page", "Read"],
+  WebSearch: ["search the web", "Searched the web for"],
+  Task: ["use a helper", "Used a helper:"],
+  TodoWrite: ["update", "Updated"],
+  Skill: ["use a skill", "Used the skill"],
+  ExitPlanMode: ["go ahead with", "Went ahead with"],
   // Noon's own question, when the next model to take over is paid by use.
-  switch_model: "go on with",
+  switch_model: ["go on with", "Went on with"],
 };
 
 /** The tools for working with flows, whichever way the model calls them: Claude Code says
@@ -320,42 +388,58 @@ export function flowTool(tool: string): FlowToolName | null {
 }
 
 const FLOW_TOOLS = {
-  list_flows: { title: "List flows", does: "look at your saved flows" },
-  read_flow: { title: "Read flow", does: "read a saved flow" },
-  write_flow: { title: "Write flow", does: "save a new flow" },
-  run_flow: { title: "Run flow", does: "run a flow" },
-  start_flow: { title: "Start flow", does: "start a flow" },
-  wait_flow: { title: "Wait for flow", does: "wait for a flow" },
-  wait_any: { title: "Wait for any", does: "wait for whichever flow ends first" },
-  flow_status: { title: "Flow status", does: "check on its flows" },
-  stop_flow: { title: "Stop flow", does: "stop a flow" },
-  find_work: { title: "Find earlier work", does: "look for earlier work" },
-  propose_mission: { title: "Propose mission", does: "start a mission" },
-  continue_mission: { title: "Continue mission", does: "go on with a mission" },
-  set_piece: { title: "Write piece", does: "write a piece of the mission" },
-  start_piece: { title: "Start piece", does: "start a piece of the mission" },
-  mission_status: { title: "Mission status", does: "check on its mission" },
-  schedule_flow: { title: "Schedule flow", does: "set a flow to run on its own" },
-  add_trigger: { title: "Add trigger", does: "set a flow to run on its own" },
-  note_mission: { title: "Note on the board", does: "write on its mission's board" },
-  find_skills: { title: "Find skills", does: "look for skills on GitHub" },
-  find_programs: { title: "Find programs", does: "look for programs on GitHub" },
-  add_skill: { title: "Add skill", does: "add a skill" },
-  add_program: { title: "Install program", does: "install a program" },
-  list_models: { title: "List models", does: "see which models you have" },
-};
+  list_flows: ["look at your saved flows", "Looked at your saved flows"],
+  read_flow: ["read a saved flow", "Read the flow"],
+  write_flow: ["save a new flow", "Saved the flow"],
+  run_flow: ["run a flow", "Ran the flow"],
+  start_flow: ["start a flow", "Started the flow"],
+  wait_flow: ["wait for a flow", "Waited for a flow"],
+  wait_any: ["wait for whichever flow ends first", "Waited for the first flow to end"],
+  flow_status: ["check on its flows", "Checked on its flows"],
+  stop_flow: ["stop a flow", "Stopped a flow"],
+  find_work: ["look for earlier work", "Looked for earlier work"],
+  propose_mission: ["start a mission", "Planned the mission"],
+  continue_mission: ["go on with a mission", "Went on with the mission"],
+  set_piece: ["write a piece of the mission", "Wrote the piece"],
+  start_piece: ["start a piece of the mission", "Started the piece"],
+  mission_status: ["check on its mission", "Checked on its mission"],
+  schedule_flow: ["set a flow to run on its own", "Set to run on its own:"],
+  add_trigger: ["set a flow to run on its own", "Set to run on its own:"],
+  note_mission: ["write on its mission's board", "Wrote on its mission's board"],
+  find_skills: ["look for skills on GitHub", "Looked for skills:"],
+  find_programs: ["look for programs on GitHub", "Looked for programs:"],
+  add_skill: ["add a skill", "Added the skill"],
+  add_program: ["install a program", "Installed"],
+  list_models: ["see which models you have", "Looked at your models"],
+  browser_search: ["search the web", "Searched the web for"],
+  browser_navigate: ["open a web page", "Read"],
+  browser_extract: ["read more of a page", "Read more of"],
+  browser_screenshot: ["save a picture of a web page", "Took a picture of"],
+  // What was done there is in its summary: see `actions.ts`.
+  browser_interact: ["use a website", "Used a website:"],
+  browser_request_login: ["let you sign in to a site", "Let you sign in to"],
+  browser_close: ["close its browser", "Closed its browser"],
+  desktop_list_windows: ["see which apps are open", "Looked which apps are open"],
+  desktop_observe: ["read an app on this computer", "Read"],
+  desktop_act: ["use an app on this computer", "Used an app:"],
+  desktop_launch_app: ["open an app on this computer", "Opened"],
+  desktop_task: ["work in an app on this computer", "Worked in"],
+} satisfies Record<string, [does: string, did: string]>;
 type FlowToolName = keyof typeof FLOW_TOOLS;
 
-/** The name a row of the transcript shows for a tool. */
-export function toolTitle(name: string): string {
-  const flow = flowTool(name);
-  return flow ? FLOW_TOOLS[flow].title : name;
-}
+/** Whether the tool is a question to the person, and nothing else. */
+export const asksPerson = (tool: string) => ["mcp__noon__ask_user", "ask_user", "AskUserQuestion"].includes(tool);
+
+const CHROME = "mcp__claude-in-chrome__";
+const actOf = (tool: string) =>
+  asksPerson(tool) ? ["ask you something", "Asked you something"] : ACTS[tool] ?? FLOW_TOOLS[flowTool(tool) as FlowToolName];
 
 /** What Claude asks to do, to finish "Claude wants to …". */
-export function askWords(tool: string): string {
-  if (tool.startsWith("mcp__claude-in-chrome__")) return "use your Chrome";
-  const flow = flowTool(tool);
-  if (flow) return FLOW_TOOLS[flow].does;
-  return ACTS[tool] ?? `use ${tool}`;
-}
+export const askWords = (tool: string): string =>
+  tool.startsWith(CHROME) ? "use your Chrome" : (actOf(tool)?.[0] ?? `use ${tool}`);
+
+/** What was done, to stand before what it was done to. */
+export const didWords = (tool: string): string =>
+  tool.startsWith(CHROME)
+    ? "Used your Chrome"
+    : (actOf(tool)?.[1] ?? `Used ${tool.replace(/^mcp__/, "").replace("__", ": ")}`);

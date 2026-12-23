@@ -1,3 +1,4 @@
+import { ReleaseDetails } from "./ReleaseDetails";
 import { useEffect, useRef, useState } from "react";
 import { api, type ToolInfo, type ToolState } from "../api";
 import { installBlock, needsAgreement, setupWord } from "../flow/tools";
@@ -19,6 +20,7 @@ export function ToolPanel(props: {
   onChanged: () => void;
 }) {
   const { info, state } = props;
+  const release = props.flow.meta.requires.tools?.find(tool => tool.name === info.name)?.release;
   const [agreed, setAgreed] = useState(false);
   const [adding, setAdding] = useState(false);
   const [line, setLine] = useState("");
@@ -64,13 +66,13 @@ export function ToolPanel(props: {
         <span className="hint">commit {info.git_ref.slice(0, 7)}</span>
       </div>
       {info.about && <p className="hint">{info.about}</p>}
+      {release && <ReleaseDetails release={release} />}
       {info.used_by.length > 0 && <p className="hint">Used by: {info.used_by.join(", ")}.</p>}
 
       {!state?.installed && (
         <>
           <div className="hint">
-            Adding it downloads that exact commit, then runs these lines on this computer, one at a time and
-            without a shell:
+            {!release && "Adding it downloads that exact commit and runs each setup command without a shell."}
             <ul className="tool-lines">
               {info.setup.length === 0 && <li>Nothing: it needs no setup.</li>}
               {info.setup.map((setup) => {
@@ -95,7 +97,12 @@ export function ToolPanel(props: {
               label="I have read the unusual setup lines and I want them run"
             />
           )}
-          {error && <p className="bad">{error}</p>}
+          {error && (
+            <div className="bad" role="alert">
+              <p>{info.name} didn’t finish installing. It hasn’t been added.</p>
+              <p className="hint">{error}</p>
+            </div>
+          )}
           {adding && line && (
             <p className="hint" role="status">
               {line}
@@ -108,7 +115,7 @@ export function ToolPanel(props: {
             onClick={() => void add()}
           >
             <Download size={14} aria-hidden="true" />
-            {adding ? "Adding" : "Download and set up"}
+            {adding ? "Adding" : release ? "Download verified release" : "Download and set up"}
           </button>
         </>
       )}

@@ -4,6 +4,7 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 
 use serde_json::Value;
 
@@ -35,6 +36,12 @@ pub type ToolAnswer = Result<String, String>;
 pub trait Toolbox: Send + Sync + std::fmt::Debug {
     fn tools(&self) -> Vec<ToolSpec>;
 
+    /// A turn of this chat begins, with what the person said.
+    fn begins(&self, _chat: &str, _said: &str) {}
+
+    /// The turn is over, however it ended.
+    fn ends(&self) {}
+
     /// What this call could do that the person has not allowed yet. Empty when there is
     /// nothing to allow.
     fn wants(&self, _name: &str, _input: &Value) -> Vec<Right> {
@@ -59,12 +66,40 @@ pub trait Toolbox: Send + Sync + std::fmt::Debug {
         None
     }
 
+    /// What a model that takes over must know of work already started, so that it does not
+    /// start it again. `None` when there is nothing to say.
+    fn standing(&self) -> Option<String> {
+        None
+    }
+
     /// Does what the tool says. An error is told to the model in words, and it may try again.
     fn call<'a>(
         &'a self,
         name: &'a str,
         input: Value,
     ) -> Pin<Box<dyn Future<Output = ToolAnswer> + Send + 'a>>;
+}
+
+/// Several sets of tools as one, for a step that has more than one.
+#[derive(Debug)]
+pub(crate) struct Joined(pub Vec<Arc<dyn Toolbox>>);
+
+impl Toolbox for Joined {
+    fn tools(&self) -> Vec<ToolSpec> {
+        self.0.iter().flat_map(|one| one.tools()).collect()
+    }
+
+    fn call<'a>(
+        &'a self,
+        name: &'a str,
+        input: Value,
+    ) -> Pin<Box<dyn Future<Output = ToolAnswer> + Send + 'a>> {
+        let has = |one: &&Arc<dyn Toolbox>| one.tools().iter().any(|tool| tool.name == name);
+        match self.0.iter().find(has) {
+            Some(one) => one.call(name, input),
+            None => Box::pin(async move { Err(format!("there is no tool {name}")) }),
+        }
+    }
 }
 
 /// The name of the connector Noon serves for flows, as Claude Code knows it.

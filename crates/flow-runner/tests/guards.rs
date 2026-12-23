@@ -310,3 +310,177 @@ async fn a_stuck_program_is_stopped_and_not_waited_for() {
         started.elapsed()
     );
 }
+
+// ---- steps that may be left out ----
+
+type Answering = fn(&ClaudeRequest) -> NodeResult;
+
+/// Answers by what it is asked, so that steps side by side do not have to take turns.
+struct ByAsk {
+    answer: Answering,
+    seen: Mutex<Vec<ClaudeRequest>>,
+}
+
+impl Engine for ByAsk {
+    async fn run(
+        &self,
+        req: ClaudeRequest,
+        _events: UnboundedSender<ClaudeEvent>,
+    ) -> Result<NodeResult, EngineError> {
+        let answer = (self.answer)(&req);
+        self.seen.lock().unwrap().push(req);
+        Ok(answer)
+    }
+}
+
+fn broke() -> NodeResult {
+    NodeResult {
+        subtype: "error".into(),
+        is_error: true,
+        text: "it broke".into(),
+        ..Default::default()
+    }
+}
+
+async fn graph_of(
+    block: &str,
+    answer: Answering,
+) -> (RunReport, Vec<ClaudeRequest>, Vec<RunEvent>) {
+    let flow = parse(&format!(
+        "---\nflowagent: 1\nname: t\n---\n```flow\n{block}\n```\n"
+    ))
+    .unwrap();
+    let engine = Arc::new(ByAsk {
+        answer,
+        seen: Mutex::default(),
+    });
+    let (tx, mut rx) = unbounded_channel();
+    let report = run_flow(&flow, engine.clone(), RunOptions::default(), tx)
+        .await
+        .unwrap();
+    let mut events = Vec::new();
+    while let Some(event) = rx.recv().await {
+        events.push(event);
+    }
+    let seen = engine.seen.lock().unwrap().clone();
+    (report, seen, events)
+}
+
+/// `BAD` in what a step is asked, and it fails.
+fn good_and_bad(req: &ClaudeRequest) -> NodeResult {
+    match req.prompt.contains("BAD") && !req.prompt.contains("MERGE") {
+        true => broke(),
+        false => says("fine"),
+    }
+}
+
+#[tokio::test]
+async fn a_step_that_may_be_left_out_does_not_stop_what_follows() {
+    let (report, seen, events) = graph_of(
+        "nodes:\n  - { id: good, type: agent, prompt: GOOD work }\n  - { id: bad, type: agent, prompt: BAD work, on_fail: { retry: 1, leave_out: true } }\n  - { id: all, type: merge, strategy: combine, prompt: MERGE them }\nedges: [good -> all, bad -> all]",
+        good_and_bad,
+    )
+    .await;
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert_eq!(
+        report.left_out,
+        [("bad".to_string(), "it broke".to_string())]
+    );
+    let merge = seen.iter().find(|r| r.prompt.contains("MERGE")).unwrap();
+    assert!(merge.prompt.contains("fine"));
+    assert!(!merge.prompt.contains("bad"), "{}", merge.prompt);
+    // Twice for the one that failed, once for the other, once to merge.
+    assert_eq!(seen.len(), 4);
+    assert!(events.contains(&RunEvent::LeftOut {
+        node: "bad".into(),
+        error: "it broke".into()
+    }));
+}
+
+#[tokio::test]
+async fn a_prompt_naming_a_left_out_step_says_so() {
+    let (report, seen, _) = graph_of(
+        "nodes:\n  - { id: good, type: agent, prompt: GOOD work }\n  - { id: bad, type: agent, prompt: BAD work, on_fail: { leave_out: true } }\n  - { id: next, type: agent, prompt: \"MERGE {{bad.output}} and {{good.output}}\" }\nedges: [good -> next, bad -> next]",
+        good_and_bad,
+    )
+    .await;
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    let next = seen.iter().find(|r| r.prompt.contains("MERGE")).unwrap();
+    assert!(
+        next.prompt
+            .contains("(this step was left out: it did not work)"),
+        "{}",
+        next.prompt
+    );
+}
+
+#[tokio::test]
+async fn when_every_step_before_one_is_left_out_the_run_fails() {
+    let (report, seen, _) = graph_of(
+        "nodes:\n  - { id: one, type: agent, prompt: BAD one, on_fail: { leave_out: true } }\n  - { id: two, type: agent, prompt: BAD two, on_fail: { leave_out: true } }\n  - { id: all, type: merge, strategy: combine, prompt: MERGE them }\nedges: [one -> all, two -> all]",
+        good_and_bad,
+    )
+    .await;
+    let failed: Vec<&str> = report.failed.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(failed, ["one", "two"]);
+    assert_eq!(report.skipped, ["all"]);
+    assert!(report.left_out.is_empty());
+    assert!(!seen.iter().any(|r| r.prompt.contains("MERGE")));
+}
+
+#[tokio::test]
+async fn a_run_in_which_nothing_finished_has_failed() {
+    let (report, _, _) = graph_of(
+        "nodes:\n  - { id: only, type: agent, prompt: BAD work, on_fail: { leave_out: true } }\nedges: []",
+        good_and_bad,
+    )
+    .await;
+    assert_eq!(report.failed.len(), 1, "{report:?}");
+}
+
+const DEBATE: &str = "nodes:\n  - { id: talk, type: debate, prompt: topic, max_rounds: 1, stop: rounds, leave_out: true, participants: [{ role: Ann, model: haiku }, { role: Bob, model: sonnet }] }\nedges: []";
+
+#[tokio::test]
+async fn a_debater_that_fails_is_left_out() {
+    fn answer(req: &ClaudeRequest) -> NodeResult {
+        if req.json_schema.is_some() {
+            return NodeResult {
+                structured: Some(json!({ "agreed": false, "conclusion": "what Ann said" })),
+                ..says("")
+            };
+        }
+        match req.model.as_deref() {
+            Some("sonnet") => broke(),
+            _ => says("a view"),
+        }
+    }
+    let (report, _, events) = graph_of(DEBATE, answer).await;
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert_eq!(report.outputs["talk"], "what Ann said");
+    assert!(events.iter().any(|event| matches!(
+        event,
+        RunEvent::Warning { message, .. } if message.contains("Bob") && message.contains("it broke")
+    )));
+}
+
+#[tokio::test]
+async fn a_debate_with_nobody_left_fails() {
+    fn answer(_: &ClaudeRequest) -> NodeResult {
+        broke()
+    }
+    let (report, _, _) = graph_of(DEBATE, answer).await;
+    assert_eq!(report.failed.len(), 1, "{report:?}");
+    assert!(report.failed[0].1.contains("it broke"));
+}
+
+#[tokio::test]
+async fn a_debate_that_cannot_be_held_is_left_out_too() {
+    let (report, seen, _) = graph_of(
+        "nodes:\n  - { id: good, type: agent, prompt: GOOD work }\n  - { id: talk, type: debate, prompt: BAD topic, max_rounds: 1, stop: rounds, leave_out: true, participants: [{ role: Ann, model: haiku }, { role: Bob, model: sonnet }] }\n  - { id: next, type: agent, prompt: \"MERGE {{good.output}} and {{talk.output}}\" }\nedges: [good -> talk, good -> next, talk -> next]",
+        good_and_bad,
+    )
+    .await;
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert_eq!(report.left_out.len(), 1, "{report:?}");
+    assert!(seen.iter().any(|r| r.prompt.contains("MERGE")));
+}

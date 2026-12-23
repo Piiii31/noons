@@ -9,8 +9,8 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use flow_core::StepMode;
 use flow_runner::{
-    of_error, of_result, split_model, ClaudeRequest, Engine, EngineError, NodeResult, Provider,
-    Session,
+    split_model, trouble_of_error, trouble_of_result, ClaudeRequest, Engine, EngineError,
+    NodeResult, Provider, Session,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::unbounded_channel;
@@ -28,50 +28,15 @@ const MOST_ASKED: usize = 1000;
 const ANSWER_START: usize = 1000;
 const ANSWER_END: usize = 2000;
 
-/// Words in an error that mean the conversation no longer fits in the model.
-const LONG: [&str; 6] = [
-    "prompt is too long",
-    "context length",
-    "context_length",
-    "maximum context",
-    "context window",
-    "request too large",
-];
-
-/// Words in an error that mean this model cannot be had now, whatever is asked of it.
-const GONE: [&str; 24] = [
-    "could not reach",
-    "refused the key",
-    "no credits left",
-    "credit balance is too low",
-    "cannot use tools",
-    "will not use this model",
-    "has no model called",
-    "does not know that model",
-    "no endpoints found",
-    "model not found",
-    "model_not_found",
-    "not_found_error",
-    "requested entity was not found",
-    "issue with the selected model",
-    "invalid api key",
-    "authentication_error",
-    "please run /login",
-    "not signed in",
-    "is not installed",
-    "answered with nothing",
-    "answered 5",
-    "api error: 5",
-    "service unavailable",
-    "bad gateway",
-];
-
 /// Which program or agent holds a conversation's memory. Only the same one can go on in it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Keeper {
     Claude,
     Gemini,
+    Hermes,
+    #[serde(rename = "agy")]
+    Antigravity,
     Codex,
     /// OpenCode, which Noon no longer has. Old chats name it, and nothing goes on in what
     /// it held.
@@ -86,6 +51,8 @@ impl Keeper {
         match split_model(model).provider {
             Provider::Claude => Keeper::Claude,
             Provider::Gemini => Keeper::Gemini,
+            Provider::Hermes => Keeper::Hermes,
+            Provider::Antigravity => Keeper::Antigravity,
             Provider::Codex => Keeper::Codex,
             _ => Keeper::Noon,
         }
@@ -121,6 +88,16 @@ pub struct Logs {
     held: Mutex<HashMap<String, Vec<Entry>>>,
 }
 
+/// The name of a chat's file or folder: plain characters only, whatever the window sent.
+pub(crate) fn plain_name(chat: &str) -> Option<String> {
+    let name: String = chat
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(80)
+        .collect();
+    (!name.is_empty()).then_some(name)
+}
+
 impl Logs {
     pub fn in_dir(dir: impl Into<PathBuf>) -> Self {
         Self {
@@ -129,14 +106,9 @@ impl Logs {
         }
     }
 
-    /// The file of a chat. Its name is made of plain characters only.
+    /// The file of a chat.
     fn file(dir: &Path, chat: &str) -> Option<PathBuf> {
-        let name: String = chat
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-            .take(80)
-            .collect();
-        (!name.is_empty()).then(|| dir.join(format!("{name}.jsonl")))
+        plain_name(chat).map(|name| dir.join(format!("{name}.jsonl")))
     }
 
     fn held(&self) -> MutexGuard<'_, HashMap<String, Vec<Entry>>> {
@@ -369,53 +341,24 @@ pub async fn shorter<E: Engine>(engine: &E, model: &str, cwd: &Path, text: &str)
 }
 
 /// Why a model did not get on with a message, when another might.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Trouble {
-    /// At its limit, or too busy.
-    Limit,
-    /// Not there, or not to be used.
-    Gone,
-    /// The conversation no longer fits in it.
-    Long,
-}
+pub use flow_runner::Why as Trouble;
 
 /// The trouble of a turn, and when it passes if that was said. `None` for a turn that went
 /// well, or that failed in a way no other model would mend.
 pub fn trouble(outcome: &Result<NodeResult, EngineError>) -> Option<(Trouble, Option<u64>)> {
-    let has = |text: &str, words: &[&str]| words.iter().any(|word| text.contains(word));
-    match outcome {
-        Ok(result) => {
-            // The person's own limits are not the model's trouble.
-            let own = matches!(
-                result.subtype.as_str(),
-                "error_max_budget_usd" | "error_max_turns"
-            );
-            if !result.is_error || own {
-                return None;
-            }
-            let text = result.text.to_lowercase();
-            // Before the limit: a request too large for a minute's allowance says both.
-            if has(&text, &LONG) {
-                return Some((Trouble::Long, None));
-            }
-            if let Some(limit) = of_result(result, None) {
-                return Some((Trouble::Limit, limit.resets_at));
-            }
-            has(&text, &GONE).then_some((Trouble::Gone, None))
-        }
+    let found = match outcome {
+        Ok(result) => trouble_of_result(result, None)?,
         // A guard stopped what the model was doing, and Remote Control is not a model.
-        Err(EngineError::Guard(_) | EngineError::Remote(_)) => None,
+        Err(EngineError::Guard(_) | EngineError::Remote(_)) => return None,
+        // A conversation cut off for any other reason is worth another model's try.
         Err(error) => {
-            if let Some(limit) = of_error(error) {
-                return Some((Trouble::Limit, limit.resets_at));
-            }
-            match has(&error.to_string().to_lowercase(), &LONG) {
-                true => Some((Trouble::Long, None)),
-                false => Some((Trouble::Gone, None)),
-            }
+            return Some(match trouble_of_error(error) {
+                Some(limit) => (limit.why, limit.resets_at),
+                None => (Trouble::Gone, None),
+            })
         }
-    }
+    };
+    Some((found.why, found.resets_at))
 }
 
 #[cfg(test)]

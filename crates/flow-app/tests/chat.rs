@@ -6,11 +6,13 @@ use std::time::Duration;
 
 use flow_app::carry::Trouble;
 use flow_app::chooser::{Candidate, Pays};
-use flow_app::{write_flow, Chat, ChatError, ChatMessage, ChatUpdate, Earlier, Library, Standby};
+use flow_app::{
+    write_flow, Chat, ChatError, ChatMessage, ChatUpdate, Earlier, Library, Resting, Standby,
+};
 use flow_core::parse;
 use flow_runner::{
-    split_model, ChatEvent, ChatMode, ChatRequest, Converse, EngineError, Hooked, NodeResult,
-    Reply, Right, Session, Told, ToolAnswer, ToolSpec, Toolbox,
+    split_model, unix_now, ChatEvent, ChatMode, ChatRequest, Converse, EngineError, Hooked,
+    NodeResult, Reply, Right, Session, Told, ToolAnswer, ToolSpec, Toolbox,
 };
 use serde_json::json;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
@@ -124,11 +126,17 @@ impl Converse for Fake {
 
         if let Some((kind, what)) = req.message.split_once(':') {
             let (tool, input) = match kind {
+                "choice" => ("AskUserQuestion", json!({"questions":[{"question":what}]})),
+                "noon_choice" => (
+                    "mcp__noon__ask_user",
+                    json!({"questions":[{"question":what}]}),
+                ),
                 "flow" => ("mcp__noon__run_flow", json!({ "name": what })),
                 "save" => ("mcp__noon__write_flow", json!({ "markdown": what })),
                 "plan" => ("ExitPlanMode", json!({ "plan": what })),
                 "mission" => ("mcp__noon__propose_mission", json!({ "name": what })),
                 "skill" => ("mcp__noon__add_skill", json!({ "id": what })),
+                "site" => ("mcp__noon__browser_interact", json!({ "action": what })),
                 "search" => ("WebSearch", json!({ "query": what })),
                 "write" => (
                     "Write",
@@ -556,7 +564,7 @@ async fn every_message_says_the_mode_it_is_sent_in() {
 
     let requests = claude.requests.lock().unwrap();
     assert!(
-        requests[0].message.contains("Noon's mode now: Plan."),
+        requests[0].message.contains("Noon's mode now: Plan first."),
         "{}",
         requests[0].message
     );
@@ -564,7 +572,7 @@ async fn every_message_says_the_mode_it_is_sent_in() {
     assert!(
         requests[1]
             .message
-            .contains("Noon's mode now: Auto. Plan mode is off."),
+            .contains("Noon's mode now: Approve for me. Plan mode is off."),
         "{}",
         requests[1].message
     );
@@ -577,8 +585,11 @@ async fn the_mode_is_named_as_the_menu_names_it() {
     let dir = tempfile::tempdir().unwrap();
     let (chat, claude) = (Chat::default(), Fake::default());
 
-    // A model that says "switch to Manual" has to name something the person can find.
-    for (mode, name) in [(ChatMode::Ask, "Manual"), (ChatMode::Edits, "Accept edits")] {
+    // A model that says "switch to Ask me first" has to name something the person can find.
+    for (mode, name) in [
+        (ChatMode::Ask, "Ask me first"),
+        (ChatMode::Edits, "Accept edits"),
+    ] {
         let mut said = message(dir.path(), "do it");
         said.mode = mode;
         turn(&chat, &claude, said, NO).await;
@@ -1241,7 +1252,7 @@ impl Toolbox for Wanting {
                 says: "add the skill pdf (files: SKILL.md)".into(),
             }];
         }
-        let wanted = name == "run_flow" && input["name"] == "Build";
+        let wanted = (name == "run_flow" && input["name"] == "Build") || name == "browser_interact";
         match wanted && self.allowed.lock().unwrap().is_empty() {
             true => vec![Right {
                 key: "permission Bash".into(),
@@ -1299,6 +1310,22 @@ async fn the_question_about_a_flow_says_what_it_would_do_and_only_a_yes_is_kept(
 
     let seen = turn(&chat, &claude, ask(), YES).await;
     assert!(wants_of(&seen).is_empty());
+}
+
+#[tokio::test]
+async fn a_yes_to_a_site_is_not_asked_for_again_except_while_planning() {
+    let dir = tempfile::tempdir().unwrap();
+    let (chat, claude) = (Chat::default(), Fake::default());
+    let tools = Arc::new(Wanting::default());
+    let act = |mode| ChatMessage {
+        toolbox: Some(tools.clone()),
+        mode,
+        ..message(dir.path(), "site:read")
+    };
+
+    assert!(asked(&turn(&chat, &claude, act(ChatMode::Ask), YES).await));
+    assert!(!asked(&turn(&chat, &claude, act(ChatMode::Ask), NO).await));
+    assert!(asked(&turn(&chat, &claude, act(ChatMode::Plan), NO).await));
 }
 
 #[tokio::test]
@@ -1555,6 +1582,28 @@ async fn sent_back(chat: &Chat, claude: &Fake, message: ChatMessage, words: &str
 }
 
 #[tokio::test]
+async fn interactive_questions_only_accept_complete_user_answers() {
+    let dir = tempfile::tempdir().unwrap();
+    for kind in ["choice", "noon_choice"] {
+        for (words, valid) in [
+            (r#"{"Format":"PDF plus a summary"}"#, true),
+            (r#"{"Format":" "}"#, false),
+            (r#"{"Wrong":"PDF"}"#, false),
+        ] {
+            let (chat, engine) = (Chat::default(), Fake::default());
+            let req = message(dir.path(), &format!("{kind}:Format"));
+            assert_eq!(sent_back(&chat, &engine, req, words).await, valid);
+            if valid {
+                assert_eq!(
+                    engine.replies.lock().unwrap().as_slice(),
+                    &[Reply::Answers(words.into())]
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn what_the_person_changed_goes_back_to_the_model_as_its_reply() {
     let dir = tempfile::tempdir().unwrap();
     for (kind, said, again) in [
@@ -1672,9 +1721,15 @@ struct Others {
     /// What it was asked to write shorter, and by which model.
     asked: Mutex<Vec<(String, String)>>,
     short: Option<&'static str>,
+    /// The person has Noon ask before it takes any other model.
+    asks_first: bool,
 }
 
 impl Standby for Others {
+    fn by_itself(&self) -> bool {
+        !self.asks_first
+    }
+
     async fn others(&self) -> Vec<Candidate> {
         self.models.clone()
     }
@@ -2418,4 +2473,132 @@ async fn a_chat_a_removed_provider_held_begins_anew_and_is_told_what_was_said() 
     let sessions = claude.sessions();
     assert!(matches!(sessions[0], Session::New(_)), "{sessions:?}");
     assert!(told(&claude, 0).contains("remember the sea"));
+}
+
+#[tokio::test]
+async fn what_the_chat_and_the_flows_learn_about_limits_is_shared() {
+    let dir = tempfile::tempdir().unwrap();
+    let resting = Resting::default();
+    // A flow found Haiku at its limit before the chat began.
+    resting.put("haiku", unix_now() + 3600);
+    let chat = Chat::default().sharing(resting.clone());
+    let claude = Fake {
+        fails: vec![("sonnet", "429 too many requests")],
+        ..Fake::default()
+    };
+    let standby = others(&[
+        ("sonnet", "Sonnet", Pays::Plan),
+        ("haiku", "Haiku", Pays::Plan),
+        ("openrouter:vendor/free", "Free", Pays::Free),
+    ]);
+
+    let message = with_model(dir.path(), "hi", "sonnet");
+    turn_with(&chat, &claude, &standby, message, true).await;
+
+    assert_eq!(asked_models(&claude), ["sonnet", "openrouter:vendor/free"]);
+    assert!(resting.until("claude:sonnet", unix_now()).is_some());
+}
+
+#[tokio::test]
+async fn switched_off_the_chat_asks_before_any_other_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let chat = Chat::default();
+    let claude = Fake {
+        fails: vec![("sonnet", "429 too many requests")],
+        ..Fake::default()
+    };
+    let standby = Others {
+        asks_first: true,
+        ..others(&[
+            ("sonnet", "Sonnet", Pays::Plan),
+            ("haiku", "Haiku", Pays::Plan),
+        ])
+    };
+
+    let message = with_model(dir.path(), "hi", "sonnet");
+    let updates = turn_with(&chat, &claude, &standby, message, false).await;
+
+    let asked: Vec<&serde_json::Value> = updates
+        .iter()
+        .filter_map(|update| match update {
+            ChatUpdate::Ask { tool, input, .. } if tool == "switch_model" => Some(input),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(asked.len(), 1, "{updates:?}");
+    assert_eq!(asked[0]["paid"], false);
+    assert_eq!(asked[0]["leaves"], false);
+    // The person said no, so nothing else was asked.
+    assert_eq!(asked_models(&claude), ["sonnet"]);
+}
+
+/// Flow tools with a flow still going.
+#[derive(Debug)]
+struct Busy;
+
+impl Toolbox for Busy {
+    fn tools(&self) -> Vec<ToolSpec> {
+        Vec::new()
+    }
+
+    fn standing(&self) -> Option<String> {
+        Some("Flows already started in this chat: research, job 41. Do not start it again.".into())
+    }
+
+    fn call<'a>(
+        &'a self,
+        _name: &'a str,
+        _input: serde_json::Value,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send + 'a>>
+    {
+        Box::pin(async { Ok(String::new()) })
+    }
+}
+
+#[tokio::test]
+async fn the_chat_says_it_is_looking_before_it_switches() {
+    let dir = tempfile::tempdir().unwrap();
+    let chat = Chat::default();
+    let claude = Fake {
+        fails: vec![("sonnet", "429 too many requests")],
+        ..Fake::default()
+    };
+    let standby = others(&[
+        ("sonnet", "Sonnet", Pays::Plan),
+        ("haiku", "Haiku", Pays::Plan),
+    ]);
+
+    let message = with_model(dir.path(), "hi", "sonnet");
+    let updates = turn_with(&chat, &claude, &standby, message, true).await;
+
+    let looking = updates.iter().position(|u| {
+        matches!(u, ChatUpdate::Looking { text } if text.contains("Sonnet") && text.contains("limit"))
+    });
+    let switched = updates
+        .iter()
+        .position(|u| matches!(u, ChatUpdate::Switched { .. }));
+    assert!(looking.is_some(), "{updates:?}");
+    assert!(looking < switched, "{updates:?}");
+}
+
+#[tokio::test]
+async fn a_model_of_another_maker_is_told_which_flows_are_still_going() {
+    let dir = tempfile::tempdir().unwrap();
+    let chat = Chat::default();
+    let claude = Fake {
+        fails: vec![("sonnet", "429 too many requests")],
+        ..Fake::default()
+    };
+    let standby = others(&[("ollama:qwen3", "qwen3", Pays::Local)]);
+    let message = ChatMessage {
+        toolbox: Some(Arc::new(Busy)),
+        mcp_config: Some("{\"mcpServers\":{}}".into()),
+        ..with_model(dir.path(), "write:a.txt", "sonnet")
+    };
+
+    turn_with(&chat, &claude, &standby, message, true).await;
+
+    let carried = told(&claude, 1);
+    assert!(carried.contains("job 41"), "{carried}");
+    assert!(carried.ends_with("write:a.txt"), "{carried}");
 }

@@ -1,5 +1,17 @@
 import { describe, expect, test } from "vitest";
-import { continueStep, endNotice, errorDetails, explain, finalSteps, limitNotice, progress, resumeFrom, runNotice } from "./result";
+import {
+  continueStep,
+  errorDetails,
+  errorWords,
+  explain,
+  finalSteps,
+  idleLine,
+  limitNotice,
+  liveLine,
+  progress,
+  resumeFrom,
+  runNotice,
+} from "./result";
 import { apply, started, type RunState } from "./runState";
 import type { Graph } from "./types";
 
@@ -15,6 +27,16 @@ describe("finalSteps", () => {
 
   test("every open end, in the order of the file", () => {
     expect(finalSteps(graph(["a", "b", "c"], ["a -> c", "a -> b"]))).toEqual(["b", "c"]);
+  });
+});
+
+describe("the line under the canvas before a run", () => {
+  test("counts what will work, or says that something is in the way", () => {
+    expect(idleLine(graph([], []), 0)).toBe("No steps yet");
+    expect(idleLine(graph(["a"], []), 0)).toBe("1 agent ready");
+    expect(idleLine(graph(["a", "b"], ["a -> b"]), 0)).toBe("2 agents ready");
+    expect(idleLine(graph(["a", "b"], ["a -> b"]), 1)).toBe("1 thing to fix");
+    expect(idleLine(graph(["a", "b"], ["a -> b"]), 3)).toBe("3 things to fix");
   });
 });
 
@@ -35,6 +57,14 @@ describe("the details of a failure, to send to someone who can help", () => {
 });
 
 describe("explain", () => {
+  test("offers a browser when a flow has none to open pages with", () => {
+    // The words of `PreflightError::NoBrowser`.
+    const said = "this flow opens web pages with Noon's own browser, which is not set up here. Add it in the Noon app: Settings, Web and apps";
+    expect(explain(said).fix).toBe("browser");
+    const app = "this flow works in an app on this computer, and that is not switched on here. Turn it on in the Noon app: Settings, Web and apps";
+    expect(explain(app).fix).toBe("apps");
+  });
+
   test.each([
     ["could not find `claude`; install Claude Code, or set FLOWAGENT_CLAUDE to its path", "settings"],
     ["could not start claude: access denied", "settings"],
@@ -81,44 +111,60 @@ describe("explain", () => {
 });
 
 describe("progress", () => {
-  const steps = ["a", "b", "c"];
+  const steps = graph(["a", "b", "c"], []);
   const run = (...events: ["started" | "skipped", string][]) =>
     events.reduce(
       (state, [kind, data]) => apply(state, { type: "event", run: "1", event: { kind, data } }),
       started(),
     );
 
-  test("starts at the first step", () => {
-    expect(progress(run(), steps)).toEqual({ at: 1, of: 3 });
+  test("starts with nothing done", () => {
+    expect(progress(null, steps)).toEqual({ done: 0, of: 3 });
+    expect(progress(run(), steps)).toEqual({ done: 0, of: 3 });
   });
 
   test("counts the steps that are over, and not those inside a repeat", () => {
     const state = run(["skipped", "a"], ["started", "b"], ["skipped", "inside"]);
-    expect(progress(state, steps)).toEqual({ at: 2, of: 3 });
+    expect(progress(state, steps)).toEqual({ done: 1, of: 3 });
   });
 
-  test("does not go past the last step", () => {
+  test("ends with all of them", () => {
     const state = run(["skipped", "a"], ["skipped", "b"], ["skipped", "c"]);
-    expect(progress(state, steps)).toEqual({ at: 3, of: 3 });
+    expect(progress(state, steps)).toEqual({ done: 3, of: 3 });
   });
 });
 
-describe("endNotice", () => {
-  const over = { ...started(), status: "succeeded" as const, cost: 0.12 };
+describe("the live line of a run", () => {
+  const flow = graph(["a", "b", "ok"], ["a -> ok", "b -> ok"]);
+  flow.nodes.push({ id: "again", type: "loop", until: "good", max_iterations: 3, body: graph(["inside"], []) } as never);
+  const step = (state: RunState, kind: "started" | "skipped", data: string) =>
+    apply(state, { type: "event", run: "1", event: { kind, data } });
 
-  test("says how a run went when it stops running", () => {
-    expect(endNotice("running", over, "Hello")).toBe("Hello: finished, $0.12");
-    expect(endNotice("running", { ...over, status: "failed" }, "Hello")).toBe(
-      "Hello: failed, $0.12",
+  test("counts what works and what waits, and not a Repeat beside the step inside it", () => {
+    let run = started();
+    expect(liveLine(run, flow)).toBe("Starting…");
+    run = step(run, "started", "a");
+    expect(liveLine(run, flow)).toBe("1 step running");
+    run = step(step(run, "started", "b"), "started", "ok");
+    run = apply(run, { type: "checkpoint", run: "1", node: "ok", message: "Send?", input: "", plan: false });
+    expect(liveLine(run, flow)).toBe("2 steps running · 1 waiting for approval");
+    run = step(step(step(step(run, "skipped", "a"), "skipped", "b"), "started", "again"), "started", "inside");
+    expect(liveLine(run, flow)).toBe("1 step running · 1 waiting for approval");
+  });
+
+  test("does not say that a limit waits for approval", () => {
+    const pause = { type: "paused", run: "1", node: "a", resets_at: 9, reason: "limit", model: null } as const;
+    const held = apply(step(started(), "started", "a"), pause);
+    expect(liveLine(held, flow)).toBe("1 waiting for your choice");
+    expect(liveLine(apply(held, { type: "waiting", run: "1", node: "a", until: 9 }), flow)).toBe(
+      "1 waiting for a limit to lift",
     );
   });
+});
 
-  test("says nothing when you stopped it, or when nothing just ended", () => {
-    expect(endNotice("running", { ...over, status: "cancelled" }, "Hello")).toBeNull();
-    expect(endNotice("succeeded", over, "Hello")).toBeNull();
-    expect(endNotice(undefined, started(), "Hello")).toBeNull();
-    expect(endNotice("running", null, "Hello")).toBeNull();
-  });
+test("a kept error says that the person declined, and leaves the others as they are", () => {
+  expect(errorWords("`ok` failed inside the loop: rejected at the checkpoint")).toContain("You declined");
+  expect(errorWords("the teapot refused")).toBe("the teapot refused");
 });
 
 describe("continueStep", () => {
@@ -161,7 +207,7 @@ describe("limitNotice", () => {
   const stuck = {
     ...started(),
     limits: [
-      { node: "write", resetsAt: null, reason: "hit your limit", model: null, until: null, spend: null },
+      { node: "write", resetsAt: null, reason: "hit your limit", model: null, until: null, why: "limit" as const, spend: null },
     ],
   };
 
@@ -180,6 +226,14 @@ describe("limitNotice", () => {
     expect(said?.title).toBe("Weekly update reached its spending limit");
     expect(said?.text).toContain("nothing is lost");
     expect(said?.text).toContain("allow more");
+  });
+
+  test("asks for another model, when the step's own cannot be used", () => {
+    const gone = { ...stuck, limits: [{ ...stuck.limits[0], why: "gone" as const }] };
+    const said = limitNotice(0, gone, "Weekly update");
+    expect(said?.title).toBe("Weekly update needs another model");
+    expect(said?.text).toContain("nothing is lost");
+    expect(said?.text).not.toContain("to wait");
   });
 
   test("says nothing for a limit it already told about, or when none is waiting", () => {

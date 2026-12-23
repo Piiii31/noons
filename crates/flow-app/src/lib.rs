@@ -7,9 +7,11 @@ pub mod carry;
 mod chat;
 pub mod chooser;
 mod claude_status;
+pub mod cli_versions;
 mod conductor;
 mod conductor_http;
 mod connectors;
+mod council;
 mod create;
 mod data;
 mod discover;
@@ -19,9 +21,11 @@ mod favorites;
 mod files;
 mod finder;
 mod github;
+mod graphify;
 mod history;
 mod hub;
 pub mod install;
+mod job_steps;
 mod learned;
 mod library;
 mod links;
@@ -35,10 +39,14 @@ mod profiles;
 mod program_models;
 mod provider_accounts;
 pub mod providers;
+pub mod reach;
+mod readiness;
 pub mod recovery;
 pub mod registry;
+mod resting;
 mod rights;
 mod roles;
+pub mod routing;
 mod run;
 mod runs;
 pub mod saver;
@@ -61,8 +69,8 @@ pub use claude_status::{
     claude_status, claude_status_as, parse_auth_status, sign_in, ClaudeStatus,
 };
 pub use conductor::{
-    Asker, Changed, Conductor, FlowJob, JobAsk, JobState, Launch, MissionView, PieceState,
-    PieceView, Scheduling, Stop, DEFAULT_CAP_USD, MOST_AT_ONCE, WAIT_MOST,
+    Asker, Assignment, Changed, Conductor, FlowJob, FlowReview, JobAsk, JobState, Launch,
+    MissionView, PieceState, PieceView, Scheduling, Stop, DEFAULT_CAP_USD, MOST_AT_ONCE, WAIT_MOST,
 };
 pub use conductor_http::{bridged, Bridge};
 pub use connectors::{
@@ -93,6 +101,7 @@ pub use history::{
     KEPT_RUNS,
 };
 pub use hub::{global_skills, project_skills, web_hub};
+pub use job_steps::{JobStep, StepState};
 pub use learned::{record_written, written_by_mission};
 pub use library::{Library, SavedFlow};
 pub use links::is_claude_link;
@@ -102,6 +111,7 @@ pub use pack::{pack, read_brought, receive, BuiltFile, Pack, PackChoices, Receiv
 pub use planner::{Approved, PlanTurn, PlanView, Planner};
 pub use profiles::{Profile, ProfileError, Profiles, OWN_ACCOUNT};
 pub use provider_accounts::{Book, ProviderAccount, ProviderAccounts};
+pub use resting::Resting;
 pub use roles::{fill_roles, works_offline};
 pub use run::{
     run_recorded, run_scheduled, run_scheduled_standing_by, run_scheduled_with, Outcome,

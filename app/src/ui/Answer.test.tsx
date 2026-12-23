@@ -25,12 +25,23 @@ describe("an answer written by a model", () => {
     expect(html).toContain("https://example.com/c.png?secret=1");
   });
 
-  test("shows links as words with their address, which cannot be followed", () => {
+  test("shows links as words with their site, which cannot be followed", () => {
     const html = shown("[read this](https://example.com/a) and https://example.com/b");
     expect(html).not.toContain("<a ");
     expect(html).not.toContain("href");
-    expect(html).toContain("read this (https://example.com/a)");
-    expect(html.split("https://example.com/b")).toHaveLength(2);
+    expect(html).toMatch(/title="Copy https:\/\/example.com\/a"[^>]*>read this<span[^>]*> example.com</);
+    expect(html).toContain(">https://example.com/b</button>");
+  });
+
+  test("shows the true site of a link that names another", () => {
+    expect(shown("[bank.com](https://evil.example/login)")).toContain("> evil.example<");
+    expect(shown("[here](https://bank.com@evil.example/)")).toContain("> evil.example<");
+  });
+
+  test("puts a table in a box that scrolls, and a Copy beside code", () => {
+    expect(shown("| a |\n|---|\n| 1 |")).toMatch(/class="answer-table"[^>]*tabindex="0"/);
+    expect(shown("```\nnpm test\n```")).toContain("Copy the code");
+    expect(shown("`npm test`")).not.toContain("Copy the code");
   });
 
   test("drops an address that would run something", () => {

@@ -4,7 +4,7 @@ import { helperLine, helperState, helperWords } from "../flow/helpers";
 import { Answer } from "./Answer";
 import { Dialog } from "./Dialog";
 import { HELPER_PICTURES } from "./helperPictures";
-import { ChevronRight } from "./icons";
+import { ChevronRight, Users } from "./icons";
 
 export interface ShownHelper {
   id: string;
@@ -27,6 +27,9 @@ export function HelpersDialog(props: {
   return (
     <Dialog
       title={`${props.step}: ${helperWords(props.helpers)}`}
+      icon={Users}
+      tone="rose"
+      about="What each helper was asked, and what it answered."
       wide
       onClose={props.onClose}
       actions={

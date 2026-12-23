@@ -1,6 +1,7 @@
 //! Noon's own agent: any model behind an OpenAI-style address becomes an
 //! agent that works on this computer, with the same rules a Claude step has.
 
+pub mod acp;
 mod agent;
 mod any;
 pub mod args;
@@ -24,4 +25,4 @@ pub use any::AnyEngine;
 pub use chat::AnyChat;
 pub use memory::Memory;
 pub use price::{Listed, Price, Prices};
-pub use tools::Search;
+pub use tools::{Hit, Search};

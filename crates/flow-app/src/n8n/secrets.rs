@@ -87,7 +87,7 @@ pub fn looks_like_secret(text: &str) -> bool {
 
 /// The same address without the password in front of the host, and without the
 /// value of any query part that is named like a key.
-fn clean_url(text: &str, removed: &mut usize) -> String {
+pub fn clean_url(text: &str, removed: &mut usize) -> String {
     let Some((scheme, rest)) = text.split_once("://") else {
         return text.to_string();
     };

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
 import { Dialog } from "./Dialog";
+import { Trash2, Zap } from "./icons";
 import { Switch } from "./kit/controls";
 import { SettingRow } from "./kit/SectionCard";
 import { showToast } from "./kit/toasts";
@@ -67,6 +68,8 @@ export function TokenSaver({ on, onChange }: { on: boolean; onChange: (on: boole
       {asking === "on" && (
         <Dialog
           title="Turn on the token saver?"
+          icon={Zap}
+          about="This is TokenEconomizer, open-source code from Microsoft (MIT licence). Noon downloads one fixed version, under 1 MB, from GitHub. It needs Python 3.10 or newer."
           // What is being fetched goes on when this is closed.
           onClose={() => setAsking(null)}
           actions={
@@ -80,10 +83,6 @@ export function TokenSaver({ on, onChange }: { on: boolean; onChange: (on: boole
             </>
           }
         >
-          <p>
-            This is TokenEconomizer, open-source code from Microsoft (MIT licence). Noon downloads one fixed
-            version, under 1 MB, from GitHub. It needs Python 3.10 or newer.
-          </p>
           <ul className="saver-list">
             <li>Its Python runs on this computer while Claude works in a chat or a run you start here.</li>
             <li>
@@ -104,6 +103,9 @@ export function TokenSaver({ on, onChange }: { on: boolean; onChange: (on: boole
       {asking === "remove" && (
         <Dialog
           title="Remove the token saver?"
+          icon={Trash2}
+          tone="danger"
+          about="Its download and everything it learned about your projects will be deleted. This cannot be undone."
           onClose={() => setAsking(null)}
           actions={
             <>
@@ -115,9 +117,7 @@ export function TokenSaver({ on, onChange }: { on: boolean; onChange: (on: boole
               </button>
             </>
           }
-        >
-          <p>Its download and everything it learned about your projects will be deleted. This cannot be undone.</p>
-        </Dialog>
+        />
       )}
     </>
   );

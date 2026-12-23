@@ -12,6 +12,23 @@ const ALL: Have = Have {
 };
 
 #[test]
+fn acp_installation_is_guided_and_uses_the_selected_cli_for_setup() {
+    for (kind, name, command) in [
+        (Kind::Agy, "agy", "& 'agy'"),
+        (Kind::Hermes, "hermes", "& 'hermes' setup"),
+    ] {
+        let guide = plan(kind, Os::Windows, ALL);
+        assert!(!guide.can_run && guide.command.is_empty() && guide.needs.is_none());
+        assert!(guide
+            .page
+            .unwrap()
+            .starts_with(&format!("https://{}/", guide.from)));
+        let (_, args) = sign_in_terminal(kind, Os::Windows, name).unwrap();
+        assert_eq!(args.last().unwrap(), command);
+    }
+}
+
+#[test]
 fn claude_code_comes_from_the_official_installer_on_every_system() {
     let windows = plan(Kind::Claude, Os::Windows, ALL);
     assert!(windows.can_run);
@@ -55,13 +72,19 @@ fn what_runs_is_what_the_plan_shows() {
 }
 
 #[test]
-fn gemini_and_codex_need_node_first_when_there_is_no_npm() {
+fn standalone_codex_does_not_need_node_on_windows() {
     let none = Have {
         npm: false,
         winget: true,
         brew: true,
     };
-    for kind in [Kind::Gemini, Kind::Codex] {
+    let codex = plan(Kind::Codex, Os::Windows, none);
+    assert!(codex.can_run && codex.needs.is_none());
+    assert!(codex
+        .command
+        .contains("https://chatgpt.com/codex/install.ps1"));
+    {
+        let kind = Kind::Gemini;
         let shown = plan(kind, Os::Windows, none);
         assert_eq!(shown.needs, Some(Kind::Node));
         assert!(!shown.can_run, "{kind:?}");

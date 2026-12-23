@@ -206,6 +206,89 @@ fn leads_judge() -> Judge {
 }
 
 #[tokio::test]
+#[cfg(all(windows, target_arch = "x86_64"))]
+async fn a_reviewed_release_uses_tagged_docs_and_only_downloads_the_approved_zip() {
+    use sha2::{Digest, Sha256};
+    use std::io::{Cursor, Write};
+    let mut image = vec![0u8; 160];
+    image[..2].copy_from_slice(b"MZ");
+    image[60] = 80;
+    image[80..86].copy_from_slice(b"PE\0\0\x64\x86");
+    let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    archive
+        .start_file("bin/leads.exe", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    archive.write_all(&image).unwrap();
+    let bytes = archive.finish().unwrap().into_inner();
+    let hash: String = Sha256::digest(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let readme = "Use the portable release on Windows. Usage: leads.exe --city Lyon";
+    let mut source = FakeWeb::default().repo("a/leads", readme, &[]);
+    source.hits = vec![("a/leads", 80)];
+    let metadata = json!({"tag_name":"v2.1","draft":false,"prerelease":false,"assets":[
+        {"name":"leads-win-x64.zip","state":"uploaded","size":bytes.len(),"digest":format!("sha256:{hash}")}
+    ]});
+    source.pages.insert(
+        format!("{API}/repos/a/leads/releases/latest"),
+        serde_json::to_vec(&metadata).unwrap(),
+    );
+    source.pages.insert(
+        format!("{API}/repos/a/leads/commits/v2.1"),
+        format!(r#"{{"sha":"{SHA}"}}"#).into_bytes(),
+    );
+    let mut judge = Judge::default();
+    judge
+        .says
+        .insert("a/leads", good("leads", &[], "./program.exe"));
+    // The asset isn't even available until after review.
+    let for_review = FakeWeb {
+        pages: source.pages.clone(),
+        hits: source.hits.clone(),
+        ..Default::default()
+    };
+    let result = search(for_review, &judge, &[need("leads", &["a/leads"])]).await;
+    let candidate = &result.candidates[0];
+    assert!(candidate.readme.contains("--city Lyon"));
+    assert_eq!(candidate.tool.release.as_ref().unwrap().tag, "v2.1");
+    let mut flow = flow();
+    add_tools(&mut flow, std::slice::from_ref(candidate));
+    let reopened = parse(&flow_core::to_markdown(&flow).unwrap()).unwrap();
+    let tool = &reopened.meta.requires.tools[0];
+    assert_eq!(tool, &candidate.tool);
+    let folder = tempfile::tempdir().unwrap();
+    let url = "https://github.com/a/leads/releases/download/v2.1/leads-win-x64.zip";
+    source.pages.insert(url.into(), bytes.clone());
+    let mut bad = FakeWeb {
+        pages: source.pages.clone(),
+        ..Default::default()
+    };
+    bad.pages.get_mut(url).unwrap()[0] ^= 1;
+    let progress = Arc::new(|_: String| {});
+    assert!(flow_app::tools::install_tool(
+        &Hub::new(bad),
+        tool,
+        folder.path(),
+        false,
+        progress.clone()
+    )
+    .await
+    .is_err());
+    assert!(!tool.installed_in(folder.path()));
+    let installed =
+        flow_app::tools::install_tool(&Hub::new(source), tool, folder.path(), false, progress)
+            .await
+            .unwrap();
+    assert!(tool.installed_in(folder.path()));
+    assert_eq!(std::fs::read(installed.join("program.exe")).unwrap(), image);
+    assert_eq!(
+        std::fs::read_to_string(installed.join("README.md")).unwrap(),
+        readme
+    );
+}
+
+#[tokio::test]
 async fn a_tool_that_fits_comes_back_pinned_and_ready_to_read() {
     let found = search(web(), &leads_judge(), &[need("google maps leads", &[])]).await;
     assert_eq!(found.candidates.len(), 1, "{:?}", found.problems);

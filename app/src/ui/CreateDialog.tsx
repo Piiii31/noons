@@ -5,22 +5,21 @@ import { jobDescription, type N8nJob } from "../flow/n8n";
 import { effortsFor, modelName, validEffort } from "../flow/models";
 import { providerOf, keptModel } from "../flow/providers";
 import { plannerModel } from "../flow/standIn";
-import { defaultTicks, needsReading, pickKey, planSteps, riskyTicked, ticked, type PlanStep } from "../flow/plan";
-import { permissionSentence, POWERFUL } from "../flow/permissions";
+import { assignmentWords, defaultTicks, needsReading, pickKey, planSteps, riskyTicked, ticked, type PlanStep } from "../flow/plan";
 import { risks } from "../flow/risks";
 import { defaultToolTicks, tickedTools, toolKey, unusualTicked } from "../flow/tools";
 import type { Flow, McpServer } from "../flow/types";
 import { COSTS, type ModelCost } from "../flow/settings";
+import { Allowed } from "./Allowed";
 import { NameArt } from "./art";
 import { ConnectorChips } from "./ConnectorChips";
-import { Dialog } from "./Dialog";
+import { Dialog, Section } from "./Dialog";
 import { Check, EffortSelect } from "./fields";
-import { Brain, Globe, Users } from "./icons";
+import { Brain, WandSparkles, Workflow } from "./icons";
 import { Switch } from "./kit/controls";
 import { Segmented } from "./kit/Segmented";
-import { MODE_ICONS, MODE_NAMES } from "./modes";
 import { ModelPicker } from "./pickers";
-import { STEP_ICONS } from "./stepIcons";
+import { StepLine } from "./StepLine";
 import { ToolOffer } from "./ToolOffer";
 
 const REMEMBERED = "flowagent.create";
@@ -206,6 +205,7 @@ export function CreateDialog(props: {
     setAdding("");
     try {
       const approved = await api.createApprove(
+        planned.revision ?? 0,
         ticked(planned, chosen),
         tickedTools(planned, chosenTools),
         agreedRisky,
@@ -234,38 +234,40 @@ export function CreateDialog(props: {
 
   const settings = (
     <>
-      <div className="mt-2 grid grid-cols-2 gap-2">
-        <div className={thinks ? undefined : "col-span-2"}>
-          <ModelPicker
-            label="Model for planning"
-            unset={null}
-            value={options.model}
-            onChange={(model) => set({ model, effort: validEffort(model, options.effort) ?? "high" })}
-          />
-        </div>
-        {thinks && (
-          <label className="pick">
-            <Brain size={16} aria-hidden="true" />
-            <EffortSelect
-              label="How much it thinks while planning"
+      <Section title="Who plans it">
+        <div className="grid grid-cols-2 gap-2">
+          <div className={thinks ? undefined : "col-span-2"}>
+            <ModelPicker
+              label="Model for planning"
               unset={null}
-              model={options.model}
-              value={options.effort}
-              onChange={(effort) => set({ effort })}
+              value={options.model}
+              onChange={(model) => set({ model, effort: validEffort(model, options.effort) ?? "high" })}
             />
-          </label>
-        )}
-      </div>
-      <div className="mt-3">
+          </div>
+          {thinks && (
+            <label className="pick">
+              <Brain size={16} aria-hidden="true" />
+              <EffortSelect
+                label="How much it thinks while planning"
+                unset={null}
+                model={options.model}
+                value={options.effort}
+                onChange={(effort) => set({ effort })}
+              />
+            </label>
+          )}
+        </div>
+      </Section>
+      <Section title="After the plan">
         <Segmented label="What happens after the plan is made" value={how} options={HOW} onChange={chooseHow} />
         <p className="hint mt-1">
           {how === "plan"
             ? "You read the plan, then approve it. Nothing is added before that."
             : "The plan is made and built at once when it needs nothing from you. If it uses Auto mode, your browser or something risky, it stops so you can read it first."}
         </p>
-      </div>
+      </Section>
       {props.onCost && (
-        <div className="mt-3">
+        <Section title="Models for the steps">
           <Segmented
             label="Models for the steps"
             value={props.cost ?? "any"}
@@ -281,10 +283,10 @@ export function CreateDialog(props: {
                 ? "Steps get paid models, the best that fit each job. Free ones are left out."
                 : "Each step gets the best model for its job, free or paid, from the ones you connected."}
           </p>
-        </div>
+        </Section>
       )}
       {byClaude ? (
-        <>
+        <Section title="While it plans, Claude may">
           <Switch
             label="Use my Chrome"
             hint="Claude may open and read pages. It does not click or type."
@@ -305,7 +307,7 @@ export function CreateDialog(props: {
               label="Use my own Claude Code settings"
             />
           </details>
-        </>
+        </Section>
       ) : (
         <p className="hint mt-2">
           {modelName(options.model)} plans from your words. Looking in your folder, searching the web and
@@ -343,6 +345,9 @@ export function CreateDialog(props: {
     return (
       <Dialog
         title={job.goal === "mix" ? "Mix with AI" : "Upgrade with AI"}
+        icon={WandSparkles}
+        tone="rose"
+        about={`${who} reads the drafts Noon made from the files, then plans the result and looks for skills and programs on GitHub.`}
         // Closing while it plans stops the planning. An install under way is let finish.
         onClose={busy === "installing" ? undefined : props.onCancel}
         actions={
@@ -371,10 +376,6 @@ export function CreateDialog(props: {
       >
         {error && <p className="bad selectable mb-2">{error}</p>}
         <p className="selectable">{jobDescription(job)}</p>
-        <p className="hint mt-1">
-          {who} reads the drafts Noon made from the files, then plans the result and looks for skills and
-          programs on GitHub.
-        </p>
         {busy === null ? settings : (working || building)}
       </Dialog>
     );
@@ -384,6 +385,9 @@ export function CreateDialog(props: {
     return (
       <Dialog
         title="Create with AI"
+        icon={WandSparkles}
+        tone="rose"
+        about={`${who} plans the steps, picks a model and effort for each, and reads skills and ready-made programs on GitHub for those that need one.`}
         onClose={props.onCancel}
         actions={
           <>
@@ -413,10 +417,6 @@ export function CreateDialog(props: {
           onChange={(e) => setDescription(e.target.value)}
         />
         <ConnectorChips folder={props.folder} chosen={connectors} onChange={setConnectors} disabled={busy !== null} />
-        <p className="hint mt-2">
-          {who} plans the steps, picks a model and thinking for each, and reads skills and ready-made
-          programs on GitHub for those that need one.
-        </p>
         {busy === null ? settings : (working || building)}
       </Dialog>
     );
@@ -427,11 +427,13 @@ export function CreateDialog(props: {
   return (
     <Dialog
       title={view.flow.meta.name}
+      icon={Workflow}
+      about={view.summary}
       // A plan cost time and money: Escape must not throw it away.
       actions={
         <>
           <button type="button" className="btn" onClick={props.onCancel}>
-            Cancel
+            Discard
           </button>
           <button
             type="button"
@@ -439,7 +441,7 @@ export function CreateDialog(props: {
             disabled={busy !== null || (risky && !agreed) || (unusual && !unusualAgreed)}
             onClick={() => void approve(view, ticks, toolTicks, agreed, unusualAgreed)}
           >
-            {busy === "installing" ? "Installing" : props.discards ? "Discard changes and open" : "Approve and open"}
+            {busy === "installing" ? "Installing" : props.discards ? "Create flow and lose my changes" : "Create flow"}
           </button>
         </>
       }
@@ -451,10 +453,10 @@ export function CreateDialog(props: {
       )}
       {held && (
         <p className="warn selectable mb-2" role="status">
-          Not built yet: {held} Read the plan, then approve it.
+          Not built yet: {held} Read the plan, then press Create flow.
         </p>
       )}
-      <p className="selectable">{view.summary}</p>
+      {props.discards && <p className="warn mb-2">The flow you have open has changes that are not saved.</p>}
       {view.problems.length > 0 && (
         <ul className="warn selectable mt-2">
           {view.problems.map((problem) => (
@@ -462,62 +464,64 @@ export function CreateDialog(props: {
           ))}
         </ul>
       )}
-      <SearchAgain
-        failed={view.search_failed}
-        busy={busy !== null}
-        reader={reader}
-        onReader={setReader}
-        onSearch={() => void searchAgain()}
-      />
-
-      <h3 className="mt-3 font-extrabold">Steps</h3>
-      <ul>
-        {rows.map((row) => (
-          <Step
-            key={row.id}
-            row={row}
-            view={view}
-            ticks={ticks}
-            onTicks={setTicks}
-            toolTicks={toolTicks}
-            onToolTicks={setToolTicks}
-          />
-        ))}
-      </ul>
-
-      <h3 className="mt-3 font-extrabold">What it is allowed to do</h3>
-      {found.permissions.length === 0 ? (
-        <p className="hint">{permissionSentence([], risks(found).length > 0)}</p>
-      ) : (
-        <ul>
-          {found.permissions.map((tool) => (
-            <li key={tool}>
-              <code className="mono">{tool}</code>
-              {POWERFUL.test(tool) && <span className="text-fail"> can change files or run commands</span>}
-            </li>
+      <Section title="Steps">
+        <ul className="dialog-rows">
+          {rows.map((row) => (
+            <Step
+              key={row.id}
+              row={row}
+              view={view}
+              ticks={ticks}
+              onTicks={setTicks}
+              toolTicks={toolTicks}
+              onToolTicks={setToolTicks}
+            />
           ))}
         </ul>
-      )}
-      {risks(found).map((line) => (
-        <p key={line} className="bad mt-1">
-          {line}
-        </p>
-      ))}
-      {rows.some((row) => row.helpers) && (
-        <p className="hint mt-1">A step that may use helpers can start agents of its own. That costs more.</p>
-      )}
-      {connectors.length > 0 && (
-        <p className="hint mt-1">
-          It can talk to: {connectors.map((server) => server.name).join(", ")}. A step that uses one can use all of
-          its tools.
-        </p>
-      )}
-      {found.inputs.length > 0 && (
-        <p className="hint mt-1">
-          It will ask you for: {found.inputs.map((input) => input.label).join(", ")}.
-        </p>
-      )}
-      <p className="hint mt-1">This plan cost {money(view.cost_usd)} so far.</p>
+        {rows.some((row) => row.helpers) && (
+          <p className="hint">A step that may use helpers can start agents of its own. That costs more.</p>
+        )}
+        {view.assignments?.some(a => a.kind === "model" && a.pending) && (
+          <p className="hint">Creating it also tests the listed models before installation. Providers may charge for these requests. A failed check stops the build.</p>
+        )}
+        <SearchAgain
+          failed={view.search_failed}
+          busy={busy !== null}
+          reader={reader}
+          onReader={setReader}
+          onSearch={() => void searchAgain()}
+        />
+      </Section>
+
+      <Section title="What it is allowed to do">
+        {risks(found).map((line) => (
+          <p key={line} className="bad">
+            {line}
+          </p>
+        ))}
+        <Allowed tools={found.permissions} beyond={risks(found).length > 0} />
+      </Section>
+
+      <Section title="Good to know">
+        <dl className="facts">
+          {connectors.length > 0 && (
+            <>
+              <dt>Connectors</dt>
+              <dd>
+                {connectors.map((server) => server.name).join(", ")}. A step that uses one can use all of its tools.
+              </dd>
+            </>
+          )}
+          {found.inputs.length > 0 && (
+            <>
+              <dt>It asks you for</dt>
+              <dd>{found.inputs.map((input) => input.label).join(", ")}</dd>
+            </>
+          )}
+          <dt>Cost of this plan</dt>
+          <dd>{money(view.cost_usd)} so far</dd>
+        </dl>
+      </Section>
 
       {risky && (
         <Check
@@ -534,12 +538,12 @@ export function CreateDialog(props: {
         />
       )}
 
-      <div className="mt-3">
-        {error && <p className="bad selectable mb-2">{error}</p>}
+      <Section title="Change the plan">
+        {error && <p className="bad selectable">{error}</p>}
         <textarea
           className="field"
           aria-label="What should change?"
-          placeholder="Say what to change, for example: use a cheaper model for the research"
+          placeholder="For example: use a cheaper model for the research"
           rows={2}
           value={change}
           disabled={busy !== null}
@@ -548,14 +552,14 @@ export function CreateDialog(props: {
         {busy === "planning" ? (
           working
         ) : (
-          <div className="mt-1 flex gap-2">
+          <div className="flex gap-2">
             <button
               type="button"
               className="btn btn-small"
               disabled={busy !== null || !change.trim()}
               onClick={() => void plan(change, false)}
             >
-              Change the plan
+              Edit plan
             </button>
             <button
               type="button"
@@ -567,7 +571,7 @@ export function CreateDialog(props: {
             </button>
           </div>
         )}
-      </div>
+      </Section>
     </Dialog>
   );
 }
@@ -582,8 +586,6 @@ function Step(props: {
 }) {
   const { row, view, ticks, toolTicks } = props;
   const tools = view.tools.filter((tool) => tool.step === row.id);
-  const Icon = STEP_ICONS[row.type];
-  const Mode = MODE_ICONS[row.mode];
   const picks = view.picks.filter((pick) => pick.step === row.id);
 
   const tick = (key: string, on: boolean) => {
@@ -600,28 +602,10 @@ function Step(props: {
   };
 
   return (
-    <li className="plan-step" style={{ marginLeft: row.depth * 20 }}>
-      <div className="flex flex-wrap items-center gap-2">
-        <Icon size={16} aria-hidden="true" />
-        <strong>{row.id}</strong>
-        <span className="hint">{row.who}</span>
-        {row.type === "agent" && (
-          <span className="tag" data-mode={row.mode}>
-            <Mode size={13} aria-hidden="true" />
-            {MODE_NAMES[row.mode]}
-          </span>
-        )}
-        {row.browser && (
-          <span className="tag" data-mode="auto">
-            <Globe size={13} aria-hidden="true" />
-            Your browser
-          </span>
-        )}
-        {row.helpers && (
-          <span className="tag">
-            <Users size={13} aria-hidden="true" />
-            May use helpers
-          </span>
+    <li className="plan-step" style={{ paddingLeft: `${0.75 + row.depth * 1.25}rem` }}>
+      <StepLine row={row}>
+        {view.assignments?.filter(a => a.step === row.id && a.kind !== "skill" && a.kind !== "connector").map(a =>
+          <span key={a.kind + a.id + a.revision} className="hint selectable">{assignmentWords(a).replace(`${row.who} · `, "")}</span>
         )}
         {row.skills.map((skill) => (
           <span key={skill} className="tag">
@@ -634,7 +618,7 @@ function Step(props: {
             {name}
           </span>
         ))}
-      </div>
+      </StepLine>
       {picks.map((pick) => {
         const skill = view.skills.find((s) => s.id === pick.id);
         if (!skill) return null;
@@ -703,17 +687,21 @@ export function SearchAgain(props: {
 }) {
   if (!props.failed) return null;
   return (
-    <div className="mt-2 flex flex-wrap items-center gap-2">
-      <button type="button" className="btn btn-small" disabled={props.busy} onClick={props.onSearch}>
-        Search again
-      </button>
-      <ModelPicker
-        label="Model that reads what is found"
-        unset="Noon picks"
-        value={props.reader}
-        onChange={props.onReader}
-      />
-      <span className="hint">The plan stays as it is.</span>
+    <div>
+      <p className="hint">The search for skills and programs fell short. Searching again keeps the plan as it is.</p>
+      <div className="mt-2 flex items-center gap-2">
+        <div className="min-w-0 flex-1">
+          <ModelPicker
+            label="Model that reads what is found"
+            unset="Noon picks"
+            value={props.reader}
+            onChange={props.onReader}
+          />
+        </div>
+        <button type="button" className="btn" disabled={props.busy} onClick={props.onSearch}>
+          Search again
+        </button>
+      </div>
     </div>
   );
 }

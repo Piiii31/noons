@@ -24,8 +24,9 @@ function settings(node: FlowNode, keeps: boolean): string {
       onAddConnector={none}
       onRename={none}
       onRemove={none}
+      onClose={none}
       onEnter={none}
-      onWeb={none}
+      onAllow={none}
     />,
   );
 }
@@ -57,6 +58,22 @@ describe("a step that is checked", () => {
     }
   });
 
+  it("offers to go on without a step that keeps failing", () => {
+    expect(settings(step, false)).toContain("Go on without it if it still fails");
+  });
+
+  it("offers a debate to go on without a debater that fails", () => {
+    const talk: FlowNode = {
+      id: "d",
+      type: "debate",
+      prompt: "which",
+      participants: [{ model: "haiku" }, { model: "sonnet" }],
+      max_rounds: 1,
+      stop: "rounds",
+    };
+    expect(settings(talk, false)).toContain("Go on without a debater that fails");
+  });
+
   it("offers no flow to fall back on when the file keeps none", () => {
     expect(settings(step, false)).toContain("Check when done");
     expect(settings(step, false)).not.toContain("Then run a flow of this file");
@@ -67,11 +84,11 @@ describe("a step that is checked", () => {
   });
 });
 
-describe("a step's thinking", () => {
+describe("a step's effort", () => {
   it("is not asked about for a model without levels", () => {
     const step: AgentNode = { id: "a", type: "agent", prompt: "go", model: "ollama:qwen3:8b" };
-    expect(settings(step, false)).not.toContain("How much it thinks");
-    expect(settings({ ...step, model: "opus" }, false)).toContain("How much it thinks");
+    expect(settings(step, false)).not.toContain('<span class="label">Effort</span>');
+    expect(settings({ ...step, model: "opus" }, false)).toContain('<span class="label">Effort</span>');
   });
 });
 

@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import { api, type Example, type Favorite } from "../api";
 import type { Flow } from "../flow/types";
-import { Dialog } from "./Dialog";
-import { FileText, FolderOpen, Star } from "./icons";
+import { Dialog, Section } from "./Dialog";
+import { FileText, FolderOpen, Star, Workflow } from "./icons";
 import { Cards, type Card } from "./Palette";
 
 /**
@@ -41,10 +41,12 @@ export function FlowPicker(props: {
   return (
     <Dialog
       title="Add a flow as one step"
+      icon={Workflow}
+      about="Its steps go inside one card, which you connect like any step. Double-click the card to see or change them."
       onClose={props.onClose}
       actions={
         <>
-          <button type="button" className="btn" onClick={props.onFile}>
+          <button type="button" className="btn mr-auto" onClick={props.onFile}>
             <FolderOpen size={16} aria-hidden="true" /> From a file…
           </button>
           <button type="button" className="btn" onClick={props.onClose}>
@@ -53,18 +55,12 @@ export function FlowPicker(props: {
         </>
       }
     >
-      <p className="hint">
-        Its steps go inside one card, which you connect like any step. Double-click the card to see or
-        change them.
-      </p>
-      <h3 className="side-sub">Your favorites</h3>
-      {mine.length > 0 ? (
-        <Cards cards={mine} />
-      ) : (
-        <p className="hint">Star a flow to keep it here.</p>
-      )}
-      <h3 className="side-sub">Ready-made</h3>
-      <Cards cards={ready} />
+      <Section title="Your favorites">
+        {mine.length > 0 ? <Cards cards={mine} /> : <p className="hint">Star a flow to keep it here.</p>}
+      </Section>
+      <Section title="Ready-made">
+        <Cards cards={ready} />
+      </Section>
     </Dialog>
   );
 }

@@ -9,7 +9,7 @@ use std::time::Duration;
 use flow_core::{parse, to_markdown, Flow, Graph, Node, NodeKind};
 use flow_runner::{
     preflight, unix_now, wait_for, Approver, Checkpoint, Engine, Hooked, LimitChoice, LimitGate,
-    Paused, RunEvent, RunOptions, Spend,
+    Paused, RunEvent, RunOptions, Spend, Why,
 };
 use serde::Serialize;
 use tokio::sync::oneshot;
@@ -20,6 +20,8 @@ use crate::conductor_http::bridged;
 use crate::connectors::Keychain;
 use crate::history::{History, NewRun, RunRecord, RunStatus, Trigger};
 use crate::library::Library;
+use crate::reach::{self, with_reach};
+use crate::resting::Resting;
 use crate::roles::fill_roles;
 use crate::run::{run_alone, run_recorded, CALL_TIMEOUT};
 use crate::settings::Settings;
@@ -42,6 +44,9 @@ pub enum Update {
         input: String,
         /// `input` is Claude's plan for this step.
         plan: bool,
+        reconciliation: bool,
+        /// The step asks whether it may do something: yes or no.
+        question: bool,
     },
     /// A step ran into a limit. The run waits until `choose` is called, and keeps
     /// everything it has done meanwhile.
@@ -55,6 +60,8 @@ pub enum Update {
         spend: Option<Spend>,
         /// The model that ran out.
         model: Option<String>,
+        /// At its limit, not there to be had, or given more than it can read.
+        why: Why,
     },
     /// A paused step is waiting for the limit to lift. It can still be told to go on.
     Waiting {
@@ -148,6 +155,8 @@ pub struct Runs {
     active: Arc<Mutex<HashMap<String, Active>>>,
     /// Who a step is moved to when its model is at its limit.
     others: Option<Others>,
+    /// Models at their limit, as the runs and the chat have found them.
+    resting: Resting,
 }
 
 impl Runs {
@@ -155,6 +164,16 @@ impl Runs {
     pub fn standing_by(mut self, others: Others) -> Self {
         self.others = Some(others);
         self
+    }
+
+    /// One list of the models at their limit, with the chat.
+    pub fn resting(mut self, resting: Resting) -> Self {
+        self.resting = resting;
+        self
+    }
+
+    pub fn at_their_limit(&self) -> Resting {
+        self.resting.clone()
     }
 
     /// Checks the flow, then runs it in the background. Must be called from
@@ -183,6 +202,10 @@ impl Runs {
             // So that a step cut off by a limit can go on where it was.
             keep_sessions: true,
             on_limit: None,
+            resting: Some(crate::routing::route_gate(
+                &self.resting,
+                self.others.clone(),
+            )),
             inputs: run.inputs,
             workdir: run.workdir,
             user_settings: run.user_settings,
@@ -193,6 +216,7 @@ impl Runs {
             hooked: run.hooked,
             tools: None,
             serve: Some(bridged()),
+            own: None,
         };
         // Calls with no steps yet are filled in: from the file's own flows, or the saved ones.
         let mut flow = run.flow;
@@ -200,10 +224,20 @@ impl Runs {
         let conversations = earlier.as_ref().map(|earlier| going_on(earlier, &flow));
         // Kept before the roles are filled, so that what is kept runs on any computer.
         let text = to_markdown(&flow).ok();
-        fill_roles(&mut flow, &Settings::load(data));
+        let settings = Settings::load(data);
+        fill_roles(&mut flow, &settings);
         // The tools the flow carries, and the values the person saved for them.
         let mut options = with_tools(&Keychain, data, &flow, options);
+        if let (Some(host), Some(previous)) = (&mut options.tools, &earlier) {
+            host.lineage = Some(
+                previous
+                    .operation_lineage
+                    .clone()
+                    .unwrap_or_else(|| previous.id.clone()),
+            );
+        }
         options.resume = conversations.unwrap_or_default();
+        let mut options = with_reach(data, &flow, "", None, options);
         let inputs = preflight(&flow, &options).map_err(|e| e.to_string())?;
 
         let recorder = History::new(data)
@@ -221,13 +255,22 @@ impl Runs {
             Some(recorder) => recorder.id().to_string(),
             None => uuid::Uuid::new_v4().simple().to_string(),
         };
-        if !run.auto_approve {
-            options.approve = Some(self.ask_through(id.clone()));
+        // A run that goes on from another has that one's pages too.
+        if let Some(previous) = &earlier {
+            reach::carry_over(data, &previous.id, &id);
+        }
+        // With everything approved beforehand nobody expects a question, so it counts as a no.
+        let person = (!run.auto_approve).then(|| self.ask_through(id.clone()));
+        options = with_reach(data, &flow, &id, person.clone(), options);
+        if person.is_some() {
+            options.approve = person;
         }
         let asked = self.limit_through(id.clone());
         options.on_limit = Some(match &self.others {
-            Some(others) => moving_on(others.clone(), asked),
-            None => asked,
+            Some(others) if settings.switch_models => {
+                moving_on(others.clone(), self.resting.clone(), asked)
+            }
+            _ => asked,
         });
         self.lock().insert(
             id.clone(),
@@ -344,8 +387,9 @@ impl Runs {
         let runs = self.clone();
         let task_id = id.clone();
         let task = tokio::spawn(async move {
-            let others = runs.others.clone();
-            let (_, result) = run_alone(&data, alone, recorder, engine.clone(), others).await;
+            let (others, resting) = (runs.others.clone(), runs.resting.clone());
+            let ran = run_alone(&data, alone, recorder, engine.clone(), others, resting);
+            let (_, result) = ran.await;
             drop(over);
             if runs.lock().remove(&task_id).is_none() {
                 return;
@@ -417,6 +461,8 @@ impl Runs {
                     message: point.message,
                     input: point.input,
                     plan: point.plan,
+                    reconciliation: point.reconciliation,
+                    question: point.question,
                 });
             }
             // A dropped sender, as when the run is stopped, is a rejection.
@@ -439,6 +485,7 @@ impl Runs {
                         reason: paused.limit.reason.clone(),
                         spend: paused.limit.spend,
                         model: paused.model.clone(),
+                        why: paused.limit.why,
                     })
                     .await;
                 // Money is not waited for: asking again is the only way to go on.

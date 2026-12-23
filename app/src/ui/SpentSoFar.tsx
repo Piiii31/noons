@@ -16,7 +16,7 @@ export function SpentSoFar() {
   const { today, month } = soFar(runs, new Date());
   return (
     <p className="hint selectable" role="status">
-      Spent so far: {money(today)} today, {money(month)} this month. Counted from the runs kept in History.
+      Spent so far: {money(today)} today, {money(month)} this month. Counted from the runs kept in Runs.
     </p>
   );
 }

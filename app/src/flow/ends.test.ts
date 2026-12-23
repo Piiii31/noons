@@ -43,6 +43,16 @@ describe("the Start and Notify boxes", () => {
     expect(found?.notify).toEqual({ x: 900 + COLUMN, y: -60 });
   });
 
+  it("keep Notify beside the last step when the flow goes on in a next row", () => {
+    const ids = ["a", "b", "c", "d", "e", "f"];
+    const long = graph(ids, ids.slice(1).map((id, i) => `${ids[i]} -> ${id}`));
+    const places = layout(long);
+    expect(ends(long, places)?.notify).toEqual({ x: places.f.x + COLUMN, y: places.f.y });
+    // Unless a step is there already.
+    const dragged = { ...places, c: { x: places.f.x + COLUMN, y: places.f.y } };
+    expect(ends(long, dragged)?.notify).toEqual({ x: places.e.x + COLUMN, y: places.f.y });
+  });
+
   it("have names no step can take", () => {
     expect([START, NOTIFY].some((name) => /^[A-Za-z0-9_-]+$/.test(name))).toBe(false);
   });

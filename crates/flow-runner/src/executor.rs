@@ -23,12 +23,14 @@ use crate::claude::{Browser, ClaudeRequest, Session};
 use crate::doing::{doing_now, written_by};
 use crate::engine::{Engine, EngineError};
 use crate::events::{ClaudeEvent, NodeResult};
-use crate::limit::{self, AccountChange, Limit, LimitChoice, Paused, RateLimit, Spend};
+use crate::limit::{self, AccountChange, Limit, LimitChoice, Paused, RateLimit, Spend, Why};
 use crate::manage::{Board, Hands, Listed, Order, MOST_MANAGED};
-use crate::preflight::{plan, Checkpoint, Plan, PreflightError, RunOptions};
+use crate::preflight::{
+    permission_name, plan, Checkpoint, Plan, PreflightError, RunOptions, StepOf, OWN,
+};
 use crate::provider::{split_model, Provider, Reach};
 use crate::skills::PLUGIN_NAME;
-use crate::toolbox::SERVER as TOOLBOX_SERVER;
+use crate::toolbox::{Joined, Toolbox, SERVER as TOOLBOX_SERVER};
 
 /// Less than this is no budget at all.
 const NO_BUDGET: f64 = 1e-6;
@@ -48,6 +50,7 @@ const PARTIAL_MAX: usize = 20_000;
 /// circles, and it is stopped.
 const REPEAT_LIMIT: u32 = 8;
 /// What a step in its old conversation is told.
+const LEFT_OUT: &str = "(this step was left out: it did not work)";
 const CONTINUE: &str = "You were stopped part way through this task. Continue where you stopped \
 and finish it. Look at what is there before you change anything, and do not redo what is already \
 done. Reply with the result of the task only.";
@@ -99,6 +102,11 @@ pub enum RunEvent {
         error: String,
     },
     Skipped(String),
+    /// A step that failed and may be left out: the flow goes on without it.
+    LeftOut {
+        node: String,
+        error: String,
+    },
     /// A step ran into a limit and waits to be told what to do.
     Paused {
         node: String,
@@ -107,6 +115,13 @@ pub enum RunEvent {
         reason: String,
         /// Set when it is a spending limit that stopped the step.
         spend: Option<Spend>,
+        /// At its limit, not there to be had, or given more than it can read.
+        why: Why,
+    },
+    /// The model the next call of a step is made with. `None` is the usual one.
+    Model {
+        node: String,
+        model: Option<String>,
     },
     /// A paused step goes on.
     Resumed {
@@ -163,6 +178,8 @@ pub struct RunReport {
     pub cost_usd: f64,
     pub failed: Vec<(String, String)>,
     pub skipped: Vec<String>,
+    /// Steps that failed and were gone on without.
+    pub left_out: Vec<(String, String)>,
 }
 
 /// Runs the flow step by step. A failed node skips what depends on it, and the
@@ -204,6 +221,7 @@ fn fnv(text: &str) -> String {
 /// What the nodes that already ran have left behind.
 #[derive(Debug, Default, Clone)]
 struct Scope {
+    path: Vec<String>,
     outputs: BTreeMap<String, String>,
     /// Split node, then worker node, then what that worker was assigned.
     parts: BTreeMap<String, BTreeMap<String, String>>,
@@ -214,6 +232,8 @@ struct Scope {
     given: Option<BTreeMap<String, String>>,
     /// How many flows started by managing steps these steps are inside.
     depth: usize,
+    /// The steps before that were left out.
+    left_out: BTreeSet<String>,
 }
 
 impl Scope {
@@ -231,6 +251,9 @@ impl Scope {
 
 /// What one node may still spend, and what it has used.
 struct Meter {
+    // Never let ordinary retries, fallback flows or leave_out skip reconciliation.
+    unresolved_program: bool,
+    path: Vec<String>,
     limit: Option<f64>,
     /// What had been allowed on top, from the whole run, when this node began.
     raised0: f64,
@@ -261,6 +284,7 @@ impl From<String> for Done {
 /// One call to Claude, as a node describes it.
 #[derive(Default)]
 struct Call<'a> {
+    routing: Option<flow_core::Routing>,
     prompt: String,
     model: Option<String>,
     effort: Option<String>,
@@ -287,13 +311,16 @@ struct Call<'a> {
     remember: bool,
     /// What to ask instead if `session` is a conversation that is gone.
     restart_with: Option<String>,
-    /// The connector of the flow tools, for a step that starts flows of its own.
-    serve: Option<Value>,
+    /// The step has another try of its own to fall back on.
+    another_try: bool,
+    /// The flow tools, for a step that starts flows of its own.
+    manages: Option<Arc<dyn Toolbox>>,
 }
 
 /// Which step a pause is for, and what it needs to carry on.
 #[derive(Clone, Copy)]
 struct Step<'a> {
+    scoped: bool,
     node: &'a str,
     task: &'a str,
     remembered: bool,
@@ -479,6 +506,9 @@ impl<E: Engine> Runner<'_, E> {
                 .collect();
             let mut over: HashSet<String> = HashSet::new();
             let mut dead: HashSet<String> = HashSet::new();
+            // Steps left out, with why, and those of them nothing could do without.
+            let mut left: BTreeMap<String, String> = BTreeMap::new();
+            let mut missed: BTreeSet<String> = BTreeSet::new();
             // What the running nodes may still spend, set aside for each.
             let mut set_aside: HashMap<String, f64> = HashMap::new();
             // The folders the running nodes may be writing.
@@ -488,10 +518,15 @@ impl<E: Engine> Runner<'_, E> {
             loop {
                 // In the order of the rows, so a skip is passed on in one go.
                 waiting.retain(|node| {
-                    let skip = graph
-                        .edges
-                        .iter()
-                        .any(|e| e.to == node.id && dead.contains(&e.from));
+                    let into = || graph.edges.iter().filter(|e| e.to == node.id);
+                    let cut = into().any(|e| dead.contains(&e.from));
+                    // Everything it was to work from was left out.
+                    let starved =
+                        into().next().is_some() && into().all(|e| left.contains_key(&e.from));
+                    if starved {
+                        missed.extend(into().map(|e| e.from.clone()));
+                    }
+                    let skip = cut || starved;
                     if skip {
                         self.send(RunEvent::Skipped(node.id.clone()));
                         dead.insert(node.id.clone());
@@ -558,7 +593,7 @@ impl<E: Engine> Runner<'_, E> {
                 while let Some(Some(next)) = running.next().now_or_never() {
                     ended.push(next);
                 }
-                for (node, (result, spent)) in ended {
+                for (node, (result, spent, optional)) in ended {
                     let id = node.id.clone();
                     over.insert(id.clone());
                     set_aside.remove(&id);
@@ -572,6 +607,10 @@ impl<E: Engine> Runner<'_, E> {
                             scope.outputs.insert(id.clone(), done.text.clone());
                             report.outputs.insert(id, done.text);
                         }
+                        Err(error) if optional => {
+                            scope.left_out.insert(id.clone());
+                            left.insert(id, error);
+                        }
                         Err(error) => {
                             dead.insert(id.clone());
                             report.failed.push((id, error));
@@ -579,10 +618,19 @@ impl<E: Engine> Runner<'_, E> {
                     }
                 }
             }
+            // Nothing can be done without a step when nothing else got done at all.
+            let nothing = report.outputs.is_empty();
+            for (id, why) in left {
+                match nothing || missed.contains(&id) {
+                    true => report.failed.push((id, why)),
+                    false => report.left_out.push((id, why)),
+                }
+            }
             // As the flow reads, whichever ended first.
             let place = |id: &String| order.iter().position(|other| other == id);
             report.skipped.sort_by_key(place);
             report.failed.sort_by_key(|(id, _)| place(id));
+            report.left_out.sort_by_key(|(id, _)| place(id));
             report
         })
     }
@@ -594,9 +642,13 @@ impl<E: Engine> Runner<'_, E> {
         node: &Node,
         scope: &Scope,
         budget: Option<f64>,
-    ) -> (Result<Done, String>, f64) {
+    ) -> (Result<Done, String>, f64, bool) {
         let id = node.id.as_str();
+        let mut path = scope.path.clone();
+        path.push(id.to_owned());
         let mut meter = Meter {
+            unresolved_program: false,
+            path,
             limit: budget,
             raised0: self.raised(),
             spent: 0.0,
@@ -621,7 +673,7 @@ impl<E: Engine> Runner<'_, E> {
                 parts: (!ready.parts.is_empty()).then(|| ready.parts.clone()),
             };
             self.finished(id, &done, fingerprint, &meter);
-            return (Ok(done), 0.0);
+            return (Ok(done), 0.0, false);
         }
 
         // A loop announces its rounds instead, so its body can speak for itself.
@@ -643,14 +695,19 @@ impl<E: Engine> Runner<'_, E> {
             NodeKind::Output(shown) => self.output(graph, id, shown, &scope),
         };
 
+        let optional = may_be_left_out(node) && !meter.unresolved_program;
         match &result {
             Ok(done) => self.finished(id, done, fingerprint, &meter),
+            Err(error) if optional => self.send(RunEvent::LeftOut {
+                node: id.into(),
+                error: error.clone(),
+            }),
             Err(error) => self.send(RunEvent::Failed {
                 node: id.into(),
                 error: error.clone(),
             }),
         }
-        (result, meter.spent)
+        (result, meter.spent, optional)
     }
 
     fn finished(&self, node: &str, done: &Done, fingerprint: Option<String>, meter: &Meter) {
@@ -705,6 +762,9 @@ impl<E: Engine> Runner<'_, E> {
         });
         // What a step starts is part of what it was: another commit or run line
         // is another step. Flows without tools keep the fingerprints they had.
+        if !meta.requires.skills.is_empty() {
+            seen["skills"] = json!(meta.requires.skills);
+        }
         if !meta.requires.tools.is_empty() {
             seen["tools"] = json!(meta
                 .requires
@@ -721,6 +781,49 @@ impl<E: Engine> Runner<'_, E> {
             seen["flows"] = json!(serde_yaml_ng::to_string(&self.flow.flows).ok());
         }
         fnv(&seen.to_string())
+    }
+
+    /// Hold just this future. Independent graph branches keep running.
+    async fn check_programs(
+        &self,
+        node: &str,
+        journals: &[(String, crate::operations::Journal)],
+    ) -> Result<bool, String> {
+        use crate::operations::State;
+        let mut resolved = false;
+        for (name, journal) in journals {
+            loop {
+                match journal.state()? {
+                    State::Clear => break,
+                    State::Running => {
+                        tokio::time::sleep(std::time::Duration::from_millis(300)).await
+                    }
+                    State::Unknown(id) => {
+                        let message=format!("Program {name} has an unconfirmed result ({}). Check the service first. Enter the confirmed result, or type RETRY only if the action did not happen.",&id[..10]);
+                        self.warn(node, message.clone());
+                        let gate = self.opts.approve.as_ref().ok_or_else(|| message.clone())?;
+                        let answer = gate
+                            .ask(Checkpoint {
+                                node: node.into(),
+                                message: message.clone(),
+                                input: String::new(),
+                                plan: false,
+                                reconciliation: true,
+                                question: false,
+                            })
+                            .await
+                            .ok_or(message)?;
+                        journal.resolve(&id, &answer)?;
+                        self.warn(
+                            node,
+                            format!("Program {name} outcome reviewed. Resuming this branch."),
+                        );
+                        resolved = true;
+                    }
+                }
+            }
+        }
+        Ok(resolved)
     }
 
     /// The one place that talks to Claude.
@@ -751,27 +854,91 @@ impl<E: Engine> Runner<'_, E> {
             })
             .collect();
         // A tool is served by Noon itself, so a step never runs it with Bash.
+        let mut program_servers = Vec::new();
+        let mut journals = Vec::new();
         if let Some(host) = &self.opts.tools {
             for tool in &self.flow.meta.requires.tools {
                 if call.tools.contains(&tool.name) {
-                    servers.insert(format!("tool-{}", tool.name), host.server(tool));
+                    if !host.has(tool) {
+                        return Err(format!(
+                            "Program {} changed after review. Check its installation.",
+                            tool.name
+                        ));
+                    }
+                    let name = format!("tool-{}", tool.name);
+                    let mut config = host.server(tool);
+                    if let Some(run) = &host.lineage {
+                        let key = crate::operations::key((
+                            run,
+                            &meter.path,
+                            tool,
+                            &self.flow.meta.permissions,
+                            &self.plan.inputs,
+                            &self.opts.workdir,
+                        ));
+                        let journal = crate::operations::Journal::new(&host.dir, &key)?;
+                        config["args"]
+                            .as_array_mut()
+                            .unwrap()
+                            .extend([json!("--operation"), json!(key)]);
+                        journals.push((tool.name.clone(), journal));
+                    }
+                    if servers.insert(name.clone(), config).is_some() {
+                        return Err(format!("Duplicate connector {name}"));
+                    }
+                    program_servers.push(name);
                 }
             }
         }
-        let managing = call.serve.is_some();
-        if let Some(server) = call.serve {
-            servers.insert(TOOLBOX_SERVER.into(), server);
-        }
-        let permissions = &self.flow.meta.permissions;
+        let managing = call.manages.is_some();
+        let (owned, permissions): (Vec<String>, Vec<String>) = self
+            .flow
+            .meta
+            .permissions
+            .iter()
+            .cloned()
+            .partition(|p| OWN.contains(&permission_name(p)));
         // A person may have moved the run to another account or model since.
         let (config_dir, model) = {
             let switched = self.switched.lock().unwrap_or_else(|e| e.into_inner());
-            let model = switched.replace.get(&call.model).cloned();
+            let model = if call.routing.is_some() {
+                None
+            } else {
+                switched.replace.get(&call.model).cloned()
+            };
             let model = model.or_else(|| call.model.clone());
-            (switched.config_dir.clone(), model)
+            (
+                if call.routing.is_some() {
+                    None
+                } else {
+                    switched.config_dir.clone()
+                },
+                model,
+            )
         };
+        let mut boxes: Vec<Arc<dyn Toolbox>> = call.manages.into_iter().collect();
+        // A judge or a split only reads what it is given.
+        if let Some(own) = self.opts.own.as_ref().filter(|_| !owned.is_empty()) {
+            if call.schema.is_none() {
+                boxes.push((own.give)(StepOf {
+                    id: node,
+                    looks: call.mode == StepMode::Plan,
+                    model: model.as_deref(),
+                }));
+            }
+        }
+        // Held for as long as the step may call them.
+        let mut _kept = None;
+        if !boxes.is_empty() {
+            let serve = self.opts.serve.as_ref();
+            let serve = serve.ok_or("this program cannot give a step tools of its own")?;
+            let (server, kept) = serve.serve(Arc::new(Joined(boxes))).await?;
+            servers.insert(TOOLBOX_SERVER.into(), server);
+            _kept = Some(kept);
+        }
         let task = call.prompt.clone();
         let mut request = ClaudeRequest {
+            model_locked: call.routing == Some(flow_core::Routing::Locked),
             prompt: call.prompt,
             model,
             effort: call.effort,
@@ -792,9 +959,10 @@ impl<E: Engine> Runner<'_, E> {
                     .filter(|p| LOOKING.contains(&p.split('(').next().unwrap_or(p)))
                     .cloned()
                     .collect(),
-                None => permissions.clone(),
+                None => permissions,
             },
             mcp_allow: servers.keys().cloned().collect(),
+            program_servers,
             mode: call.mode,
             browser: call.browser,
             helpers: call.helpers,
@@ -818,6 +986,7 @@ impl<E: Engine> Runner<'_, E> {
         // What the first words of the step were, for a new account to start from.
         let remembered = call.remember;
         let step = Step {
+            scoped: call.routing.is_some(),
             node,
             task: &task,
             remembered,
@@ -831,6 +1000,27 @@ impl<E: Engine> Runner<'_, E> {
         let mut raised_here = 0.0;
         let mut tools_used = 0;
 
+        // A model known to be at its limit is not asked again only to hear it.
+        let resting = self
+            .opts
+            .resting
+            .as_ref()
+            .filter(|_| self.opts.on_limit.is_some());
+        if let Some(until) = resting.and_then(|gate| gate.until(request.model.as_deref())) {
+            let stop = Limit {
+                resets_at: Some(until),
+                reason: format!("{} is at its limit", called(request.model.as_deref())),
+                spend: None,
+                why: Why::Limit,
+            };
+            let untouched = Attempt::default();
+            self.pause(&step, &mut request, stop, &untouched, false)
+                .await?;
+        }
+        self.check_programs(node, &journals)
+            .await
+            .inspect_err(|_| meter.unresolved_program = true)?;
+        let mut told: Option<Option<String>> = None;
         loop {
             // A conversation that is begun again has cost nothing yet.
             if matches!(request.session, Session::New(_)) {
@@ -842,6 +1032,7 @@ impl<E: Engine> Runner<'_, E> {
                     resets_at: None,
                     reason: "the budget is used up".into(),
                     spend: Some(self.spending(meter)),
+                    why: Why::Limit,
                 };
                 let untouched = Attempt::default();
                 raised_here += self
@@ -856,6 +1047,14 @@ impl<E: Engine> Runner<'_, E> {
                 before,
                 &request.session,
             );
+            // A judge is not the step, so which model judges it is not said.
+            if request.json_schema.is_none() && told.as_ref() != Some(&request.model) {
+                told = Some(request.model.clone());
+                self.send(RunEvent::Model {
+                    node: node.into(),
+                    model: request.model.clone(),
+                });
+            }
             let guard = Guard {
                 max_tool_calls: call.max_tool_calls,
                 already: tools_used,
@@ -865,25 +1064,30 @@ impl<E: Engine> Runner<'_, E> {
                 .attempt(node, request.clone(), call.stream, guard)
                 .await;
             tools_used += seen.tools;
+            let resolved = self
+                .check_programs(node, &journals)
+                .await
+                .inspect_err(|_| meter.unresolved_program = true)?;
             let result = match result {
                 Ok(result) => result,
-                Err(error) => match limit::of_error(&error) {
-                    Some(limit) => {
-                        raised_here += self.pause(&step, &mut request, limit, &seen, true).await?;
-                        continue;
-                    }
-                    None => {
-                        return Err(match (&error, call.timeout_minutes) {
-                            (EngineError::Timeout(_), Some(minutes)) => {
-                                let unit = if minutes == 1 { "minute" } else { "minutes" };
-                                format!(
-                                    "ran longer than its time limit of {minutes} {unit} and was stopped"
-                                )
-                            }
-                            _ => error.to_string(),
-                        })
-                    }
-                },
+                Err(error) => {
+                    let words = match (&error, call.timeout_minutes) {
+                        (EngineError::Timeout(_), Some(minutes)) => {
+                            let unit = if minutes == 1 { "minute" } else { "minutes" };
+                            format!(
+                                "ran longer than its time limit of {minutes} {unit} and was stopped"
+                            )
+                        }
+                        _ => error.to_string(),
+                    };
+                    let Some(trouble) = limit::trouble_of_error(&error) else {
+                        return Err(words);
+                    };
+                    raised_here += self
+                        .held(&step, &mut request, trouble, &seen, call.another_try, words)
+                        .await?;
+                    continue;
+                }
             };
 
             // A resumed session reports its running total, not this call's cost.
@@ -909,6 +1113,11 @@ impl<E: Engine> Runner<'_, E> {
                 before = result.cost_usd;
             }
 
+            if resolved {
+                request.prompt="The previous program outcome was checked. Request the same program with the original arguments to retrieve its confirmed result or complete the authorized retry. Finish the original task.".to_string();
+                request.prompt.push_str(&format!("\\n{}", step.task));
+                continue;
+            }
             // Claude reports success even when a tool it wanted was blocked.
             for tool in result.denials.iter().collect::<BTreeSet<_>>() {
                 self.warn(
@@ -928,8 +1137,11 @@ impl<E: Engine> Runner<'_, E> {
             if !result.is_error {
                 return Ok(result);
             }
-            if let Some(limit) = limit::of_result(&result, seen.rate) {
-                raised_here += self.pause(&step, &mut request, limit, &seen, true).await?;
+            if let Some(trouble) = limit::trouble_of_result(&result, seen.rate) {
+                let words = result.text.clone();
+                raised_here += self
+                    .held(&step, &mut request, trouble, &seen, call.another_try, words)
+                    .await?;
                 continue;
             }
             // A conversation of an earlier run that is gone: begin the step again.
@@ -955,6 +1167,7 @@ impl<E: Engine> Runner<'_, E> {
                         spent: result.cost_usd,
                         cap: request.max_budget_usd.unwrap_or(result.cost_usd),
                     }),
+                    why: Why::Limit,
                 };
                 raised_here += self.pause(&step, &mut request, stop, &seen, true).await?;
                 continue;
@@ -1006,6 +1219,12 @@ impl<E: Engine> Runner<'_, E> {
                         continue;
                     }
                     ClaudeEvent::ToolUse { name, input } => {
+                        if name.starts_with("mcp__tool-") || name == "Skill" {
+                            self.send(RunEvent::Progress {
+                                node: node.into(),
+                                message: format!("Requested {name}"),
+                            });
+                        }
                         if let Some(path) = written_by(&name, &input) {
                             let node = node.into();
                             self.send(RunEvent::Wrote { node, path });
@@ -1099,6 +1318,29 @@ impl<E: Engine> Runner<'_, E> {
         }
     }
 
+    /// A call stopped by its model. A limit always waits for an answer. Anything
+    /// else does only when somebody can answer and the step has nothing of its own
+    /// left to try, and fails with `words`, as it would have, if nothing comes of it.
+    async fn held(
+        &self,
+        step: &Step<'_>,
+        request: &mut ClaudeRequest,
+        trouble: Limit,
+        seen: &Attempt,
+        another_try: bool,
+        words: String,
+    ) -> Result<f64, String> {
+        let limit = trouble.why == Why::Limit;
+        if !limit && (another_try || self.opts.on_limit.is_none()) {
+            return Err(words);
+        }
+        match self.pause(step, request, trouble, seen, true).await {
+            Ok(raised) => Ok(raised),
+            Err(said) if limit => Err(said),
+            Err(_) => Err(words),
+        }
+    }
+
     /// A step stopped on a limit. It waits for the answer and does what it says;
     /// `Ok` means `request` is ready for another go, `Err` that the step is given up.
     /// Nothing the run holds is lost meanwhile: the other steps' answers, the
@@ -1113,6 +1355,7 @@ impl<E: Engine> Runner<'_, E> {
         ran: bool,
     ) -> Result<f64, String> {
         let Step {
+            scoped,
             node,
             task,
             remembered,
@@ -1122,10 +1365,21 @@ impl<E: Engine> Runner<'_, E> {
             resets_at: stopped.resets_at,
             reason: stopped.reason.clone(),
             spend: stopped.spend,
+            why: stopped.why,
         });
         let choice = match &self.opts.on_limit {
             Some(gate) => {
                 gate.ask(Paused {
+                    model_locked: request.model_locked,
+                    min_context: (request.prompt.chars().count() as u64).div_ceil(3) + 512,
+                    needs_tools: !request.permissions.is_empty()
+                        || !request.mcp_allow.is_empty()
+                        || request.helpers,
+                    needs_programs: !request.program_servers.is_empty(),
+                    needs_connectors: request.mcp_allow.iter().any(|name| {
+                        name != crate::TOOLBOX_SERVER && !request.program_servers.contains(name)
+                    }),
+                    needs_browser: !matches!(request.browser, crate::Browser::Off),
                     node: node.into(),
                     limit: stopped.clone(),
                     model: request.model.clone(),
@@ -1152,15 +1406,29 @@ impl<E: Engine> Runner<'_, E> {
                     AccountChange::Folder(dir) => Some(dir),
                 };
                 other_account = now != request.config_dir;
+                let costs_nothing_more = to.costs_nothing_more;
                 let mut switched = self.switched.lock().unwrap_or_else(|e| e.into_inner());
-                switched.config_dir.clone_from(&now);
+                if !scoped {
+                    switched.config_dir.clone_from(&now);
+                }
                 request.config_dir = now;
                 if let Some(model) = to.model {
-                    switched.take_over(request.model.clone(), &model);
+                    if !scoped {
+                        switched.take_over(request.model.clone(), &model);
+                    }
                     let (from, to) = (called(request.model.as_deref()), called(Some(&model)));
+                    let happened = match stopped.why {
+                        Why::Limit => "reached its limit",
+                        Why::Gone => "could not be had",
+                        Why::Long => "cannot read that much",
+                    };
+                    let price = match costs_nothing_more {
+                        true => ", which costs nothing more",
+                        false => "",
+                    };
                     self.warn(
                         node,
-                        format!("{from} reached its limit. Going on with {to}."),
+                        format!("{from} {happened}. Going on with {to}{price}."),
                     );
                     request.model = Some(model);
                 }
@@ -1170,7 +1438,9 @@ impl<E: Engine> Runner<'_, E> {
                 *self.raised.lock().unwrap_or_else(|e| e.into_inner()) += raised;
                 if let Some(model) = model {
                     let mut switched = self.switched.lock().unwrap_or_else(|e| e.into_inner());
-                    switched.take_over(request.model.clone(), &model);
+                    if !scoped {
+                        switched.take_over(request.model.clone(), &model);
+                    }
                     request.model = Some(model);
                 }
             }
@@ -1217,13 +1487,13 @@ impl<E: Engine> Runner<'_, E> {
     }
 
     fn render(&self, template: &str, scope: &Scope) -> Result<String, String> {
-        render(
-            template,
-            self.inputs_of(scope),
-            &scope.outputs,
-            &scope.feedback,
-        )
-        .map_err(|e| e.to_string())
+        // A step that was left out has no answer, and a prompt that names it is told so.
+        let mut outputs = std::borrow::Cow::Borrowed(&scope.outputs);
+        for id in &scope.left_out {
+            outputs.to_mut().insert(id.clone(), LEFT_OUT.into());
+        }
+        render(template, self.inputs_of(scope), &outputs, &scope.feedback)
+            .map_err(|e| e.to_string())
     }
 
     /// What a dividing split is told about one of its workers.
@@ -1283,6 +1553,77 @@ impl<E: Engine> Runner<'_, E> {
         meter: &mut Meter,
         top: bool,
     ) -> Result<Done, String> {
+        // Resolve on entry to this branch, after checkpoint recovery. Do not
+        // mutate the portable flow or block unrelated branches while waiting.
+        let mut routed;
+        let agent = if agent.routing.is_some() {
+            routed = agent.clone();
+            let gate = self
+                .opts
+                .resting
+                .as_ref()
+                .ok_or("No model verifier for this flow")?;
+            let tools = !self.flow.meta.permissions.is_empty()
+                || !agent.tools.is_empty()
+                || !agent.skills.is_empty()
+                || !agent.mcp.is_empty()
+                || agent.browser
+                || agent.helpers;
+            loop {
+                match gate.select(routed.clone(), tools).await {
+                    Ok(model) => {
+                        routed.model = Some(model);
+                        break;
+                    }
+                    Err(reason) => {
+                        let Some(handler) = self.opts.on_limit.as_ref() else {
+                            return Err(reason);
+                        };
+                        self.send(RunEvent::Paused {
+                            node: id.into(),
+                            reason: reason.clone(),
+                            resets_at: None,
+                            spend: None,
+                            why: Why::Gone,
+                        });
+                        let choice = handler
+                            .ask(Paused {
+                                model_locked: true,
+                                min_context: 0,
+                                needs_tools: tools,
+                                needs_programs: !agent.tools.is_empty(),
+                                needs_connectors: !agent.mcp.is_empty(),
+                                needs_browser: agent.browser,
+                                node: id.into(),
+                                model: routed.model.clone(),
+                                limit: Limit {
+                                    resets_at: None,
+                                    reason: reason.clone(),
+                                    spend: None,
+                                    why: Why::Gone,
+                                },
+                            })
+                            .await;
+                        match choice {
+                            LimitChoice::Stop => return Err(reason),
+                            LimitChoice::Switch(to) if to.model.is_some() => {
+                                routed.model = to.model;
+                                routed.routing = Some(flow_core::Routing::Locked);
+                            }
+                            LimitChoice::Wait => {
+                                tokio::time::sleep(limit::wait_for(None, limit::unix_now())).await
+                            }
+                            LimitChoice::Now => {}
+                            _ => return Err(reason),
+                        }
+                        self.send(RunEvent::Resumed { node: id.into() });
+                    }
+                }
+            }
+            &routed
+        } else {
+            agent
+        };
         if agent.mode == StepMode::Plan {
             return self.planned(id, agent, scope, meter).await;
         }
@@ -1297,10 +1638,14 @@ impl<E: Engine> Runner<'_, E> {
         // One model for each try: the step's own, then the other one it names.
         let again = 1 + on_fail.retry.min(MOST_RETRIES) as usize;
         let mut models = vec![agent.model.clone(); again];
-        models.extend(on_fail.model.clone().map(Some));
+        if agent.routing.is_none() {
+            models.extend(on_fail.model.clone().map(Some));
+        }
 
         let mut failed: Option<String> = None;
-        for model in models {
+        let tries = models.len();
+        for (number, model) in models.into_iter().enumerate() {
+            let another_try = number + 1 < tries || on_fail.flow.is_some();
             if let Some(why) = &failed {
                 if self.headroom(meter).is_some_and(|room| room < NO_BUDGET) {
                     break;
@@ -1328,6 +1673,7 @@ impl<E: Engine> Runner<'_, E> {
                     meter,
                     top && first,
                     top,
+                    another_try,
                 )
                 .await;
             let done = match &check {
@@ -1336,6 +1682,7 @@ impl<E: Engine> Runner<'_, E> {
             };
             match done {
                 Ok(text) => return Ok(text.into()),
+                Err(why) if meter.unresolved_program => return Err(why),
                 Err(why) => failed = Some(why),
             }
         }
@@ -1366,6 +1713,7 @@ impl<E: Engine> Runner<'_, E> {
         meter: &mut Meter,
         resuming: bool,
         remember: bool,
+        another_try: bool,
     ) -> Result<String, String> {
         let old = self.opts.resume.get(id).filter(|_| resuming);
         let (prompt, session, restart_with) = match (self.opts.keep_sessions, old) {
@@ -1384,6 +1732,8 @@ impl<E: Engine> Runner<'_, E> {
             prompt,
             session,
             restart_with,
+            routing: agent.routing,
+            another_try,
             remember: remember && self.opts.keep_sessions,
             model,
             effort: agent.effort.clone(),
@@ -1437,6 +1787,7 @@ impl<E: Engine> Runner<'_, E> {
             .collect();
         let body = prefixed(&whole.graph, &format!("{id}_backup"));
         let inside = Scope {
+            path: meter.path.clone(),
             given: Some(inputs),
             depth: depth + 1,
             ..Scope::default()
@@ -1459,11 +1810,6 @@ impl<E: Engine> Runner<'_, E> {
         meter: &mut Meter,
         mut call: Call<'_>,
     ) -> Result<NodeResult, String> {
-        let serve = self
-            .opts
-            .serve
-            .as_ref()
-            .ok_or("this program cannot give a step flows to start")?;
         let flows: BTreeMap<String, Flow> = workers_of(self.flow)
             .into_iter()
             .filter_map(|(name, whole)| Some((name, whole.ok()?)))
@@ -1492,9 +1838,7 @@ impl<E: Engine> Runner<'_, E> {
 
         let board = Arc::new(Board::new());
         let (orders, mut asked) = unbounded_channel();
-        let tools = Arc::new(Hands::new(listed, board.clone(), orders));
-        let (server, _kept) = serve.serve(tools).await?;
-        call.serve = Some(server);
+        call.manages = Some(Arc::new(Hands::new(listed, board.clone(), orders)));
 
         // What the flows it started have cost, and what those still going may yet.
         let mut spent = 0.0;
@@ -1502,6 +1846,7 @@ impl<E: Engine> Runner<'_, E> {
         let mut running = FuturesUnordered::new();
         let mut started = 0;
         let mut answer = None;
+        let parent_path = meter.path.clone();
         {
             let mut asking = std::pin::pin!(self.call(id, meter, call));
             loop {
@@ -1547,6 +1892,7 @@ impl<E: Engine> Runner<'_, E> {
                         });
                         let _ = job.send(Ok(run.clone()));
                         let inside = Scope {
+                            path:parent_path.clone(),
                             given: Some(given),
                             depth: depth + 1,
                             ..Scope::default()
@@ -1595,6 +1941,7 @@ impl<E: Engine> Runner<'_, E> {
                  with a short numbered plan of what you will do. A person will check it first.\n\n\
                  Task:\n{task}"
             ),
+            routing: agent.routing,
             model: agent.model.clone(),
             effort: agent.effort.clone(),
             skills: &agent.skills,
@@ -1624,6 +1971,8 @@ impl<E: Engine> Runner<'_, E> {
                 ),
                 input: drafted.text,
                 plan: true,
+                reconciliation: false,
+                question: false,
             })
             .await
             .ok_or("the plan was rejected")?;
@@ -1634,6 +1983,7 @@ impl<E: Engine> Runner<'_, E> {
                 "The plan was approved. Carry it out now and reply with the result of the task \
                  only.\n\nApproved plan:\n{plan}"
             ),
+            routing: agent.routing,
             model: agent.model.clone(),
             effort: agent.effort.clone(),
             skills: &agent.skills,
@@ -1769,15 +2119,13 @@ impl<E: Engine> Runner<'_, E> {
                     .unwrap_or_else(|| format!("Participant {}", i + 1))
             })
             .collect();
-        let sessions: Vec<String> = people
-            .iter()
-            .map(|_| uuid::Uuid::new_v4().to_string())
-            .collect();
+        let mut sessions: Vec<String> = vec![String::new(); people.len()];
         let mut totals = vec![0.0; people.len()];
         let mut latest: Vec<Option<String>> = vec![None; people.len()];
         let by_rounds = debate.stop == StopRule::Rounds;
         let mut conclusion = String::new();
         let mut agreed = false;
+        let mut broke = None;
 
         for round in 1..=debate.max_rounds {
             for (i, person) in people.iter().enumerate() {
@@ -1786,7 +2134,9 @@ impl<E: Engine> Runner<'_, E> {
                     .filter_map(|j| Some((names[j].clone(), latest[j].clone()?)))
                     .collect();
                 let others = headed(&others);
-                let prompt = if round == 1 {
+                // One who has not answered yet has no conversation to go on in.
+                let first = latest[i].is_none();
+                let prompt = if first {
                     let mut prompt = format!(
                         "You are {} in a debate. Give your own view on the topic. Be concrete \
                          and brief.\n\nTopic:\n{topic}",
@@ -1810,17 +2160,39 @@ impl<E: Engine> Runner<'_, E> {
                     effort: person.effort.clone(),
                     skills: &person.skills,
                     mcp: &person.mcp,
-                    session: match round {
-                        1 => Session::New(sessions[i].clone()),
-                        _ => Session::Resume(sessions[i].clone()),
+                    session: match first {
+                        true => Session::New(uuid::Uuid::new_v4().to_string()),
+                        false => Session::Resume(sessions[i].clone()),
                     },
                     spent_before: totals[i],
                     stream: true,
                     ..Default::default()
                 };
-                let result = self.call(id, meter, call).await?;
+                let started = match &call.session {
+                    Session::New(session) => Some(session.clone()),
+                    _ => None,
+                };
+                let result = match self.call(id, meter, call).await {
+                    Ok(result) => result,
+                    Err(why) if debate.leave_out => {
+                        let who = &names[i];
+                        self.warn(
+                            id,
+                            format!("{who} ({model}) was left out of this round: {why}"),
+                        );
+                        broke = Some(why);
+                        continue;
+                    }
+                    Err(why) => return Err(why),
+                };
+                if let Some(session) = started {
+                    sessions[i] = session;
+                }
                 totals[i] = result.cost_usd;
                 latest[i] = Some(result.text);
+            }
+            if latest.iter().all(Option::is_none) {
+                return Err(broke.unwrap_or_else(|| "nobody took part".into()));
             }
 
             if by_rounds && round < debate.max_rounds {
@@ -1828,14 +2200,15 @@ impl<E: Engine> Runner<'_, E> {
             }
             let answers: Vec<(String, String)> = names
                 .iter()
-                .cloned()
-                .zip(latest.iter().flatten().cloned())
+                .zip(&latest)
+                .filter_map(|(name, said)| Some((name.clone(), said.clone()?)))
                 .collect();
             let call = Call {
                 prompt: format!(
                     "Topic:\n{topic}\n\nThe latest answer from each participant:\n{}\n\nDo they \
                      agree on the substance? Give the conclusion: what they agree on, or else the \
-                     best supported answer with the open disagreement noted.",
+                     best supported answer with the open disagreement noted. Return only a JSON \
+                     object with an agreed boolean and a non-empty conclusion string.",
                     headed(&answers)
                 ),
                 model: Some(judge(&debate.judge_model)),
@@ -1849,12 +2222,32 @@ impl<E: Engine> Runner<'_, E> {
                 })),
                 ..Default::default()
             };
-            let verdict = structured(&self.call(id, meter, call).await?)?;
-            agreed = verdict["agreed"].as_bool().unwrap_or(false);
-            conclusion = verdict["conclusion"]
-                .as_str()
-                .ok_or("the judge gave no conclusion")?
-                .to_string();
+            let result = self.call(id, meter, call).await?;
+            let verdict = structured(&result).and_then(|value| {
+                let summary = value["conclusion"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or("the judge gave no conclusion")?;
+                let agreed = value["agreed"]
+                    .as_bool()
+                    .ok_or("the judge did not state whether the participants agreed")?;
+                Ok((agreed, summary.to_owned()))
+            });
+            match verdict {
+                Ok(answer) => (agreed, conclusion) = answer,
+                // An optional, fixed-round challenge can still inform the next
+                // step. Never represent the raw positions as a judge's verdict.
+                Err(reason) if by_rounds && debate.leave_out => {
+                    self.warn(
+                        id,
+                        format!("Unresolved debate: {reason}. Keeping the positions."),
+                    );
+                    return Ok(
+                        format!("Unresolved debate (no verdict).\n{}", headed(&answers)).into(),
+                    );
+                }
+                Err(reason) => return Err(reason),
+            }
             if agreed && !by_rounds {
                 break;
             }
@@ -1886,7 +2279,7 @@ impl<E: Engine> Runner<'_, E> {
                 None => "working through the steps inside".into(),
             },
         });
-        let inside = match &step.with {
+        let mut inside = match &step.with {
             // A group of steps sees the flow around it.
             None => scope.clone(),
             // A call sees what it is given, worked out here, and nothing else.
@@ -1905,6 +2298,7 @@ impl<E: Engine> Runner<'_, E> {
                 }
             }
         };
+        inside.path = meter.path.clone();
         let report = self.graph(&step.body, inside, meter.left()).await;
         meter.spent += report.cost_usd;
         if let Some((node, why)) = report.failed.first() {
@@ -1936,6 +2330,8 @@ impl<E: Engine> Runner<'_, E> {
                 message: format!("round {round} of up to {}", looped.max_iterations),
             });
             let mut inside = scope.clone();
+            inside.path = meter.path.clone();
+            inside.path.push(round.to_string());
             inside.outputs.insert(id.into(), previous.clone());
             inside.feedback.insert(id.into(), notes.clone());
 
@@ -2022,11 +2418,23 @@ impl<E: Engine> Runner<'_, E> {
             message,
             input: joined(&self.results(graph, id, scope)),
             plan: false,
+            reconciliation: false,
+            question: false,
         });
         match answer.await {
             Some(text) => Ok(text.into()),
             None => Err("rejected at the checkpoint".into()),
         }
+    }
+}
+
+/// Whether the flow goes on without this step when it fails.
+fn may_be_left_out(node: &Node) -> bool {
+    match &node.kind {
+        NodeKind::Agent(agent) => agent.on_fail.as_ref().is_some_and(|f| f.leave_out),
+        // A debate that goes on without a debater goes on without all of them too.
+        NodeKind::Debate(debate) => debate.leave_out,
+        _ => false,
     }
 }
 

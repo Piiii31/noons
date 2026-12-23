@@ -2,6 +2,7 @@
 
 import type { RunRecord } from "../api";
 import { resumeFrom } from "./result";
+import { wasDeclined } from "./runState";
 
 export type Which = "all" | "succeeded" | "failed" | "cancelled" | "scheduled";
 
@@ -35,6 +36,46 @@ const STARTED: Partial<Record<RunRecord["trigger"], string>> = {
 
 /** What started a run, when nobody started it by hand. */
 export const startedBy = (trigger: RunRecord["trigger"]) => STARTED[trigger] ?? null;
+
+/** The step the person said no to, when nothing else made the run fail. */
+export function declinedAt(run: RunRecord): string | undefined {
+  const failed = run.nodes.filter((node) => node.status === "failed");
+  if (run.status !== "failed" || !failed.every((node) => wasDeclined(node.error))) return undefined;
+  // A Repeat step repeats the no of the step inside it, with that step's name before it.
+  return (failed.find((node) => !node.error?.includes(": ")) ?? failed[0])?.id;
+}
+
+/** When one step ran, as parts of the whole run from 0 to 1. */
+export interface TimelineRow {
+  id: string;
+  model: string | null;
+  status: RunRecord["nodes"][number]["status"];
+  from: number;
+  width: number;
+  seconds: number;
+}
+
+/** The steps that were timed, in the order they began. Empty for a run kept without times. */
+export function timelineOf(run: RunRecord): TimelineRow[] {
+  const timed = run.nodes.flatMap((node) =>
+    node.started_ms !== undefined && node.ended_ms !== undefined
+      ? [{ node, start: node.started_ms, end: node.ended_ms }]
+      : [],
+  );
+  if (!timed.length) return [];
+  const begin = Math.min(...timed.map((step) => step.start));
+  const span = Math.max(1, Math.max(...timed.map((step) => step.end)) - begin);
+  return timed
+    .sort((a, b) => a.start - b.start)
+    .map(({ node, start, end }) => ({
+      id: node.id,
+      model: node.model ?? null,
+      status: node.status,
+      from: (start - begin) / span,
+      width: (end - start) / span,
+      seconds: Math.round((end - start) / 1000),
+    }));
+}
 
 /** What a run is called: the name the person gave it, else the flow's. */
 export const runLabel = (run: RunRecord) => run.title?.trim() || run.flow;

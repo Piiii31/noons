@@ -1,5 +1,5 @@
 import { allNodes } from "./graph";
-import type { Flow, Graph } from "./types";
+import type { AgentNode, Flow, Graph } from "./types";
 
 export const sizeText = (bytes: number): string =>
   bytes < 1024
@@ -20,8 +20,31 @@ export function modelsNamed(flow: Flow): string[] {
     ...Object.values(flow.flows ?? {}).map((w) => ({ nodes: w.nodes, edges: w.edges ?? [] })),
   ];
   const named = graphs.flatMap(allNodes).flatMap((node) => {
-    const own = node as { model?: string; judge_model?: string; participants?: { model?: string }[] };
-    return [own.model, own.judge_model, ...(own.participants ?? []).map((p) => p.model)];
+    const own = node as { on_fail?: {model?:string}; model?: string; judge_model?: string; participants?: { model?: string }[] };
+    return [own.model, own.on_fail?.model, own.judge_model, ...(own.participants ?? []).map((p) => p.model)];
   });
   return [...new Set(named.filter((m): m is string => Boolean(m)))];
+}
+
+export function lockedCards(flow: Flow): AgentNode[] {
+  const graphs = [flow.graph, ...Object.values(flow.flows ?? {}).map(w => ({ nodes: w.nodes, edges: w.edges ?? [] }))];
+  return graphs.flatMap(allNodes).filter((n): n is AgentNode => n.type === "agent" && n.routing === "locked");
+}
+
+export interface Replacement {
+  current: string;
+  replacement: string;
+  effort: string | null;
+}
+
+export function remapLocks(flow: Flow, choices: Record<number, Replacement>): Flow {
+  if (!Object.keys(choices).length) return flow;
+  const copy = structuredClone(flow);
+  lockedCards(copy).forEach((card, i) => {
+    const choice = choices[i];
+    if (!choice || card.model !== choice.current) return;
+    card.model = choice.replacement;
+    card.effort = choice.effort ?? undefined;
+  });
+  return copy;
 }

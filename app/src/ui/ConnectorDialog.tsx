@@ -6,8 +6,9 @@ import { providerOf } from "../flow/providers";
 import type { McpServer } from "../flow/types";
 import { keysChanged } from "../useConnectors";
 import { NameArt } from "./art";
-import { Dialog } from "./Dialog";
+import { Dialog, Section } from "./Dialog";
 import { Field } from "./fields";
+import { Plug } from "./icons";
 import { DefaultModel } from "./providerModels";
 import { RegistrySearch } from "./RegistrySearch";
 
@@ -150,8 +151,7 @@ export function ConnectorDialog(props: {
     );
 
   const readyMade = (
-    <>
-      <span className="label">Ready made</span>
+    <Section title="Ready made">
       <ul className="matches">
         {READY.map((ready, at) => (
           <li key={ready.id}>
@@ -171,7 +171,7 @@ export function ConnectorDialog(props: {
           </li>
         ))}
       </ul>
-    </>
+    </Section>
   );
 
   const draft = (of: Chosen): ConnectorDraft => ({
@@ -217,6 +217,8 @@ export function ConnectorDialog(props: {
     return (
       <Dialog
         title={props.of ? `Keys of ${props.of.name}` : "Add a connector"}
+        icon={Plug}
+        about="A connector is a program that runs on this computer, or a service that receives what your steps send. A step that uses it can use all of its tools."
         onClose={props.onClose}
         actions={
           <>
@@ -260,7 +262,7 @@ export function ConnectorDialog(props: {
           </>
         )}
         <p className="mt-3 break-all">{does}</p>
-        <details className="more">
+        <details className="dialog-more">
           <summary>What goes into the flow file</summary>
           <pre className="mono selectable scroll-box">
             {JSON.stringify({ name: chosen.name, config: chosen.config }, null, 2)}
@@ -273,10 +275,7 @@ export function ConnectorDialog(props: {
               : `Published by ${chosen.from.publisher}, which may not be the company behind the tool. It can see everything a step sends to it.`}
           </p>
         )}
-        <p className="warn hint mt-2">
-          A connector is a program that runs on this computer, or a service that receives what your
-          steps send. A step that uses it can use all of its tools. Add only ones you trust.
-        </p>
+        <p className="warn mt-2">Add only ones you trust.</p>
 
         {env.map((key) => (
           <Field key={key} label={key}>
@@ -308,11 +307,10 @@ export function ConnectorDialog(props: {
           >
             {test === "running" ? "Testing…" : "Test"}
           </button>
-          <p role="status" className={test && test !== "running" && !test.ok ? "text-fail" : ""}>
-            {test && test !== "running" ? test.text : ""}
+          <p role="status" className={!test || test === "running" ? "hint" : test.ok ? "" : "text-fail"}>
+            {test && test !== "running" ? test.text : "Testing starts it on this computer. It costs nothing."}
           </p>
         </div>
-        <p className="hint">Testing starts it on this computer. It costs nothing.</p>
         {error && (
           <p role="alert" className="text-fail mt-2">
             {error}
@@ -323,19 +321,18 @@ export function ConnectorDialog(props: {
   }
 
   const paste = (
-    <>
-      <Field label="Or paste one">
-        <textarea
+    <Section title="Paste one">
+      <textarea
           className="field mono"
+          aria-label="Paste a connector"
           rows={3}
           placeholder="A web address, a command such as npx …, a claude mcp add line, or JSON"
           value={pasted}
           onChange={(e) => setPasted(e.target.value)}
         />
-      </Field>
       <button
         type="button"
-        className="btn btn-small mt-2"
+        className="btn btn-small"
         disabled={!pasted.trim()}
         onClick={() => void read()}
       >
@@ -361,42 +358,46 @@ export function ConnectorDialog(props: {
           ))}
         </ul>
       )}
-    </>
+    </Section>
   );
 
   return (
-    <Dialog title="Add a connector" onClose={props.onClose} actions={cancel}>
-      <p className="hint">Connectors let steps use other services and programs, such as Gmail or GitHub.</p>
-
+    <Dialog
+      title="Add a connector"
+      icon={Plug}
+      about={
+        "Connectors let steps use other services and programs, such as Gmail or GitHub." +
+        (byClaude ? "" : " Any model can use one.")
+      }
+      onClose={props.onClose}
+      actions={cancel}
+    >
       {byClaude ? (
         <>
-          <span className="label">In your Claude Code</span>
-          {known === null ? (
-            <p className="hint" role="status">
-              Looking at what Claude Code has…
-            </p>
-          ) : (
-            <>
-              {known.length > 0 && (
-                <p className="hint">One press adds it. The keys Claude Code already holds are copied, not shown.</p>
-              )}
-              {knownList("Connectors in Claude Code", true)}
-            </>
-          )}
+          <Section
+            title="In your Claude Code"
+            about={
+              known?.length ? "One press adds it. The keys Claude Code already holds are copied, not shown." : undefined
+            }
+          >
+            {known === null ? (
+              <p className="hint" role="status">
+                Looking at what Claude Code has…
+              </p>
+            ) : (
+              knownList("Connectors in Claude Code", true)
+            )}
+          </Section>
           {readyMade}
           <RegistrySearch onPick={chooseFound} start={props.search} />
           {paste}
         </>
       ) : (
         <>
-          <p className="hint">
-            Any model can use a connector. These come from the open list of connectors, so look for the service by
-            name.
-          </p>
-          <RegistrySearch onPick={chooseFound} start={props.search} first />
+          <RegistrySearch onPick={chooseFound} start={props.search} />
           {readyMade}
           {paste}
-          <details className="more">
+          <details className="more mt-4">
             <summary>Copy one from your Claude Code</summary>
             {known === null ? (
               <button type="button" className="btn btn-small mt-2" onClick={() => void showKnown()}>

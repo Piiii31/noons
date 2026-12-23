@@ -111,7 +111,7 @@ describe("modelCard", () => {
   });
 
   it("names the effort when the step sets one", () => {
-    expect(modelCard(agent("a", undefined, { effort: "high" }), "sonnet")?.effort).toBe("High");
+    expect(modelCard(agent("a", undefined, { effort: "high" }), "sonnet")?.effort).toBe("High effort");
     expect(modelCard(agent("a"), "sonnet")?.effort).toBeUndefined();
   });
 

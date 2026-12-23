@@ -2,13 +2,15 @@ import { useState } from "react";
 import type { AccountView, LimitAnswer, ProviderAccountsView } from "../api";
 import { money } from "../flow/form";
 import { RAISE_CHOICES, resetWords, spendWords, waitingWords, type LimitPause } from "../flow/limits";
-import { claudeModels, modelName } from "../flow/models";
+import { claudeModels, liveClaudeModels, modelName } from "../flow/models";
 import { accountsOf, limitProvider } from "../flow/providerAccounts";
 import { providerInfo, type ProviderId } from "../flow/providers";
 import { cheaperThan } from "../flow/spending";
 import { Dialog } from "./Dialog";
 import { Field } from "./fields";
+import { CircleAlert } from "./icons";
 import { showToast } from "./kit/toasts";
+import { ModelPicker } from "./pickers";
 
 interface Props {
   pause: LimitPause;
@@ -19,36 +21,91 @@ interface Props {
   /** Seconds since 1970. */
   now: number;
   onChoose: (answer: LimitAnswer) => void;
+  /** How many steps are over, which are kept. */
+  done: number;
+  /** The step is set to ask before its model is changed. */
+  locked?: boolean;
   /** Makes another account of a company the one whose key steps use. */
   onUseAccount: (provider: string, id: string) => Promise<void>;
 }
 
 /**
- * A step ran into the limit of its account, or of the money it may spend. Nothing
- * it did is lost, so the person may go on another way, or stop.
+ * A step ran into the limit of its account or of the money it may spend, or its
+ * model let it down. Nothing it did is lost, so the person may go on another way,
+ * or stop.
  */
 export function LimitDialog(props: Props) {
-  return props.pause.spend ? <SpendingDialog {...props} /> : <AccountDialog {...props} />;
+  if (props.pause.spend) return <SpendingDialog {...props} />;
+  return props.pause.why === "limit" ? <AccountDialog {...props} /> : <ModelDialog {...props} />;
+}
+
+const keptWords = (done: number) =>
+  `Nothing is lost. ${done === 0 ? "What" : done === 1 ? "One step is complete, and what" : `${done} steps are complete, and what`} this step has done so far is kept.`;
+
+/** Said where another model is offered for a step that is locked to its own. */
+const lockWords = (pause: LimitPause) =>
+  `This step requires ${pause.model ? nameOf(pause.model) : "its own model"}. Switching needs your approval.`;
+
+/** The step's model is not there to be had, or cannot take as much as the step has. */
+function ModelDialog({ pause, onChoose, done, locked }: Props) {
+  const [model, setModel] = useState("");
+  const title =
+    pause.why === "long"
+      ? `${pause.node} has more to read than its model takes`
+      : `${pause.node} cannot use its model`;
+  return (
+    <Dialog
+      title={title}
+      icon={CircleAlert}
+      tone="amber"
+      about={keptWords(done)}
+      actions={
+        <>
+          <button type="button" className="btn btn-danger mr-auto" onClick={() => onChoose({ kind: "stop" })}>
+            Stop for now
+          </button>
+          <button type="button" className="btn" onClick={() => onChoose({ kind: "now" })}>
+            Try again now
+          </button>
+        </>
+      }
+    >
+      <p className="selectable">{pause.reason}</p>
+      {locked && <p className="warn mt-2">{lockWords(pause)}</p>}
+      <fieldset className="limit-switch">
+        <legend>Carry on with another model</legend>
+        <ModelPicker label="Another model" value={model || undefined} unset="Choose a model" onChange={setModel} />
+        <button
+          type="button"
+          className="btn mt-1"
+          disabled={!model}
+          onClick={() => onChoose({ kind: "switch", account: null, model })}
+        >
+          Switch and carry on
+        </button>
+      </fieldset>
+    </Dialog>
+  );
 }
 
 /** The step has used the money it was allowed: allow more, or carry on cheaper. */
-function SpendingDialog({ pause, onChoose }: Props) {
+function SpendingDialog({ pause, onChoose, done }: Props) {
   const [model, setModel] = useState("");
   const cheaper = cheaperThan(pause.model);
   return (
     <Dialog
       title={`${pause.node} reached its spending limit`}
+      icon={CircleAlert}
+      tone="amber"
+      about={keptWords(done)}
       actions={
-        <button type="button" className="btn btn-danger" onClick={() => onChoose({ kind: "stop" })}>
+        <button type="button" className="btn btn-danger mr-auto" onClick={() => onChoose({ kind: "stop" })}>
           Stop for now
         </button>
       }
     >
-      <p className="selectable mb-2">
-        Nothing is lost. The steps that finished, and what this step has done so far, are kept.
-      </p>
-      <p className="selectable mb-2">{spendWords(pause.spend!)}</p>
-      <p className="hint selectable mb-3">{pause.reason}</p>
+      <p className="selectable">{spendWords(pause.spend!)}</p>
+      <p className="hint selectable">{pause.reason}</p>
 
       <fieldset className="limit-switch">
         <legend>Allow it to spend more</legend>
@@ -82,7 +139,7 @@ function SpendingDialog({ pause, onChoose }: Props) {
 }
 
 function AccountDialog(props: Props) {
-  const { pause, now, onChoose } = props;
+  const { pause, now, onChoose, done, locked } = props;
   const waiting = pause.until !== null;
   const provider = limitProvider(pause.model);
   const company = provider ? providerInfo(provider).label : "Claude";
@@ -90,9 +147,12 @@ function AccountDialog(props: Props) {
   return (
     <Dialog
       title={`${pause.node} reached ${company}'s limit`}
+      icon={CircleAlert}
+      tone="amber"
+      about={keptWords(done)}
       actions={
         <>
-          <button type="button" className="btn btn-danger" onClick={() => onChoose({ kind: "stop" })}>
+          <button type="button" className="btn btn-danger mr-auto" onClick={() => onChoose({ kind: "stop" })}>
             Stop for now
           </button>
           <button type="button" className="btn" onClick={() => onChoose({ kind: "now" })}>
@@ -106,13 +166,11 @@ function AccountDialog(props: Props) {
         </>
       }
     >
-      <p className="selectable mb-2">
-        Nothing is lost. The steps that finished, and what this step has done so far, are kept.
-      </p>
-      <p className="selectable mb-2">
+      <p className="selectable">
         {waiting ? waitingWords(pause.until!, now) : resetWords(pause.resetsAt, now, company)}
       </p>
-      <p className="hint selectable mb-3">{pause.reason}</p>
+      <p className="hint selectable">{pause.reason}</p>
+      {locked && <p className="warn mt-2">{lockWords(pause)}</p>}
 
       {provider ? <KeyedSwitch provider={provider} {...props} /> : <ClaudeSwitch {...props} />}
     </Dialog>
@@ -124,7 +182,7 @@ function ClaudeSwitch({ pause, accounts, onChoose }: Props) {
   const [account, setAccount] = useState("");
   const [model, setModel] = useState("");
   const others = accounts.length > 1;
-  const names = claudeModels().filter((choice) => choice.group === "newest");
+  const names = claudeModels().filter((choice) => liveClaudeModels().length > 0 || choice.group === "newest");
   return (
     <>
       <fieldset className="limit-switch">

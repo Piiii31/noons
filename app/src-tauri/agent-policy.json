@@ -1,0 +1,101 @@
+[
+  {
+    "id": "claude",
+    "name": "Claude Code",
+    "protocol": "stream-json",
+    "authentication": "Claude Code sign-in",
+    "permissions": "Claude permission requests and Noon approvals",
+    "evidence": "live Haiku fixture",
+    "reference": "https://code.claude.com/docs/en/legal-and-compliance",
+    "distribution": "external-only",
+    "licenseReviewDate": null
+  },
+  {
+    "id": "codex",
+    "name": "Codex CLI",
+    "protocol": "exec --json",
+    "authentication": "Codex sign-in",
+    "permissions": "CLI sandbox and Noon tool approvals",
+    "evidence": "live Luna fixture",
+    "reference": "https://github.com/openai/codex/blob/main/LICENSE",
+    "distribution": "external-only",
+    "licenseReviewDate": null
+  },
+  {
+    "id": "gemini",
+    "name": "Gemini CLI",
+    "protocol": "stream-json",
+    "authentication": "User-configured CLI account or key",
+    "permissions": "CLI defaults and Noon tool approvals",
+    "evidence": "adapter tests",
+    "reference": "https://github.com/google-gemini/gemini-cli/blob/main/docs/resources/tos-privacy.md",
+    "distribution": "external-only",
+    "licenseReviewDate": null
+  },
+  {
+    "id": "hermes",
+    "name": "Hermes Agent",
+    "protocol": "acp",
+    "authentication": "hermes setup",
+    "permissions": "Interactive ACP allow-once or deny",
+    "evidence": "protocol fixture",
+    "reference": "https://github.com/NousResearch/hermes-agent",
+    "distribution": "external-only",
+    "licenseReviewDate": null
+  },
+  {
+    "id": "agy",
+    "name": "Antigravity CLI",
+    "protocol": "acp",
+    "authentication": "agy sign-in",
+    "permissions": "Interactive ACP allow-once or deny",
+    "evidence": "protocol fixture",
+    "reference": "https://antigravity.google/",
+    "distribution": "external-only",
+    "licenseReviewDate": null
+  },
+  {
+    "id": "graphify",
+    "name": "Graphify",
+    "protocol": "extract and query",
+    "authentication": "Local executable",
+    "permissions": "Approval per project and executable path",
+    "evidence": "index and capability tests",
+    "reference": null,
+    "distribution": "external-only",
+    "licenseReviewDate": null
+  },
+  {
+    "id": "obscura",
+    "name": "Obscura",
+    "protocol": "mcp",
+    "authentication": "None",
+    "permissions": "Noon asks once per chat, and for each address nobody typed or found",
+    "evidence": "stand-in browser tests and engine trials",
+    "reference": "https://github.com/h4ckf0r0day/obscura",
+    "distribution": "external-only",
+    "licenseReviewDate": null
+  },
+  {
+    "id": "playwright-mcp",
+    "name": "Playwright MCP",
+    "protocol": "mcp",
+    "authentication": "None",
+    "permissions": "Noon asks once per chat, and for each address nobody typed or found",
+    "evidence": "stand-in browser tests and engine trials",
+    "reference": "https://github.com/microsoft/playwright-mcp",
+    "distribution": "external-only",
+    "licenseReviewDate": null
+  },
+  {
+    "id": "freefall",
+    "name": "Freefall",
+    "protocol": "command line and a local model endpoint",
+    "authentication": "None",
+    "permissions": "Noon asks for each app and company, and every time for what cannot be taken back",
+    "evidence": "stand-in tests and a live Haiku trial",
+    "reference": "https://github.com/walidboulanouar/freefall",
+    "distribution": "external-only",
+    "licenseReviewDate": null
+  }
+]

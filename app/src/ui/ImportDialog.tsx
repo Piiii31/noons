@@ -1,24 +1,21 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState } from "react";
 import { api, type BuiltFile, type Description, type ToolState } from "../api";
 import { money } from "../flow/form";
 import { allNodes } from "../flow/graph";
-import { modelsNamed } from "../flow/pack";
-import { gained, permissionSentence, POWERFUL } from "../flow/permissions";
+import { modelAndEffort, modelName } from "../flow/models";
+import { lockedCards, modelsNamed, remapLocks, type Replacement } from "../flow/pack";
+import { gained, permissionSentence } from "../flow/permissions";
+import { planSteps } from "../flow/plan";
 import { risks } from "../flow/risks";
 import type { Flow, SkillRef } from "../flow/types";
+import { Allowed } from "./Allowed";
 import { BroughtFiles } from "./BroughtFiles";
-import { Dialog } from "./Dialog";
+import { Dialog, Section } from "./Dialog";
+import { Check } from "./fields";
+import { Workflow } from "./icons";
 import { SkillReview } from "./SkillReview";
+import { StepLine } from "./StepLine";
 import { ToolPanel } from "./ToolPanel";
-
-function Section(props: { title: string; children: ReactNode }) {
-  return (
-    <section className="mt-4">
-      <h3 className="font-extrabold">{props.title}</h3>
-      {props.children}
-    </section>
-  );
-}
 
 /** Everything a flow from outside would use, to read before it is opened. */
 export function ImportDialog(props: {
@@ -28,18 +25,20 @@ export function ImportDialog(props: {
   source: string;
   /** Whether opening it would throw away unsaved changes. */
   discards: boolean;
+  /** Set when it is a new flow, planned in the chat. */
+  creating?: boolean;
   /** Set when it was chosen to go into the flow that is open. */
   adding?: boolean;
   /** It goes in as one step, with its own steps inside. */
   asStep?: boolean;
   /** Left out when there is no open flow it could go into. */
-  onAdd?: () => void;
+  onAdd?: (received: Flow) => void;
   /** What the open flow's steps may do already. */
   here?: string[];
   /** Files it would write on this computer, when it is opened. */
   brought?: BuiltFile[];
   onCancel: () => void;
-  onOpen: () => void;
+  onOpen: (received: Flow) => void;
 }) {
   const [found, setFound] = useState<Description | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -72,7 +71,26 @@ export function ImportDialog(props: {
   const gains = gained(props.here ?? [], found?.permissions ?? []);
   const files = props.brought ?? [];
   const refused = files.some((file) => file.left_out !== null);
-  const models = modelsNamed(props.flow);
+  const locked = lockedCards(props.flow);
+  const [matches, setMatches] = useState<Awaited<ReturnType<typeof api.importRoutes>>>();
+  const [accepted, setAccepted] = useState<Record<number, Replacement>>({});
+  const [checking, setChecking] = useState(false);
+  const [routeError, setRouteError] = useState("");
+  useEffect(() => {
+    setAccepted({});
+    setMatches(undefined);
+    setRouteError("");
+    if (!lockedCards(props.flow).length) return;
+    let live = true;
+    setChecking(true);
+    api.importRoutes(lockedCards(props.flow), Boolean(props.flow.meta.permissions?.length)).then(
+      result => { if (live) setMatches(result); },
+      error => { if (live) setRouteError(String(error)); },
+    ).finally(() => { if (live) setChecking(false); });
+    return () => { live = false; };
+  }, [props.flow, installs]);
+  const received = remapLocks(props.flow, accepted);
+  const models = modelsNamed(received);
   const prompts = allNodes(props.flow.graph).flatMap((node) => {
     const text =
       node.type === "loop"
@@ -99,8 +117,10 @@ export function ImportDialog(props: {
           ? `Add ${props.flow.meta.name} as one step`
           : props.adding
             ? `Add ${props.flow.meta.name} to your flow`
-            : `Open ${props.flow.meta.name}`
+            : `${props.creating ? "Create" : "Open"} ${props.flow.meta.name}`
       }
+      icon={Workflow}
+      about={`From ${props.source}. ${props.adding ? "Adding" : props.creating ? "Creating" : "Opening"} it runs nothing.${props.creating ? " Save it afterwards to use it again." : ""}`}
       onClose={props.onCancel}
       actions={
         <>
@@ -111,7 +131,7 @@ export function ImportDialog(props: {
             <button
               type="button"
               className={props.adding ? "btn btn-primary" : "btn"}
-              onClick={props.onAdd}
+              onClick={() => props.onAdd?.(received)}
               disabled={!found}
             >
               {props.asStep ? "Add as one step" : "Add to this flow"}
@@ -121,12 +141,16 @@ export function ImportDialog(props: {
             <button
               type="button"
               className="btn btn-primary"
-              onClick={props.onOpen}
+              onClick={() => props.onOpen(received)}
               disabled={!found || refused}
             >
               {props.discards
-                ? "Discard changes and open"
-                : files.length > 0
+                ? props.creating
+                  ? "Create flow and lose my changes"
+                  : "Discard changes and open"
+                : props.creating
+                  ? "Create flow"
+                  : files.length > 0
                   ? "Write the files and open"
                   : "Open flow"}
             </button>
@@ -134,13 +158,13 @@ export function ImportDialog(props: {
         </>
       }
     >
-      <p className="hint wrap-anywhere">
-        From {props.source}. {props.adding ? "Adding" : "Opening"} runs nothing.
-      </p>
-      {error && <p className="bad selectable mt-2">{error}</p>}
+      {props.discards && !props.adding && (
+        <p className="warn mb-2">The flow you have open has changes that are not saved.</p>
+      )}
+      {error && <p className="bad selectable">{error}</p>}
       {found && (
         <div className="selectable">
-          {found.description && <p className="mt-2">{found.description}</p>}
+          {found.description && <p>{found.description}</p>}
           {risks(found).map((line) => (
             <p key={line} className="bad mt-2">
               {line}
@@ -148,21 +172,20 @@ export function ImportDialog(props: {
           ))}
           {props.onAdd && gains.length > 0 && (
             <p className="bad mt-2">
-              If you add it to your flow, every step there may also use{" "}
-              <code className="mono">{gains.join(", ")}</code>.
+              If you add it to your flow, this holds for every step there too. {permissionSentence(gains)}
             </p>
           )}
 
           <Section title="Steps">
-            <ul>
-              {found.nodes.map((node) => (
-                <li key={node.id} style={{ marginLeft: node.depth * 16 }}>
-                  <strong>{node.id}</strong> <span className="hint">{node.detail}</span>
+            <ul className="dialog-rows">
+              {planSteps(props.flow.graph).map((row) => (
+                <li key={row.id} style={{ paddingLeft: `${0.75 + row.depth * 1.25}rem` }}>
+                  <StepLine row={row} />
                 </li>
               ))}
             </ul>
             {prompts.length > 0 && (
-              <details className="mt-1">
+              <details className="dialog-more">
                 <summary>Read what each step is told</summary>
                 {prompts.map((prompt) => (
                   <div key={prompt.id} className="mt-2">
@@ -174,30 +197,37 @@ export function ImportDialog(props: {
             )}
           </Section>
 
+          <Section
+            title="What it is allowed to do"
+            about={
+              (found.budget_usd === null
+                ? "It sets no spending limit."
+                : `Each run stops at ${money(found.budget_usd)}.`) +
+              (found.checkpoints.length > 0 ? ` It waits for you at: ${found.checkpoints.join(", ")}.` : "")
+            }
+          >
+            <Allowed tools={found.permissions} beyond={risks(found).length > 0} />
+          </Section>
+
           {found.skills.length > 0 && (
             <Section title="Skills">
-              <ul className="grid gap-1">
+              <ul className="dialog-rows">
                 {found.skills.map((skill) => (
-                  <li key={skill.name} className="flex flex-wrap items-center gap-2">
-                    <strong>{skill.name}</strong>
-                    {skill.installed ? (
-                      <span className="hint">installed</span>
-                    ) : skill.source ? (
-                      <>
-                        <span className="text-fail">not installed</span>
-                        <span className="hint mono">{skill.source.repo}</span>
-                        <button
-                          type="button"
-                          className="btn btn-small"
-                          onClick={() => setReviewing(skill.source)}
-                        >
-                          Review and install
-                        </button>
-                      </>
-                    ) : (
-                      <span className="text-fail">
-                        not installed, and the file does not say where to get it
+                  <li key={skill.name}>
+                    <span>
+                      <strong>{skill.name}</strong>
+                      <span className={`block hint ${skill.installed ? "" : "text-fail"}`}>
+                        {skill.installed
+                          ? "Installed"
+                          : skill.source
+                            ? `Not installed. It comes from ${skill.source.repo}.`
+                            : "Not installed, and the file does not say where to get it."}
                       </span>
+                    </span>
+                    {!skill.installed && skill.source && (
+                      <button type="button" className="btn btn-small" onClick={() => setReviewing(skill.source)}>
+                        Review and install
+                      </button>
                     )}
                   </li>
                 ))}
@@ -226,9 +256,50 @@ export function ImportDialog(props: {
 
           {files.length > 0 && <BroughtFiles files={files} folder={props.folder} />}
 
+          {locked.length > 0 && (
+            <Section
+              title="Steps locked to a model"
+              about="A model you do not have pauses only its own branch. Say yes to each replacement, for this copy of the flow."
+            >
+              {checking && <p role="status">Checking local models and tool support…</p>}
+              {routeError && <p className="bad" role="alert">{routeError}</p>}
+              {matches && (
+                <ul className="dialog-rows">
+                  {matches.map((match, i) => {
+                    const card = locked[i];
+                    if (!card) return null;
+                    const { current, replacement, effort, reason } = match ?? {};
+                    return (
+                      <li key={i}>
+                        <span>
+                          <strong>{card.id}</strong>
+                          <span className="hint block">{match ? reason : `${modelName(card.model)} works here.`}</span>
+                          {match && !replacement && (
+                            <span className="block">No tested replacement was found. The step stays locked.</span>
+                          )}
+                          {current && replacement && (
+                            <Check
+                              checked={Boolean(accepted[i])}
+                              onChange={(on) => {
+                                const next = { ...accepted };
+                                if (on) next[i] = { current, replacement, effort: effort ?? null };
+                                else delete next[i];
+                                setAccepted(next);
+                              }}
+                              label={`Use ${modelAndEffort(replacement, effort ?? undefined)} instead of ${modelName(current)}`}
+                            />
+                          )}
+                        </span>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </Section>
+          )}
           {models.length > 0 && (
             <Section title="Models it asks for">
-              <p>{models.join(", ")}</p>
+              <p>{models.map((one) => modelName(one)).join(", ")}</p>
               {models.some((m) => m === "strong" || m === "cheap") && (
                 <p className="hint">
                   <code className="mono">strong</code> and <code className="mono">cheap</code> are picked
@@ -238,44 +309,24 @@ export function ImportDialog(props: {
             </Section>
           )}
 
-          <Section title="What it is allowed to do">
-            {found.permissions.length === 0 ? (
-              <p className="hint">{permissionSentence([], risks(found).length > 0)}</p>
-            ) : (
-              <ul>
-                {found.permissions.map((tool) => (
-                  <li key={tool}>
-                    <code className="mono">{tool}</code>
-                    {POWERFUL.test(tool) && (
-                      <span className="text-fail"> can change files or run commands</span>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            )}
-            <p className="hint">
-              {found.budget_usd === null
-                ? "It sets no spending limit."
-                : `Each run stops at ${money(found.budget_usd)}.`}
-              {found.checkpoints.length > 0 &&
-                ` It waits for you at: ${found.checkpoints.join(", ")}.`}
-            </p>
-          </Section>
-
           {found.mcp.length > 0 && (
             <Section title="Connectors">
               <p className="warn">
                 These are programs that run on your computer, or services that receive what the
                 steps send. Open this only if you trust where it came from.
               </p>
-              {found.mcp.map((server) => (
-                <div key={server.name} className="mt-2">
-                  <strong>{server.name}</strong>
-                  <pre className="mono">{server.config}</pre>
-                </div>
-              ))}
+              <ul className="dialog-rows">
+                {found.mcp.map((server) => (
+                  <li key={server.name}>
+                    <span>
+                      <strong>{server.name}</strong>
+                      <pre className="mono">{server.config}</pre>
+                    </span>
+                  </li>
+                ))}
+              </ul>
               {found.env_vars.length > 0 && (
-                <p className="warn mt-2">
+                <p className="warn">
                   It hands these to the servers above, each from a key you saved for those exact settings,
                   or else from your environment:{" "}
                   <code className="mono">{found.env_vars.join(", ")}</code>
@@ -286,11 +337,7 @@ export function ImportDialog(props: {
 
           {found.inputs.length > 0 && (
             <Section title="It will ask you for">
-              <ul>
-                {found.inputs.map((input) => (
-                  <li key={input.name}>{input.label}</li>
-                ))}
-              </ul>
+              <p>{found.inputs.map((input) => input.label).join(", ")}</p>
             </Section>
           )}
         </div>

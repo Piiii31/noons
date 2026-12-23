@@ -3,11 +3,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use flow_app::chooser::{Candidate, Pays};
-use flow_app::{History, Others, RunStatus, Runs, Sink, StartRun, Update};
+use flow_app::{History, Others, Resting, RunStatus, Runs, Sink, StartRun, Update};
 use flow_core::parse;
 use flow_runner::{
-    split_model, ClaudeEvent, ClaudeRequest, Engine, EngineError, Hooked, LimitChoice, NodeResult,
-    RateLimit, RunEvent, Session,
+    split_model, unix_now, ClaudeEvent, ClaudeRequest, Engine, EngineError, Hooked, LimitChoice,
+    NodeResult, RateLimit, RunEvent, Session,
 };
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
@@ -423,11 +423,13 @@ async fn a_run_at_its_limit_waits_for_a_choice_and_goes_on() {
         node,
         resets_at,
         reason,
+        why,
         ..
     } = to_the_pause(&mut updates).await
     else {
         unreachable!()
     };
+    assert_eq!(why, flow_runner::Why::Limit);
     assert_eq!((run.as_str(), node.as_str()), (id.as_str(), "b"));
     assert_eq!(resets_at, Some(RESET));
     assert!(reason.contains("hit your limit"));
@@ -686,6 +688,73 @@ async fn a_run_never_takes_a_paid_model_by_itself() {
         .unwrap()
         .iter()
         .all(|request| request.model.is_none()));
+    assert!(runs.choose(&id, "b", LimitChoice::Stop));
+    assert_eq!(status(&to_the_end(&mut updates).await), RunStatus::Failed);
+}
+
+#[tokio::test]
+async fn what_one_run_learned_the_next_does_not_try_again() {
+    let data = tempfile::tempdir().unwrap();
+    let resting = Resting::default();
+    let runs = Runs::default()
+        .standing_by(standing_by(&[
+            ("sonnet", Pays::Plan),
+            ("openrouter:vendor/free", Pays::Free),
+        ]))
+        .resting(resting.clone());
+    // The limit lifts far from now.
+    let engine = Arc::new(AtLimit {
+        reset: 4_000_000_000,
+        ..AtLimit::default()
+    });
+    let (sink, mut updates) = listen();
+    runs.start(start_run(STOPS), engine.clone(), data.path(), sink)
+        .unwrap();
+    assert_eq!(
+        status(&to_the_end(&mut updates).await),
+        RunStatus::Succeeded
+    );
+    assert_eq!(resting.until("sonnet", unix_now()), Some(4_000_000_000));
+
+    // The next run has nothing that stops by itself.
+    let before = engine.seen.lock().unwrap().len();
+    let (sink, mut updates) = listen();
+    let plain = "nodes: [{id: a, type: agent, prompt: first},{id: b, type: agent, prompt: 'then {{a.output}}'}]\nedges: [a -> b]";
+    runs.start(start_run(plain), engine.clone(), data.path(), sink)
+        .unwrap();
+    assert_eq!(
+        status(&to_the_end(&mut updates).await),
+        RunStatus::Succeeded
+    );
+    let seen = engine.seen.lock().unwrap();
+    assert!(seen.len() > before);
+    for request in &seen[before..] {
+        assert_eq!(request.model.as_deref(), Some("openrouter:vendor/free"));
+    }
+}
+
+#[tokio::test]
+async fn switched_off_a_run_pauses_and_asks() {
+    let data = tempfile::tempdir().unwrap();
+    std::fs::write(
+        data.path().join("settings.json"),
+        r#"{"switchModels":false}"#,
+    )
+    .unwrap();
+    let (sink, mut updates) = listen();
+    let runs = Runs::default().standing_by(standing_by(&[
+        ("sonnet", Pays::Plan),
+        ("openrouter:vendor/free", Pays::Free),
+    ]));
+    let engine = Arc::new(AtLimit::default());
+    let id = runs
+        .start(start_run(STOPS), engine.clone(), data.path(), sink)
+        .unwrap();
+
+    let Update::Paused { node, .. } = to_the_pause(&mut updates).await else {
+        unreachable!()
+    };
+    assert_eq!(node, "b");
     assert!(runs.choose(&id, "b", LimitChoice::Stop));
     assert_eq!(status(&to_the_end(&mut updates).await), RunStatus::Failed);
 }

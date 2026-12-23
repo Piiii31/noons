@@ -1,23 +1,48 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { X, type IconType } from "./icons";
+import { IconButton } from "./kit/IconButton";
 import { DialogLayer } from "./kit/layer";
 import { DialogStrip, useOwnFrame } from "./WindowButtons";
 
-interface Props {
+type Props = {
   title: string;
-  /** Called on Escape. Leave out for a question that needs an answer. */
+  /** Called by Escape and the close button. Leave out for a question that needs an answer. */
   onClose?: () => void;
   actions?: ReactNode;
-  children: ReactNode;
-  /** A window that draws its own head and foot, such as a search; clicking beside it closes it. */
-  bare?: boolean;
+  /** Left out by a short question, which `about` asks in full. */
+  children?: ReactNode;
   /** Room to read in, for a long text. */
   wide?: boolean;
   /** Nearly the whole window, for working on a picture. */
   full?: boolean;
+} & (
+  | {
+      bare?: false;
+      icon: IconType;
+      /** `amber` asks for care, `danger` deletes or lets something do harm. */
+      tone?: "lime" | "rose" | "amber" | "danger";
+      /** One line under the title: what this is for, or what a yes does. */
+      about?: ReactNode;
+    }
+  /** A window that draws its own head and foot, such as a search; clicking beside it closes it. */
+  | { bare: true; icon?: undefined; tone?: undefined; about?: undefined }
+);
+
+/** A named part of a dialog. */
+export function Section(props: { title: string; about?: ReactNode; children?: ReactNode }) {
+  return (
+    <section className="dialog-section">
+      <h3>{props.title}</h3>
+      {props.about && <p className="hint">{props.about}</p>}
+      {props.children}
+    </section>
+  );
 }
 
-export function Dialog({ title, onClose, actions, children, wide, full, bare }: Props) {
+export function Dialog(props: Props) {
+  const { title, onClose, actions, children, wide, full, bare, icon: Icon, tone = "lime", about } = props;
   const ref = useRef<HTMLDialogElement>(null);
+  const aboutId = useId();
   const frame = useOwnFrame();
   // Lists and menus inside draw in here.
   const [layer, setLayer] = useState<HTMLDialogElement | null>(null);
@@ -41,6 +66,8 @@ export function Dialog({ title, onClose, actions, children, wide, full, bare }: 
     <dialog
       ref={ref}
       aria-label={title}
+      aria-describedby={about ? aboutId : undefined}
+      data-small={(!bare && !children) || undefined}
       data-wide={wide || undefined}
       data-full={full || undefined}
       data-bare={bare || undefined}
@@ -65,12 +92,27 @@ export function Dialog({ title, onClose, actions, children, wide, full, bare }: 
           children
         ) : (
           <>
-            <h2 className="dialog-title">{title}</h2>
-            <div className="dialog-body">{children}</div>
+            <header className="dialog-head">
+              <span className="badge" data-tone={tone} aria-hidden="true">
+                {Icon && <Icon size={20} />}
+              </span>
+              <div>
+                <h2>{title}</h2>
+                {about && (
+                  <p id={aboutId} className="dialog-about selectable">
+                    {about}
+                  </p>
+                )}
+              </div>
+            </header>
+            {children && <div className="dialog-body">{children}</div>}
             <div className="dialog-actions">{actions}</div>
           </>
         )}
-        {/* Last, so that it takes none of the keys from the dialog's own fields. */}
+        {/* These come last, so that they take none of the keys from the dialog's own fields. */}
+        {!bare && onClose && (
+          <IconButton className="dialog-close" label="Close" icon={<X size={18} />} onClick={onClose} />
+        )}
         {frame.own && <DialogStrip maximized={frame.maximized} />}
       </DialogLayer.Provider>
     </dialog>

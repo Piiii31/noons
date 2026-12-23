@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use flow_agent::Price;
-use flow_runner::{removed, split_model, ClaudeCli, Provider, CUSTOM};
+use flow_runner::{removed, split_model, Provider, CUSTOM};
 use serde::{Deserialize, Serialize};
 
 const FILE: &str = "settings.json";
@@ -100,6 +100,7 @@ pub struct Settings {
     pub monthly_limit_usd: Option<f64>,
     /// Where `claude` is, when it should not be looked for.
     pub claude_path: Option<String>,
+    pub program_paths: BTreeMap<String, String>,
     /// Which model reads skills. `None` is the cheapest Claude Code offers.
     pub reading_model: Option<String>,
     /// Whether a plan or the chat may pick only free models, only paid ones, or any.
@@ -123,6 +124,18 @@ pub struct Settings {
     pub provider_models: BTreeMap<String, Vec<String>>,
     /// Models the person starred, listed first wherever a model is chosen.
     pub favorite_models: Vec<String>,
+    /// Whether a big job is weighed by a few models before the flow is drawn.
+    pub council: bool,
+    /// How many of them weigh it side by side: 2 to 4.
+    pub council_helpers: u8,
+    /// Whether a chat or a run moves to another model by itself when one fails and another
+    /// costs nothing more. Off, the person is asked.
+    pub switch_models: bool,
+    /// Whether models may do tasks in the apps of this computer through Freefall, when it is
+    /// installed.
+    pub freefall: bool,
+    /// Whether models may read and use them through Noon itself.
+    pub windows_apps: bool,
 }
 
 impl Default for Settings {
@@ -144,6 +157,7 @@ impl Default for Settings {
             daily_limit_usd: None,
             monthly_limit_usd: None,
             claude_path: None,
+            program_paths: BTreeMap::new(),
             reading_model: None,
             model_cost: ModelCost::default(),
             token_saver: false,
@@ -154,6 +168,11 @@ impl Default for Settings {
             model_prices: BTreeMap::new(),
             provider_models: BTreeMap::new(),
             favorite_models: Vec::new(),
+            council: true,
+            council_helpers: 3,
+            switch_models: true,
+            freefall: false,
+            windows_apps: false,
         }
     }
 }
@@ -208,19 +227,18 @@ impl Settings {
 
     /// The `claude` to run: the one chosen in Settings, else the one found.
     pub fn claude_program(&self) -> Result<PathBuf, String> {
-        let Some(chosen) = self.claude_path.as_deref().filter(|path| !path.is_empty()) else {
-            return ClaudeCli::discover()
-                .map(|claude| claude.program)
-                .map_err(|e| e.to_string());
+        self.resolve_program(Provider::Claude).map(|cli| cli.path)
+    }
+
+    pub fn resolve_program(&self, provider: Provider) -> Result<flow_runner::ResolvedCli, String> {
+        let choice = match provider {
+            Provider::Claude => self.claude_path.as_deref(),
+            Provider::Gemini | Provider::Codex | Provider::Hermes | Provider::Antigravity => {
+                self.program_paths.get(provider.id()).map(String::as_str)
+            }
+            _ => return Err("Not a CLI provider".into()),
         };
-        let chosen = PathBuf::from(chosen);
-        match chosen.is_file() {
-            true => Ok(chosen),
-            false => Err(format!(
-                "could not find Claude Code at {}. Choose it again in Settings.",
-                chosen.display()
-            )),
-        }
+        flow_runner::resolve_cli(provider.id(), choice)
     }
 
     pub fn save(&self, dir: &Path) -> std::io::Result<()> {

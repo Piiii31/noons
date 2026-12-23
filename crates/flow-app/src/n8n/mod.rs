@@ -12,7 +12,7 @@ mod map;
 mod parse;
 mod report;
 mod secrets;
-pub(crate) use secrets::{is_secret_name, looks_like_secret};
+pub(crate) use secrets::{clean_url, is_secret_name, looks_like_secret};
 mod services;
 mod text;
 

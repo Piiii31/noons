@@ -1,20 +1,30 @@
 import { Tabs } from "@base-ui/react/tabs";
-import { useContext, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, type RunRecord } from "../api";
-import { ago, fileName, money, readable, shortTokens } from "../flow/form";
+import { ago, fileName, money, readable } from "../flow/form";
 import { resumeLabel, startedBy } from "../flow/runs";
 import { meterOf } from "../flow/spending";
-import { continueStep, errorDetails, explain, finalSteps, progress, type Fix } from "../flow/result";
-import type { LogLine, NodeRun, RunState } from "../flow/runState";
+import {
+  continueStep,
+  declinedLine,
+  errorDetails,
+  explain,
+  finalSteps,
+  idleLine,
+  liveLine,
+  progress,
+  type Fix,
+} from "../flow/result";
+import type { LogLine, RunState } from "../flow/runState";
 import type { Graph } from "../flow/types";
 import { Details, STATUS, type RanFlow } from "../screens/History";
-import { Developer } from "./developer";
 import { Dialog } from "./Dialog";
 import {
   CalendarClock,
   Check,
   ChevronDown,
   ChevronUp,
+  FileText,
   Hand,
   Maximize2,
   Play,
@@ -25,14 +35,14 @@ import {
   type IconType,
 } from "./icons";
 import { IconButton } from "./kit/IconButton";
-import { Given } from "./Given";
 import { showToast } from "./kit/toasts";
 import { Reader, ReadingToggle } from "./Reader";
+import { RunSources } from "./Sources";
 import type { Resume } from "./RunDialog";
+import { StepOutput } from "./StepOutput";
 import { useReading, type Reading } from "./reading";
 
 const HEADLINE = {
-  running: "Running",
   succeeded: "Finished",
   failed: "Failed",
   cancelled: "Stopped",
@@ -57,13 +67,15 @@ const PAST: Record<RunRecord["status"], LogLine["kind"]> = {
   paused: "waiting",
 };
 
-const FIX: Record<Fix, string> = {
+/** Trying again is not here: the row below goes on from where it stopped, which repeats nothing. */
+const FIX: Record<Exclude<Fix, "retry">, string> = {
   settings: "Open Settings",
   login: "Open Settings",
   limit: "Change the limit",
-  retry: "Run again",
   provider: "Set up the model",
   program: "Set up the program",
+  browser: "Add a browser",
+  apps: "Turn on work in apps",
 };
 
 interface Props {
@@ -73,10 +85,11 @@ interface Props {
   /** The flow's name, and the file it is in, to find its past runs. */
   name: string;
   path: string | null;
-  /** Folded, only the row of tabs shows. */
+  /** How many things stand in the way of a run. */
+  toFix: number;
+  /** Folded, only one line shows: what is ready, or how the run goes. */
   open: boolean;
   onFold: (open: boolean) => void;
-  onStop: () => void;
   /** Takes a finished run off the screen. It stays in History. */
   onClear: () => void;
   onRunAgain: () => void;
@@ -86,6 +99,8 @@ interface Props {
   /** Opens the schedule form, so the flow can run by itself every morning. */
   onSchedule: () => void;
   onFix: (fix: Fix) => void;
+  /** The flow opens pages with Noon's own browser. */
+  browses: boolean;
   onOpenPast: (from: RanFlow) => void;
   onRunPast: (from: RanFlow, inputs: Record<string, string>, resume?: Resume) => void;
 }
@@ -95,12 +110,7 @@ export function RunPanel(props: Props) {
   const { run, graph, open } = props;
   const running = run?.status === "running";
   const meter = run && meterOf(run);
-  const step =
-    run &&
-    progress(
-      run,
-      graph.nodes.map((node) => node.id),
-    );
+  const steps = progress(run, graph);
   const [tab, setTab] = useState("logs");
   const [picked, setPicked] = useState<string | null>(null);
 
@@ -116,32 +126,38 @@ export function RunPanel(props: Props) {
   }, [running]);
 
   return (
-    <section className="dock panel" aria-label="Run">
+    <section className="dock" aria-label="Run">
       <Tabs.Root className="dock-body" value={tab} onValueChange={(value) => setTab(String(value))}>
         <header>
-          <Tabs.List className="tabs" aria-label="What to show">
-            {[
-              ["logs", "Logs"],
-              ["results", "Results"],
-              ["history", "History"],
-            ].map(([value, name]) => (
-              <Tabs.Tab key={value} value={value} onClick={() => props.onFold(true)}>
-                {name}
-              </Tabs.Tab>
-            ))}
-          </Tabs.List>
-          <span className="grow" />
+          {open ? (
+            <Tabs.List className="tabs" aria-label="What to show">
+              {[
+                ["results", "Result"],
+                ["logs", "Logs"],
+                ["history", "History"],
+              ].map(([value, name]) => (
+                <Tabs.Tab key={value} value={value}>
+                  {name}
+                </Tabs.Tab>
+              ))}
+            </Tabs.List>
+          ) : (
+            <strong className="dock-title">Agents &amp; Timeline</strong>
+          )}
+          {!open && !run && (
+            <span className="dock-ready" data-off={props.toFix > 0 || graph.nodes.length === 0 || undefined}>
+              {idleLine(graph, props.toFix)}
+            </span>
+          )}
+          {open && <span className="grow" />}
           {run && (
             <>
               <strong role="status" className={running ? "live" : undefined}>
-                {HEADLINE[run.status]}
+                {run.status === "running" ? liveLine(run, graph) : HEADLINE[run.status]}
               </strong>
               <span className="hint">
-                {running && step
-                  ? `step ${step.at} of ${step.of}, ${meter ? meter.words : `${money(run.cost)} so far`}`
-                  : meter
-                    ? meter.words
-                    : money(run.cost)}
+                {running && `${steps.done} of ${steps.of} done, `}
+                {meter ? meter.words : `${money(run.cost)}${running ? " so far" : ""}`}
               </span>
               {meter && (
                 <span
@@ -158,21 +174,11 @@ export function RunPanel(props: Props) {
               )}
             </>
           )}
-          {running ? (
-            <button
-              type="button"
-              className="btn btn-danger btn-small"
-              onClick={props.onStop}
-              disabled={!run!.id}
-            >
-              Stop
+          {!open && <span className="grow" />}
+          {run && !running && (
+            <button type="button" className="btn btn-quiet btn-small" onClick={props.onClear}>
+              Clear
             </button>
-          ) : (
-            run && (
-              <button type="button" className="btn btn-quiet btn-small" onClick={props.onClear}>
-                Clear
-              </button>
-            )
           )}
           <IconButton
             label={open ? "Fold this panel" : "Unfold this panel"}
@@ -257,10 +263,19 @@ function Result(props: Props & { run: RunState }) {
       {(whole || live) && (
         <div className="reading-bar">
           {!running && whole && (
-            <button type="button" className="btn btn-small" onClick={() => setLarger(true)}>
-              <Maximize2 size={14} aria-hidden="true" /> Read larger
-            </button>
+            <>
+              <button type="button" className="btn btn-small" onClick={copy}>
+                Copy answer
+              </button>
+              <button type="button" className="btn btn-small" onClick={save}>
+                Save to file…
+              </button>
+              <button type="button" className="btn btn-small btn-quiet" onClick={() => setLarger(true)}>
+                <Maximize2 size={14} aria-hidden="true" /> Read larger
+              </button>
+            </>
           )}
+          <span className="grow" />
           <ReadingToggle mode={reading} onChange={read} />
         </div>
       )}
@@ -280,52 +295,49 @@ function Result(props: Props & { run: RunState }) {
               <div className="run-problem selectable" role="alert">
                 <p className="font-bold">{known.fix ? known.title : readable(problem)}</p>
                 {failed && <p className="hint">The step “{failed}” failed.</p>}
-                <button
-                  type="button"
-                  className="btn btn-small btn-quiet mt-1"
-                  onClick={() => {
-                    const node = failed ? graph.nodes.find((one) => one.id === failed) : undefined;
-                    const model = node && "model" in node ? node.model : undefined;
-                    void navigator.clipboard.writeText(errorDetails({ flow: name, step: failed, model, message: problem }));
-                    showToast({ kind: "done", text: "Details copied." });
-                  }}
-                >
-                  Copy details
-                </button>
-                {known.fix && (
-                  <>
-                    <p className="hint">{readable(problem)}</p>
-                    <button
-                      type="button"
-                      className="btn btn-small mt-1"
-                      onClick={() => (known.fix === "retry" ? onRunAgain() : onFix(known.fix!))}
-                    >
-                      {FIX[known.fix]}
-                    </button>
-                  </>
+                {known.fix && known.fix !== "retry" && (
+                  <button type="button" className="btn btn-small mt-1" onClick={() => onFix(known.fix!)}>
+                    {FIX[known.fix]}
+                  </button>
                 )}
+                <details>
+                  <summary className="hint">Show details</summary>
+                  <p className="hint">{readable(problem)}</p>
+                  <button
+                    type="button"
+                    className="btn btn-small btn-quiet mt-1"
+                    onClick={() => {
+                      const node = failed ? graph.nodes.find((one) => one.id === failed) : undefined;
+                      const model = node && "model" in node ? node.model : undefined;
+                      void navigator.clipboard.writeText(
+                        errorDetails({ flow: name, step: failed, model, message: problem }),
+                      );
+                      showToast({ kind: "done", text: "Details copied." });
+                    }}
+                  >
+                    Copy details
+                  </button>
+                </details>
               </div>
             )}
+            {run.declined && !problem && (
+              <p className="selectable mb-2">{declinedLine(run.declined)}</p>
+            )}
+            <Answers answers={answers} mode={reading} />
+            {run.id && <RunSources run={run.id} text={whole} browses={props.browses} />}
+            {answers.length === 0 && !problem && !run.declined && (
+              <p className="hint">There is no final answer. Logs shows what each step wrote.</p>
+            )}
             {warnings.map((warning, at) => (
-              <p key={at} className="warn selectable">
+              <p key={at} className="warn selectable mt-2">
                 {warning.id}: {warning.text}
               </p>
             ))}
-            <Answers answers={answers} mode={reading} />
-            {answers.length === 0 && !problem && (
-              <p className="hint">There is no final answer. Logs shows what each step wrote.</p>
-            )}
           </>
         )}
       </div>
       {!running && (
         <footer>
-          <button type="button" className="btn btn-small" disabled={!whole} onClick={copy}>
-            Copy answer
-          </button>
-          <button type="button" className="btn btn-small" disabled={!whole} onClick={save}>
-            Save to file…
-          </button>
           {next && run.id && (
             <button
               type="button"
@@ -357,6 +369,7 @@ function Result(props: Props & { run: RunState }) {
       {larger && (
         <Dialog
           title={`The answer of ${name}`}
+          icon={FileText}
           wide
           onClose={() => setLarger(false)}
           actions={
@@ -438,7 +451,7 @@ function Log(props: { run: RunState; picked: string | null; onPick: (id: string 
         })}
         {run.log.length === 0 && <p className="hint">Starting…</p>}
       </div>
-      {shown && <Output key={shown} id={shown} node={run.nodes[shown]} />}
+      {shown && <StepOutput key={shown} id={shown} node={run.nodes[shown]} />}
     </div>
   );
 }
@@ -493,53 +506,6 @@ function Past(props: Props) {
           <Details run={shown} onOpen={props.onOpenPast} onRunAgain={props.onRunPast} />
         </div>
       )}
-    </div>
-  );
-}
-
-function Output({ id, node }: { id: string; node: NodeRun }) {
-  const box = useRef<HTMLDivElement>(null);
-  const text = node.output ?? node.text;
-  const developer = useContext(Developer);
-  const [reading, read] = useReading();
-
-  // Follow the answer as it is written.
-  useEffect(() => {
-    if (node.status === "running" && box.current) box.current.scrollTop = box.current.scrollHeight;
-  }, [node.status, text]);
-
-  return (
-    <div className="run-output">
-      <header>
-        <strong>{id}</strong>
-        {text && <ReadingToggle mode={reading} onChange={read} />}
-      </header>
-      {node.error && <p className="bad selectable mb-2">{readable(node.error)}</p>}
-      {node.warnings.map((warning, at) => (
-        <p key={at} className="warn selectable mb-2">
-          {warning}
-        </p>
-      ))}
-      {node.given && <Given text={node.given} />}
-      <div ref={box} className="run-text" tabIndex={0} role="region" aria-label={`What ${id} wrote`}>
-        {text ? <Reader text={text} mode={reading} files={node.status !== "running"} /> : <p className="hint">{node.progress ?? ""}</p>}
-      </div>
-      <footer>
-        <span className="hint">
-          {money(node.cost)}
-          {developer &&
-            `, ${shortTokens(node.tokensIn)} tokens in, ${shortTokens(node.tokensOut)} out`}
-          {node.runs > 1 && `, ran ${node.runs} times`}
-        </span>
-        <button
-          type="button"
-          className="btn btn-quiet btn-small"
-          disabled={!text}
-          onClick={() => void navigator.clipboard.writeText(text)}
-        >
-          Copy
-        </button>
-      </footer>
     </div>
   );
 }

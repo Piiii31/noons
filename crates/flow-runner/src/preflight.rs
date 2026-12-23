@@ -11,7 +11,7 @@ use std::time::Duration;
 use flow_core::{validate, workers_of, Flow, Graph, NodeKind, StepMode, ValidationError, EFFORTS};
 
 use crate::hooked::Hooked;
-use crate::limit::LimitGate;
+use crate::limit::{LimitGate, RestingGate};
 use crate::provider::removed;
 
 use crate::skills::{build_plugin, find_skill, skill_search_dirs, SkillError};
@@ -26,6 +26,10 @@ pub struct Checkpoint {
     pub input: String,
     /// `input` is Claude's plan for this node, which it then carries out.
     pub plan: bool,
+    /// A program may have run. Require a confirmed result or explicit retry.
+    pub reconciliation: bool,
+    /// The step asks whether it may do something. Any `Some` is a yes.
+    pub question: bool,
 }
 
 type Answer = Pin<Box<dyn Future<Output = Option<String>> + Send>>;
@@ -48,7 +52,7 @@ impl Approver {
         Self::new(|point| async move { Some(point.input) })
     }
 
-    pub(crate) fn ask(&self, point: Checkpoint) -> Answer {
+    pub fn ask(&self, point: Checkpoint) -> Answer {
         (self.0)(point)
     }
 }
@@ -64,6 +68,8 @@ impl std::fmt::Debug for Approver {
 /// own folder, when the step asks.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolHost {
+    /// Shared by retries and explicit resumes of this run only.
+    pub lineage: Option<String>,
     /// The program that answers for a tool: it is started with `tool-mcp`.
     pub program: PathBuf,
     /// The folder every tool's own folder is in.
@@ -80,7 +86,7 @@ impl ToolHost {
 
     /// Whether the tool is installed and its setup is done.
     pub fn has(&self, tool: &flow_core::ToolRef) -> bool {
-        self.folder(tool).join(flow_core::TOOL_READY).is_file()
+        tool.installed_in(&self.dir)
     }
 
     /// The connector settings that serve this tool to a step.
@@ -138,6 +144,38 @@ impl std::fmt::Debug for Serve {
     }
 }
 
+/// The permissions that stand for tools of Noon's own, which no model has by itself.
+pub const OWN: [&str; 2] = ["Browse", "Desktop"];
+
+/// The name of a permission, without its condition.
+pub(crate) fn permission_name(permission: &str) -> &str {
+    permission.split('(').next().unwrap_or(permission)
+}
+
+/// The step that is given tools.
+pub struct StepOf<'a> {
+    pub id: &'a str,
+    /// It may only look.
+    pub looks: bool,
+    pub model: Option<&'a str>,
+}
+
+type Give = dyn Fn(StepOf) -> Arc<dyn Toolbox> + Send + Sync;
+
+/// Gives a step the tools behind the permissions in `OWN`.
+#[derive(Clone)]
+pub struct StepTools {
+    /// Those of `OWN` that work here.
+    pub can: Vec<&'static str>,
+    pub give: Arc<Give>,
+}
+
+impl std::fmt::Debug for StepTools {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("StepTools").field(&self.can).finish()
+    }
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct RunOptions {
     pub inputs: BTreeMap<String, String>,
@@ -157,6 +195,8 @@ pub struct RunOptions {
     pub ready: BTreeMap<String, Ready>,
     /// Asked what to do when a step runs into a limit. Without it the step fails.
     pub on_limit: Option<LimitGate>,
+    /// Asked, with `on_limit`, before a step calls a model that may be at its limit.
+    pub resting: Option<RestingGate>,
     /// Gives each step a conversation of its own that Claude keeps, so that a step
     /// that was stopped half way can go on instead of starting again.
     pub keep_sessions: bool,
@@ -168,6 +208,9 @@ pub struct RunOptions {
     /// How a step that starts flows is given its tools. Without it, a flow with such a step
     /// is refused.
     pub serve: Option<Serve>,
+    /// Tools of Noon's own for the steps of a flow that lists such a permission. Without them
+    /// it is refused.
+    pub own: Option<StepTools>,
 }
 
 /// A step's result from an earlier run.
@@ -182,6 +225,12 @@ pub struct Ready {
 
 #[derive(Debug, thiserror::Error)]
 pub enum PreflightError {
+    #[error("This proposal has unresolved assignments. Review it in Noon before running.")]
+    PendingAssignments,
+    #[error("The installed skill {0} does not match the approved source and revision. Check project and user skills.")]
+    InvalidSkillOrigin(String),
+    #[error("Program recovery unavailable: {0}")]
+    Recovery(String),
     #[error("the flow is not valid:\n{}", list(.0))]
     Invalid(Vec<ValidationError>),
     #[error("the input `{0}` is required")]
@@ -194,6 +243,10 @@ pub enum PreflightError {
     NoToolHost(String),
     #[error("node `{0}` starts flows of its own, which this program cannot do. Open the flow in the Noon app or command line")]
     NoManager(String),
+    #[error("this flow opens web pages with Noon's own browser, which is not set up here. Add it in the Noon app: Settings, Web and apps")]
+    NoBrowser,
+    #[error("this flow works in an app on this computer, and that is not switched on here. Turn it on in the Noon app: Settings, Web and apps")]
+    NoDesktop,
     #[error("node `{node}` uses the tool `{tool}`, which is not installed here yet. Add it in the Noon app, or with `flowagent tools install <file>`")]
     ToolMissing { node: String, tool: String },
     #[error("node `{0}` is a checkpoint or a plan step, so a person has to approve it (--auto-approve approves everything)")]
@@ -277,6 +330,9 @@ pub fn preflight(
 }
 
 pub(crate) fn plan(flow: &Flow, opts: &RunOptions) -> Result<Plan, PreflightError> {
+    if !flow.meta.bindings.is_empty() {
+        return Err(PreflightError::PendingAssignments);
+    }
     let needs = inspect(flow)?;
     if let (Some(node), None) = (needs.checkpoint, &opts.approve) {
         return Err(PreflightError::NeedsApproval(node));
@@ -295,6 +351,16 @@ pub(crate) fn plan(flow: &Flow, opts: &RunOptions) -> Result<Plan, PreflightErro
     if let (Some(node), None) = (needs.manager, &opts.serve) {
         return Err(PreflightError::NoManager(node));
     }
+    for permission in &flow.meta.permissions {
+        let name = permission_name(permission);
+        let can = |own: &StepTools| opts.serve.is_some() && own.can.contains(&name);
+        if OWN.contains(&name) && !opts.own.as_ref().is_some_and(can) {
+            return Err(match name {
+                "Desktop" => PreflightError::NoDesktop,
+                _ => PreflightError::NoBrowser,
+            });
+        }
+    }
     for (node, name) in needs.tools {
         let Some(host) = &opts.tools else {
             return Err(PreflightError::NoToolHost(node));
@@ -312,6 +378,25 @@ pub(crate) fn plan(flow: &Flow, opts: &RunOptions) -> Result<Plan, PreflightErro
     let inputs = resolve_inputs(flow, opts)?;
 
     let dirs = skill_search_dirs(&opts.workdir);
+    for pin in &flow.meta.requires.skills {
+        let name = crate::describe::folder_name(pin);
+        if !needs
+            .skills
+            .iter()
+            .any(|(_, names)| names.iter().any(|n| n == name))
+        {
+            continue;
+        }
+        let origin = find_skill(name, &dirs)
+            .ok()
+            .and_then(|at| std::fs::read(at.join(".flowagent.json")).ok())
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
+        if !origin.is_some_and(|o| {
+            o["repo"] == pin.repo && o["path"] == pin.path && o["sha"] == pin.git_ref
+        }) {
+            return Err(PreflightError::InvalidSkillOrigin(name.to_string()));
+        }
+    }
     let mut plugins = HashMap::new();
     for (node, skills) in needs.skills {
         if let Entry::Vacant(slot) = plugins.entry(skills) {

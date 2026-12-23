@@ -27,6 +27,7 @@ export interface Settings {
   dailyLimitUsd: number | null;
   monthlyLimitUsd: number | null;
   claudePath: string | null;
+  programPaths: Record<string, string>;
   /** Which model reads skills; null is the cheapest Claude Code offers. */
   readingModel: string | null;
   /** What a plan or the chat may spend on the model of a step: any, free ones only, or paid ones. */
@@ -47,7 +48,24 @@ export interface Settings {
   providerModels: Record<string, string[]>;
   /** Models the person starred, listed first wherever a model is chosen. */
   favoriteModels: string[];
+  /** Whether a big job is weighed by a few models before the flow is drawn. */
+  council: boolean;
+  /** How many of them weigh it side by side: 2 to 4. */
+  councilHelpers: number;
+  /** Whether another model that costs nothing more takes over without asking. */
+  switchModels: boolean;
+  /** Whether models may work in the apps of this computer, with Noon's own control. */
+  windowsApps: boolean;
+  /** The same through Freefall, when it is installed. */
+  freefall: boolean;
 }
+
+/** What may work in the apps of this computer. */
+export type AppControl = Pick<Settings, "windowsApps" | "freefall">;
+
+/** Whether something works in them. */
+export const worksInApps = (on: AppControl, here: { allowed: boolean; freefall: boolean | null }) =>
+  (here.allowed && on.windowsApps) || (on.freefall && here.freefall === true);
 
 export type ModelCost = "any" | "free" | "paid" | "local";
 
@@ -77,6 +95,7 @@ export const DEFAULTS: Settings = {
   dailyLimitUsd: null,
   monthlyLimitUsd: null,
   claudePath: null,
+  programPaths: {},
   readingModel: null,
   modelCost: "any",
   tokenSaver: false,
@@ -87,6 +106,11 @@ export const DEFAULTS: Settings = {
   modelPrices: {},
   providerModels: {},
   favoriteModels: [],
+  council: true,
+  councilHelpers: 3,
+  switchModels: true,
+  windowsApps: false,
+  freefall: false,
 };
 
 /** Works in `folder` from now on, or in none, and remembers the ones used. */

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   claudeModels,
   effortsFor,
+  effortWords,
   family,
   hearClaudeModels,
   MODELS,
@@ -30,6 +31,13 @@ describe("the models Claude Code offers", () => {
   it("says what a role means rather than showing the word", () => {
     expect(modelName("strong")).toBe("Your strong model");
     expect(modelName("cheap")).toBe("Your cheap model");
+  });
+
+  it("says the effort in words, and nothing where it cannot be set", () => {
+    expect(effortWords("haiku", "low")).toBe("Low effort");
+    expect(effortWords("codex:gpt-6-luna", "medium")).toBe("Normal effort");
+    expect(effortWords("ollama:tiny", "low")).toBeUndefined();
+    expect(effortWords("haiku", undefined)).toBeUndefined();
   });
 
   it("offers only the thinking levels a model has", () => {
@@ -107,6 +115,12 @@ describe("the list Claude Code gives", () => {
       ["claude-opus-6", "fixed"],
       ["claude-sonnet-5-5", "fixed"],
     ]);
+  });
+
+  it("replaces cached aliases and respects live names for pinned releases", () => {
+    hearClaudeModels(list);
+    hearClaudeModels([said("haiku", "claude-haiku-5", "Haiku current"), said("claude-haiku-5", null, "Haiku stable")]);
+    expect(claudeModels().map(m => m.name)).toEqual(["Haiku current", "Haiku stable"]);
   });
 
   it("names and describes a model nobody typed in", () => {

@@ -112,7 +112,7 @@ impl Talk {
                 Reply::Allow => {}
                 Reply::Deny(why) => return Some(Err(why.trim().trim_end_matches('.').to_string())),
                 // Sent back to be changed: not done, and not a no.
-                Reply::Revise(words) => return Some(Ok(words)),
+                Reply::Revise(words) | Reply::Answers(words) => return Some(Ok(words)),
             }
         }
         Some(Ok(match toolbox.call(name, input.clone()).await {
@@ -423,7 +423,7 @@ impl Converse for AnyChat {
                 req.model = target.model;
                 self.engine.claude.converse(req, events).await
             }
-            Provider::Gemini | Provider::Codex => {
+            Provider::Gemini | Provider::Codex | Provider::Hermes | Provider::Antigravity => {
                 self.program(req, target.provider, target.model, events)
                     .await
             }

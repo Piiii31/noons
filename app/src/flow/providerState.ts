@@ -6,6 +6,8 @@ import { isService, PROVIDERS, providerInfo, type ProviderId, type ProviderInfo 
 
 /** How to get a program that Noon starts. */
 export const INSTALL: Partial<Record<ProviderId, string>> = {
+  agy: "https://antigravity.google/download",
+  hermes: "https://hermes-agent.nousresearch.com/docs/",
   gemini: "npm install -g @google/gemini-cli",
   codex: "npm install -g @openai/codex",
 };
@@ -13,6 +15,8 @@ export const INSTALL: Partial<Record<ProviderId, string>> = {
 /** The word to run once, in a terminal, to sign in. */
 export const SIGN_IN_WITH: Partial<Record<ProviderId, string>> = {
   gemini: "gemini",
+  agy: "agy",
+  hermes: "hermes setup",
   codex: "codex",
 };
 
@@ -71,6 +75,8 @@ export function readiness(info: ProviderInfo, status: ProviderStatus | undefined
   if (!status) return { tone: "idle", word: "Checking…" };
   if (info.reach === "program") {
     if (status.installed === false) return { tone: "warn", word: "Not installed" };
+    if (status.diagnostic) return { tone: "warn", word: "Check program" };
+    if ((info.id === "agy" || info.id === "hermes") && status.signedIn == null) return {tone: "idle", word: "Installed · verify access"};
     if (status.signedIn === false) return { tone: "warn", word: "Not signed in yet" };
     return { tone: "good", word: "Ready" };
   }

@@ -207,3 +207,14 @@ fn a_provider_is_written_and_read_as_its_name() {
         );
     }
 }
+
+#[test]
+fn google_and_hermes_have_distinct_routes() {
+    for name in ["gemini", "agy", "hermes"] {
+        let route = format!("{name}:flash");
+        let (p, m) = target(&route);
+        assert_eq!(p.program(), Some(name));
+        assert_eq!(join_model(p, m.as_deref()).as_deref(), Some(route.as_str()));
+    }
+    assert!(removed(Some("aggy:flash")).is_some());
+}

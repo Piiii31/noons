@@ -120,7 +120,7 @@ describe("how the Other models page sorts the providers", () => {
 
   test("programs, then models on this computer, then a company with a key", () => {
     expect(PROVIDER_GROUPS.map((one) => one.id)).toEqual(["program", "local", "cloud"]);
-    expect(ids("program")).toEqual(["gemini", "codex"]);
+    expect(ids("program")).toEqual(["gemini", "agy", "hermes", "codex"]);
     expect(ids("local")).toEqual(["ollama", "lmstudio", "local"]);
     expect(ids("cloud")).toEqual(["openai", "anthropic", "openrouter", "deepseek", "groq", "mistral"]);
   });

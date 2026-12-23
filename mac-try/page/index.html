@@ -1,0 +1,26 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Garden shop</title>
+<style>body{font:16px sans-serif;margin:24px} .tall{height:1200px;background:#eef} [contenteditable]{border:1px solid #999;padding:6px;width:300px}</style></head><body>
+<h1>Garden shop</h1><p>Seeds and <b>bulbs</b> for <a href="/second.html">the second page</a> and more.</p>
+<p id="said">Nothing heard yet</p>
+<button id="b">Say hello</button> <button aria-label="Star it"><svg width="16" height="16"><circle cx="8" cy="8" r="7"/></svg></button> <button disabled>Not now</button>
+<button id="ask">Ask me first</button> <button id="pop">Show menu</button><div id="menu" role="menu" hidden><div role="menuitem" tabindex="0" id="m1">First entry</div><div role="menuitem" tabindex="0" id="m2">Second entry</div></div>
+<form id="f"><p><label>Your name <input id="name"></label></p><p><label>Search <input type="search" placeholder="Find a plant" id="q"></label></p>
+<p><label>Password <input type="password" value="hunter2" id="pw"></label></p><p><label>Letter <textarea id="ta">Dear shop,</textarea></label></p>
+<p><label>Colour <select id="sel"><option>Red</option><option>Green</option><option>Blue</option></select></label></p>
+<p><label><input type="checkbox" id="c"> I agree</label> <label><input type="radio" name="r" id="r1" checked> Small</label> <label><input type="radio" name="r" id="r2"> Large</label></p>
+<p><label>How many <input type="number" id="n" value="3"></label> <label>Loud <input type="range" id="ra" min="0" max="10" value="5"></label></p><button id="send">Send it</button></form>
+<div contenteditable="true" aria-label="Note" id="ce">A first note</div>
+<h2>Prices</h2><table><tr><th>Plant</th><th>Price</th></tr><tr><td>Rose</td><td>4</td></tr><tr><td>Tulip</td><td>2</td></tr></table>
+<iframe title="Weather" srcdoc="<p>It is sunny</p><button onclick=&quot;parent.say('frame')&quot;>In the frame</button>" width="300" height="90"></iframe>
+<div class="tall">A tall part</div><h2>Far down</h2><button id="far">Far button</button><div class="tall">Another tall part</div><p>The very end</p>
+<script>
+const $ = id => document.getElementById(id);
+window.say = what => { $('said').textContent = 'Heard: ' + what; fetch('/log?' + encodeURIComponent(what)); };
+$('b').onclick = () => say('hello'); $('far').onclick = () => say('far'); document.querySelector('[aria-label="Star it"]').onclick = () => say('star');
+$('ask').onclick = () => say('confirm ' + confirm('Really send it?'));
+$('pop').onclick = () => { $('menu').hidden = !$('menu').hidden; say('menu ' + !$('menu').hidden); }; $('m1').onclick = () => say('first entry'); $('m2').onclick = () => say('second entry');
+for (const id of ['name','q','ta','n','ra','ce']) $(id).addEventListener('input', e => say(id + '=' + (e.target.value ?? e.target.innerText)));
+for (const id of ['sel','c','r1','r2']) $(id).addEventListener('change', e => say(id + '=' + (e.target.type == 'checkbox' || e.target.type == 'radio' ? e.target.checked : e.target.value)));
+$('f').onsubmit = e => { e.preventDefault(); say('sent name=' + $('name').value); };
+addEventListener('scroll', () => { clearTimeout(window.t); window.t = setTimeout(() => say('scrolled ' + Math.round(scrollY)), 150); });
+</script></body></html>

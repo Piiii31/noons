@@ -67,3 +67,20 @@ async fn a_claude_that_cannot_be_asked_gives_no_list() {
     };
     assert!(ModelList::default().of(&claude).await.is_empty());
 }
+
+#[tokio::test]
+#[ignore = "Reads the installed Claude Code model catalog without inference"]
+async fn installed_claude_catalog() {
+    let cli = ClaudeCli {
+        program: flow_app::Settings::default().claude_program().unwrap(),
+        hide_window: true,
+    };
+    let list = ModelList::default().load(&cli, true).await;
+    let names: Vec<_> = list
+        .iter()
+        .filter(|m| !m.disabled && m.value != "default")
+        .map(|m| &m.value)
+        .collect();
+    println!("Available Claude models {names:?}");
+    assert!(!names.is_empty());
+}

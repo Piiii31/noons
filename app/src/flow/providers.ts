@@ -6,6 +6,8 @@
 export type ProviderId =
   | "claude"
   | "gemini"
+  | "hermes"
+  | "agy"
   | "codex"
   | "ollama"
   | "lmstudio"
@@ -61,6 +63,14 @@ export const PROVIDERS: ProviderInfo[] = [
     needsKey: false,
     about: "Google's Gemini CLI, with your own Google AI Studio key",
     example: "gemini-2.5-pro",
+  },
+  {
+    id: "agy", label: "Antigravity CLI", reach: "program", local: false, needsKey: false,
+    about: "Google Antigravity CLI with your own account", example: "gemini-3.5-flash",
+  },
+  {
+    id: "hermes", label: "Hermes Agent", reach: "program", local: false, needsKey: false,
+    about: "Use the model and provider configured in Hermes", example: "default",
   },
   {
     id: "codex",

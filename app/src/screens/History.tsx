@@ -2,7 +2,11 @@ import { useCallback, useContext, useEffect, useMemo, useState, type FormEvent }
 import { api, type RunRecord } from "../api";
 import { ago, money, shortTokens } from "../flow/form";
 import { helperWords } from "../flow/helpers";
-import { continueAt, filterRuns, isLocked, resumeLabel, runCounts, runLabel, toggled, type Which, startedBy } from "../flow/runs";
+import { modelName } from "../flow/models";
+import { declinedLine, errorWords } from "../flow/result";
+import { continueAt, declinedAt, filterRuns, isLocked, resumeLabel, runCounts, runLabel, timelineOf, toggled, type Which, startedBy } from "../flow/runs";
+import { wasDeclined } from "../flow/runState";
+import { AgentActivity } from "../ui/AgentActivity";
 import { Dialog } from "../ui/Dialog";
 import { Developer } from "../ui/developer";
 import { Given } from "../ui/Given";
@@ -22,10 +26,11 @@ import {
   type IconType,
 } from "../ui/icons";
 import { IconButton } from "../ui/kit/IconButton";
+import { PageEmpty, PageHead } from "../ui/kit/Page";
 import { showToast } from "../ui/kit/toasts";
-import { Waves } from "../ui/Waves";
 import { Artifacts } from "../ui/Artifacts";
 import { Reader, ReadingToggle } from "../ui/Reader";
+import { RunSources } from "../ui/Sources";
 import { useReading } from "../ui/reading";
 import type { Resume } from "../ui/RunDialog";
 
@@ -34,7 +39,7 @@ export const STATUS = {
   succeeded: "Finished",
   failed: "Failed",
   cancelled: "Stopped",
-  paused: "Paused at a limit",
+  paused: "Paused, waiting for you",
 };
 
 const BADGES: Record<RunRecord["status"], [IconType, "lime" | "rose" | "amber"]> = {
@@ -65,6 +70,11 @@ interface Props {
   /** The same, and then asks the run's questions again with the same answers. With
    *  `resume`, what had finished is kept. */
   onRunAgain: (from: RanFlow, inputs: Record<string, string>, resume?: Resume) => void;
+  /** Goes to the saved flows, when there is no run to show. */
+  onFlows: () => void;
+  /** A run to open at once, and what to do once it is asked for. */
+  at?: string;
+  onArrived?: () => void;
 }
 
 const say = (error: unknown) => showToast({ kind: "error", text: String(error) });
@@ -96,6 +106,13 @@ export function History(props: Props) {
   const show = (id: string) => {
     api.historyLoad(id).then(setOpen, (e) => setError(String(e)));
   };
+  const { at, onArrived } = props;
+  useEffect(() => {
+    if (!at) return;
+    show(at);
+    onArrived?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [at]);
   const shown = useMemo(() => filterRuns(runs ?? [], { text, status: which }), [runs, text, which]);
   const counts = useMemo(() => runCounts(runs ?? []), [runs]);
   const deletable = shown.filter((run) => !isLocked(run, now));
@@ -123,28 +140,26 @@ export function History(props: Props) {
 
   return (
     <main className="screen">
-      <div className="runs-head">
-        <h1 className="screen-title">Runs</h1>
-        <span className="hint">{runs ? `${runs.length} kept` : ""}</span>
-        <IconButton
-          label="Refresh the list"
-          className="ml-auto"
-          icon={<RefreshCw size={17} aria-hidden="true" />}
-          onClick={refresh}
-        />
-      </div>
-      <p className="page-lead">Every flow you ran, with what it answered and what it cost.</p>
-      {error && <p className="bad selectable mt-3">{error}</p>}
+      <PageHead
+        title="Runs"
+        count={runs?.length ? `${runs.length} kept` : undefined}
+        about="Every flow you ran, with what it answered and what it cost."
+      >
+        <IconButton label="Refresh the list" icon={<RefreshCw size={17} aria-hidden="true" />} onClick={refresh} />
+      </PageHead>
+      {error && <p className="bad selectable mb-3">{error}</p>}
 
       {runs?.length === 0 ? (
-        <div className="page-empty mt-4">
-          <span className="badge badge-big" data-tone="lime">
-            <Check size={22} aria-hidden="true" />
-          </span>
-          <h2>Nothing has run yet</h2>
-          <p>Open a flow and press Run. Each run is kept here, so you can read it, name it and run it again.</p>
-          <Waves />
-        </div>
+        <PageEmpty
+          icon={Check}
+          tone="lime"
+          title="Nothing has run yet"
+          about="Open a flow and press Run flow. Each run is kept here, so you can read it, name it and run it again."
+        >
+          <button type="button" className="btn btn-primary" onClick={props.onFlows}>
+            Open a flow
+          </button>
+        </PageEmpty>
       ) : (
         <>
           <div className="runs-bar">
@@ -271,6 +286,9 @@ export function History(props: Props) {
       {asking && (
         <Dialog
           title={asking.length === 1 ? "Delete this run?" : `Delete ${asking.length} runs?`}
+          icon={Trash2}
+          tone="danger"
+          about={`What ${asking.length === 1 ? "it" : "they"} answered and cost will be gone. This cannot be undone. Your saved flow files stay.`}
           onClose={() => setAsking(null)}
           actions={
             <>
@@ -282,12 +300,7 @@ export function History(props: Props) {
               </button>
             </>
           }
-        >
-          <p>
-            What {asking.length === 1 ? "it" : "they"} answered and cost will be gone. This cannot be undone.
-            Your saved flow files stay.
-          </p>
-        </Dialog>
+        />
       )}
     </main>
   );
@@ -300,7 +313,7 @@ export function Details({
   onRunAgain,
   onEdited,
   onDelete,
-}: { run: RunRecord; onEdited?: (run: RunRecord) => void; onDelete?: () => void } & Props) {
+}: { run: RunRecord; onEdited?: (run: RunRecord) => void; onDelete?: () => void } & Omit<Props, "onFlows">) {
   const developer = useContext(Developer);
   const [reading, read] = useReading();
   const [editing, setEditing] = useState(false);
@@ -312,6 +325,8 @@ export function Details({
   const helpers = run.nodes.find((node) => node.id === helped)?.helpers;
   const inputs = Object.entries(run.inputs);
   const next = continueAt(run);
+  const timeline = timelineOf(run);
+  const declined = declinedAt(run);
   const locked = isLocked(run, Date.now());
 
   const save = async (event: FormEvent) => {
@@ -387,7 +402,7 @@ export function Details({
         run.note && <p className="run-note">{run.note}</p>
       )}
       <p className="hint">
-        {STATUS[run.status]} on {new Date(run.started * 1000).toLocaleString()}. {money(run.cost_usd)}
+        {declined ? STATUS.cancelled : STATUS[run.status]} on {new Date(run.started * 1000).toLocaleString()}. {money(run.cost_usd)}
         {developer &&
           `, ${shortTokens(run.input_tokens)} tokens in, ${shortTokens(run.output_tokens)} out`}
         . Worked in <span className="mono">{run.workdir}</span>
@@ -444,7 +459,8 @@ export function Details({
           </button>
         )}
       </p>
-      {run.error && <p className="bad mt-2">{run.error}</p>}
+      {run.error && <p className="bad mt-2">{errorWords(run.error)}</p>}
+      {declined && <p className="mt-2">{declinedLine(declined)}</p>}
       {inputs.length > 0 && (
         <dl className="mt-2">
           {inputs.map(([name, value]) => (
@@ -454,6 +470,23 @@ export function Details({
             </div>
           ))}
         </dl>
+      )}
+      {timeline.length > 0 && (
+        <figure className="timeline">
+          <figcaption className="label">Agents &amp; Timeline · When each step ran</figcaption>
+          <ol>
+            {timeline.map((row) => (
+              <li key={row.id} data-state={row.id === declined ? "declined" : row.status}>
+                <span className="timeline-name">{row.id}</span>
+                <span className="timeline-model">{row.model ? modelName(row.model) : ""}</span>
+                <span className="timeline-track" aria-hidden="true">
+                  <span style={{ marginLeft: `${row.from * 100}%`, width: `${row.width * 100}%` }} />
+                </span>
+                <span className="timeline-took">{row.seconds < 1 ? "under 1 s" : `${row.seconds} s`}</span>
+              </li>
+            ))}
+          </ol>
+        </figure>
       )}
       {run.nodes.some((node) => node.output) && (
         <div className="mt-2">
@@ -465,11 +498,12 @@ export function Details({
           <summary>
             <strong>{node.id}</strong>{" "}
             <span className="hint">
-              {node.kept ? "kept from an earlier run" : node.status}
+              {node.kept ? "kept from an earlier run" : wasDeclined(node.error) ? "declined" : node.status}
               {node.runs > 1 && `, ran ${node.runs} times`}
             </span>
           </summary>
-          {node.error && <p className="bad mt-2">{node.error}</p>}
+          <AgentActivity events={node.activity} cost={node.cost_usd} />
+          {node.error && <p className={wasDeclined(node.error) ? "mt-2" : "bad mt-2"}>{errorWords(node.error)}</p>}
           {node.warnings.map((warning, at) => (
             <p key={at} className="warn mt-2">
               {warning}
@@ -487,6 +521,7 @@ export function Details({
           {reading === "preview" && <Artifacts text={node.output ?? ""} folder={run.workdir} />}
         </details>
       ))}
+      <RunSources run={run.id} text={run.nodes.map((node) => node.output).join("\n")} />
       {helped && helpers && <HelpersDialog step={helped} helpers={helpers} onClose={() => setHelped(null)} />}
     </section>
   );

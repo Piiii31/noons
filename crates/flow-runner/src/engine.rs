@@ -55,10 +55,9 @@ pub struct ClaudeCli {
 
 impl ClaudeCli {
     pub fn discover() -> Result<Self, EngineError> {
-        let program = match std::env::var_os("FLOWAGENT_CLAUDE") {
-            Some(path) => path.into(),
-            None => crate::locate::locate("claude").ok_or(EngineError::NotFound)?,
-        };
+        let program = crate::resolve_cli("claude", None)
+            .map_err(|_| EngineError::NotFound)?
+            .path;
         Ok(Self {
             program,
             hide_window: false,

@@ -13,6 +13,8 @@
 //!   is kept inside that (see `mission`);
 //! - a flow can call others, but only [`flow_core::MAX_CALL_DEPTH`] deep.
 
+pub(crate) mod proposal;
+pub use proposal::{Assignment, FlowReview};
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -24,13 +26,18 @@ use flow_core::{
     folders_meet, parse, project_folder, validate, Flow, FlowStep, Graph, NodeKind, Note, Worker,
     Zone,
 };
-use flow_runner::{unix_now, Hooked, Reply, Right, RunEvent, ToolAnswer, ToolSpec, Toolbox};
+use flow_runner::{
+    unix_now, Hooked, Reply, Right, RunEvent, Spend, ToolAnswer, ToolSpec, Toolbox, Why,
+};
 use serde::Serialize;
 use serde_json::{json, Value};
 use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
 
 use crate::connectors::{fill_connectors, ready_connectors};
+use crate::council::{
+    council_flow, findings_of, proposal_in, seats, worth_it, Proposal as Drawn, Seats,
+};
 use crate::create::{models_in, step_models};
 use crate::discover::{
     needs_of, program_added, program_card, programs_said, skill_card, skills_said, Discovery,
@@ -39,6 +46,7 @@ use crate::document::{problems, read_flow, write_flow};
 use crate::earlier::{alike, alike_flows, listed, listed_flows, named, Earlier, ALIKE, MOST_FOUND};
 use crate::finder::Candidate;
 use crate::history::{History, RunStatus};
+use crate::job_steps::{self, JobStep};
 use crate::learned::{
     keep_progress, progress_of, record_written, section, sum, with_section, Attempt,
 };
@@ -48,6 +56,7 @@ use crate::mission::{
 };
 use crate::offered::Offered;
 use crate::providers::search_note;
+use crate::reach::{Reach, ONCE_RIGHT, RIGHTS};
 use crate::rights::{rights_of, said};
 use crate::roles::{fill_roles, works_offline};
 use crate::runs::{Sink, StartRun, Update};
@@ -63,6 +72,8 @@ const MOST_REPAIRS: u32 = 3;
 /// The most a call to wait for a flow waits. After it the model is told the flow is still
 /// going, and may wait again.
 pub const WAIT_MOST: Duration = Duration::from_secs(600);
+/// Who uses the browser when it is no step of a run.
+const CHAT: &str = "chat";
 /// What flows may cost together in one chat, unless the person says otherwise.
 pub const DEFAULT_CAP_USD: f64 = 5.0;
 const NO_MISSION: &str = "no mission has been approved in this chat. Call propose_mission first";
@@ -159,17 +170,45 @@ pub struct FlowJob {
     /// The steps waiting for the person, oldest first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub asks: Vec<JobAsk>,
+    /// The steps stopped at a limit, or by their model, oldest first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub limits: Vec<JobLimit>,
+    /// The flow a council drew, checked, to be approved on the card.
+    pub proposal: Option<String>,
+    /// Each step, for the card to open. The model is never given them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<JobStep>,
 }
 
 impl FlowJob {
     /// The step is at work again, or over: it asks nothing any more.
     fn answered(&mut self, node: &str) {
-        let before = self.asks.len();
+        let before = self.asks.len() + self.limits.len();
         self.asks.retain(|ask| ask.node != node);
-        if self.asks.len() < before && self.asks.is_empty() && self.state == JobState::Paused {
+        self.limits.retain(|limit| limit.node != node);
+        let left = self.asks.len() + self.limits.len();
+        if left < before && left == 0 && self.state == JobState::Paused {
             self.state = JobState::Running;
         }
     }
+}
+
+/// A step that its model let down, or that reached the limit of its account or of the
+/// money it may spend, and waits to be told what to do.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JobLimit {
+    pub node: String,
+    /// The provider's own words.
+    pub reason: String,
+    pub why: Why,
+    pub model: Option<String>,
+    /// Unix seconds, when anything said when it lifts.
+    pub resets_at: Option<u64>,
+    /// Set when it stopped for the money it may spend.
+    pub spend: Option<Spend>,
+    /// Once the person chose to wait: the Unix seconds it carries on at.
+    pub until: Option<u64>,
 }
 
 /// A step of a flow that waits for the person: a checkpoint, or a plan to check.
@@ -181,6 +220,9 @@ pub struct JobAsk {
     pub input: String,
     /// `input` is the step's own plan.
     pub plan: bool,
+    pub reconciliation: bool,
+    /// The step asks whether it may do something: yes or no.
+    pub question: bool,
 }
 
 /// What is said of a flow that has not finished.
@@ -236,14 +278,21 @@ struct Tracked {
     wrote: bool,
     /// What it made has been given to the model once.
     told: bool,
+    /// The latest step that was left out, and why.
+    left_out: Option<String>,
+    /// Set for a council, with the folder it works in: what its answer proposes is checked
+    /// when it ends.
+    council: Option<PathBuf>,
+    /// What came of that check.
+    verdict: Option<Result<Drawn, String>>,
 }
 
 struct State {
     jobs: Vec<Tracked>,
     spent: f64,
     cap: f64,
-    /// The keys of what the person has allowed a flow to do in this chat.
-    allowed: BTreeSet<String>,
+    /// What the person has allowed in this chat: the key of each right, and its words.
+    allowed: BTreeMap<String, String>,
     /// The files of the flows an approved plan saved, so that writing one again changes nothing.
     planned: BTreeSet<String>,
     /// The mission approved in this chat.
@@ -253,6 +302,7 @@ struct State {
     /// The files of the earlier missions that find_work has shown in this chat.
     seen: BTreeSet<PathBuf>,
     /// What was found on GitHub in this chat, by the id it was listed with.
+    searches: proposal::Discoveries,
     found_skills: BTreeMap<String, Candidate>,
     found_programs: BTreeMap<String, ToolCandidate>,
     /// What the person can use right now, when the app has said.
@@ -260,6 +310,10 @@ struct State {
     /// Whether there is a key for searching the web, and the model that runs Claude's steps
     /// without Claude Code. `None` until the app has said.
     search: Option<(bool, Option<String>)>,
+    /// The model the chat is with, when the app has said.
+    chat_model: Option<String>,
+    /// The councils held in this chat, by what was asked: the job of each.
+    councils: BTreeMap<String, String>,
 }
 
 struct Inner {
@@ -270,6 +324,7 @@ struct Inner {
     scheduling: Option<Scheduling>,
     /// GitHub and its reading model, where skills and programs can be looked for.
     discovery: Option<Arc<dyn Discovery>>,
+    reach: Option<Arc<Reach>>,
     state: Mutex<State>,
     /// Held while a mission's file is read and written again, so that no change is lost.
     files: Mutex<()>,
@@ -294,19 +349,23 @@ impl Conductor {
                 changed,
                 scheduling: None,
                 discovery: None,
+                reach: None,
                 state: Mutex::new(State {
                     jobs: Vec::new(),
                     spent: 0.0,
                     cap: DEFAULT_CAP_USD,
-                    allowed: BTreeSet::new(),
+                    allowed: BTreeMap::new(),
                     planned: BTreeSet::new(),
                     mission: None,
                     failures: BTreeMap::new(),
                     seen: BTreeSet::new(),
+                    searches: Default::default(),
                     found_skills: BTreeMap::new(),
                     found_programs: BTreeMap::new(),
                     offered: None,
                     search: None,
+                    chat_model: None,
+                    councils: BTreeMap::new(),
                 }),
                 files: Mutex::new(()),
                 over: watch::channel(0).0,
@@ -330,6 +389,13 @@ impl Conductor {
         self
     }
 
+    /// Lets the model read the web with a browser of Noon's own, once one is added.
+    pub fn reaching(mut self, reach: Arc<Reach>) -> Self {
+        let inner = Arc::get_mut(&mut self.inner).expect("not shared yet");
+        inner.reach = Some(reach);
+        self
+    }
+
     /// For tests: how long a call may wait for a flow.
     pub fn waiting_at_most(mut self, time: Duration) -> Self {
         let inner = Arc::get_mut(&mut self.inner).expect("not shared yet");
@@ -343,18 +409,41 @@ impl Conductor {
         self.lock().offered = Some(offered);
     }
 
-    /// Whether Noon's own agent has a key to search the web with, so that a run can say
-    /// beforehand which of its steps will do without.
-    pub fn searching(&self, has_key: bool, stand_in: Option<String>) {
-        self.lock().search = Some((has_key, stand_in));
+    /// The model the chat is with: a council is decided by it, and stays on this computer
+    /// when it does.
+    pub fn chatting_with(&self, model: Option<String>) {
+        self.lock().chat_model = model;
     }
 
-    /// What the person agrees to when they run a flow whose steps cannot search.
-    fn without_search(&self, flow: &Flow) -> Option<Right> {
-        let (has_key, stand_in) = self.lock().search.clone()?;
-        let says = search_note(flow, has_key, stand_in.as_deref())?;
+    pub fn active_model(&self) -> Option<String> {
+        self.lock().chat_model.clone()
+    }
+    pub fn has_catalog(&self) -> bool {
+        self.lock()
+            .offered
+            .as_ref()
+            .is_some_and(|o| !o.models.is_empty())
+    }
+    pub fn forget_catalog(&self) {
+        if let Some(pool) = self.lock().offered.as_mut() {
+            pool.models.clear();
+            pool.listed.clear();
+        }
+    }
+
+    /// Whether Noon's own agent has something to search the web with, so that a run can say
+    /// beforehand which of its steps will do without.
+    pub fn searching(&self, can_search: bool, stand_in: Option<String>) {
+        self.lock().search = Some((can_search, stand_in));
+    }
+
+    /// What the person agrees to about searching when they run a flow: that some steps cannot, or
+    /// where their search words go.
+    fn searches(&self, flow: &Flow) -> Option<Right> {
+        let (can_search, stand_in) = self.lock().search.clone()?;
+        let says = search_note(flow, can_search, stand_in.as_deref())?;
         Some(Right {
-            key: format!("no-search:{}", flow.meta.name.to_lowercase()),
+            key: format!("search-{can_search}:{}", flow.meta.name.to_lowercase()),
             says,
         })
     }
@@ -413,6 +502,34 @@ impl Conductor {
         self.lock().jobs.iter().map(|t| t.job.clone()).collect()
     }
 
+    /// The flows a model that takes over must not start again: those still going, and those
+    /// whose result no model has been given.
+    fn standing(&self) -> Option<String> {
+        let state = self.lock();
+        let lines: Vec<String> = state
+            .jobs
+            .iter()
+            .filter_map(|tracked| {
+                let job = &tracked.job;
+                let how = match job.state {
+                    JobState::Running => "still running",
+                    JobState::Paused => "waiting for the person",
+                    JobState::Stopped => return None,
+                    _ if tracked.told => return None,
+                    JobState::Succeeded => "finished, and its result is not read yet",
+                    JobState::Failed => "failed, and why is not read yet",
+                };
+                Some(format!("- \"{}\", job {}: {how}", job.flow, job.id))
+            })
+            .collect();
+        (!lines.is_empty()).then(|| {
+            format!(
+                "Flows already started in this chat:\n{}\nDo not start these again. Call wait_flow with the job to get what one makes.",
+                lines.join("\n")
+            )
+        })
+    }
+
     /// The mission approved in this chat, when there is one.
     pub fn mission(&self) -> Option<MissionView> {
         let (mut view, mission) = {
@@ -443,8 +560,10 @@ impl Conductor {
         state.mission = None;
         state.failures.clear();
         state.seen.clear();
+        state.searches = Default::default();
         state.found_skills.clear();
         state.found_programs.clear();
+        state.councils.clear();
         state.jobs.retain(|t| !t.job.state.is_over());
     }
 
@@ -527,8 +646,33 @@ impl Conductor {
     /// Those of `rights` the person has not allowed yet.
     fn unallowed(&self, mut rights: Vec<Right>) -> Vec<Right> {
         let state = self.lock();
-        rights.retain(|r| !state.allowed.contains(&r.key));
+        rights.retain(|r| !state.allowed.contains_key(&r.key));
         rights
+    }
+
+    /// What the person has said yes to and still holds, for the chat that is open.
+    pub fn allows(&self, chat: &str) -> Vec<Right> {
+        let here = self.inner.reach.as_ref().is_some_and(|r| r.chat() == chat);
+        let state = self.lock();
+        let all = state.allowed.iter().filter(|(key, _)| {
+            // What was added is there already: taking back the yes would not remove it.
+            !key.starts_with(ONCE_RIGHT)
+                && !key.starts_with("add-")
+                && (here || !key.starts_with(RIGHTS))
+        });
+        all.map(|(key, says)| Right {
+            key: key.clone(),
+            says: says.clone(),
+        })
+        .collect()
+    }
+
+    /// The person takes back a yes: it is asked about again.
+    pub fn take_back(&self, key: &str) {
+        self.lock().allowed.remove(key);
+        if let Some(reach) = &self.inner.reach {
+            reach.take_back(key);
+        }
     }
 
     /// The saved flow of this name, with the flows it calls filled in.
@@ -588,6 +732,14 @@ impl Conductor {
             self.wrote(run, path);
             return;
         }
+        // Words as they come, and what only a later run needs: no card shows them.
+        if let Update::Event {
+            event: RunEvent::Text { .. } | RunEvent::Session { .. } | RunEvent::Fingerprint { .. },
+            ..
+        } = &update
+        {
+            return;
+        }
         let ended = matches!(update, Update::Done { .. });
         let mut late = None;
         let (job, over, halted, learned, moved) = {
@@ -610,6 +762,17 @@ impl Conductor {
                 return;
             };
             let job = &mut tracked.job;
+            let council = tracked.council.is_some();
+            match &update {
+                Update::Event { event, .. } => {
+                    job_steps::heard(&mut job.steps, &tracked.graph, event, council)
+                }
+                Update::Checkpoint { node, .. } => job_steps::waits(&mut job.steps, node),
+                Update::Done { status, .. } => {
+                    job_steps::over(&mut job.steps, *status == RunStatus::Cancelled)
+                }
+                _ => {}
+            }
             let before = job.cost_usd;
             let mut added = 0.0;
             match update {
@@ -643,7 +806,16 @@ impl Conductor {
                         job.state = JobState::Paused;
                         job.step = Some(format!("paused: {reason}"));
                     }
-                    RunEvent::Resumed { .. } => job.state = JobState::Running,
+                    RunEvent::Resumed { node } => {
+                        job.answered(&node);
+                        if job.asks.is_empty() && job.limits.is_empty() {
+                            job.state = JobState::Running;
+                        }
+                    }
+                    RunEvent::LeftOut { node, error } => {
+                        job.answered(&node);
+                        tracked.left_out = Some(format!("{node}: {error}"));
+                    }
                     _ => {}
                 },
                 Update::Checkpoint {
@@ -651,6 +823,8 @@ impl Conductor {
                     message,
                     input,
                     plan,
+                    reconciliation,
+                    question,
                     ..
                 } => {
                     job.state = JobState::Paused;
@@ -660,13 +834,37 @@ impl Conductor {
                         message,
                         input,
                         plan,
+                        reconciliation,
+                        question,
                     });
                 }
-                Update::Paused { reason, .. } => {
+                Update::Paused {
+                    node,
+                    resets_at,
+                    reason,
+                    spend,
+                    model,
+                    why,
+                    ..
+                } => {
                     job.state = JobState::Paused;
                     job.step = Some(format!("paused: {reason}"));
+                    job.limits.retain(|limit| limit.node != node);
+                    job.limits.push(JobLimit {
+                        node,
+                        reason,
+                        why,
+                        model,
+                        resets_at,
+                        spend,
+                        until: None,
+                    });
                 }
-                Update::Waiting { .. } => {}
+                Update::Waiting { node, until, .. } => {
+                    if let Some(limit) = job.limits.iter_mut().find(|l| l.node == node) {
+                        limit.until = Some(until);
+                    }
+                }
                 Update::Done {
                     status,
                     cost_usd,
@@ -685,12 +883,21 @@ impl Conductor {
                     if error.is_some() {
                         job.error = error;
                     }
+                    // A step that was to be left out, and could not be done without.
+                    if job.state == JobState::Failed && job.error.is_none() {
+                        job.error = tracked.left_out.clone();
+                    }
                     job.step = None;
                     job.asks.clear();
+                    job.limits.clear();
                     if job.state != JobState::Stopped {
                         job.result = Some(result_of(&tracked.graph, &tracked.outputs));
                     }
                 }
+            }
+            // A checkpoint asks at once, and its step may be said to have begun only after.
+            for ask in &job.asks {
+                job_steps::waits(&mut job.steps, &ask.node);
             }
             let job = tracked.job.clone();
             let attempt = Attempt {
@@ -776,9 +983,74 @@ impl Conductor {
         for id in halted {
             (self.inner.stop)(&id);
         }
+        let job = self.judge(job);
         (self.inner.changed)(job);
         if over {
             self.inner.over.send_modify(|n| *n += 1);
+        }
+    }
+
+    /// Checks what a council that ended well proposes, and puts it on its card when it can
+    /// be used.
+    fn judge(&self, mut job: FlowJob) -> FlowJob {
+        if job.state != JobState::Succeeded {
+            return job;
+        }
+        let folder = self
+            .lock()
+            .jobs
+            .iter()
+            .find(|t| t.job.id == job.id && t.verdict.is_none())
+            .and_then(|t| t.council.clone());
+        let Some(folder) = folder else { return job };
+        let verdict = self.usable(&folder, job.result.as_deref().unwrap_or_default());
+        job.proposal = verdict.as_ref().ok().map(|p| p.file.clone());
+        let mut state = self.lock();
+        if let Some(tracked) = state.jobs.iter_mut().find(|t| t.job.id == job.id) {
+            tracked.job.proposal = job.proposal.clone();
+            tracked.verdict = Some(verdict);
+        }
+        job
+    }
+
+    /// The flow in a council's answer, when it can be saved and run here.
+    fn usable(&self, folder: &Path, answer: &str) -> Result<Drawn, String> {
+        let proposal = proposal_in(answer).ok_or("its answer holds no flow file")?;
+        let parsed = parse(&proposal.file).map_err(|e| e.to_string())?;
+        let flow = self.review_answer(folder, &proposal.file, None)?.flow;
+        // A verdict must state what each worker is going to use. A bare
+        // paragraph of discoveries next to an unassigned graph is not a plan.
+        fn check_agents(graph: &Graph, parsed: &Flow) -> Result<(), String> {
+            for node in &graph.nodes {
+                match &node.kind {
+                    NodeKind::Agent(a)
+                        if a.skills.is_empty() && a.tools.is_empty() && a.mcp.is_empty() =>
+                    {
+                        if !parsed.meta.bindings.get(&node.id).is_some_and(|b| {
+                            !b.card.is_empty() || !b.skills.is_empty() || !b.programs.is_empty()
+                        }) {
+                            return Err(format!("Give step {} a card or capability in bindings, using the discovery IDs.", node.id));
+                        }
+                    }
+                    NodeKind::Loop(l) => check_agents(&l.body, parsed)?,
+                    NodeKind::Flow(f) => check_agents(&f.body, parsed)?,
+                    _ => {}
+                }
+            }
+            Ok(())
+        }
+        check_agents(&parsed.graph, &parsed)?;
+        let state = self.lock();
+        let wrong: Vec<String> = step_models(&flow)
+            .into_iter()
+            .filter_map(|(step, model)| {
+                let why = state.offered.as_ref()?.problem(&model)?;
+                Some(format!("step {step}: {why}"))
+            })
+            .collect();
+        match wrong.is_empty() {
+            true => Ok(proposal),
+            false => Err(wrong.join("; ")),
         }
     }
 
@@ -960,6 +1232,7 @@ impl Conductor {
                 piece: None,
                 writes: Vec::new(),
                 fresh,
+                council: false,
             },
             folder,
             hooked,
@@ -1017,6 +1290,7 @@ impl Conductor {
             piece,
             writes,
             fresh,
+            council,
         } = wanted;
         // Found before the lock is held for the rest: it reads files.
         let earlier = match fresh {
@@ -1097,6 +1371,9 @@ impl Conductor {
             piece: piece.clone(),
             kept: Vec::new(),
             asks: Vec::new(),
+            limits: Vec::new(),
+            proposal: None,
+            steps: job_steps::listed(&graph, council),
         };
         if let (Some(piece), Some(mission)) = (&piece, state.mission.as_mut()) {
             if let Some(piece) = mission.pieces.iter_mut().find(|p| &p.id == piece) {
@@ -1115,10 +1392,38 @@ impl Conductor {
             made_from,
             wrote: false,
             told: false,
+            left_out: None,
+            council: council.then(|| folder.to_path_buf()),
+            verdict: None,
         });
         drop(state);
         (self.inner.changed)(job.clone());
         Ok(job)
+    }
+}
+
+const NO_GOAL: &str = "`goal` is needed: the whole job, in the person's words";
+
+/// What is asked before search words leave this computer.
+fn searching() -> Right {
+    Right {
+        key: "search-github".into(),
+        says: "send your search words to GitHub and the web, to look for skills and programs"
+            .into(),
+    }
+}
+
+/// Stops a job when the call that waits for it is given up.
+struct StopOnDrop<'a> {
+    conductor: &'a Conductor,
+    job: Option<String>,
+}
+
+impl Drop for StopOnDrop<'_> {
+    fn drop(&mut self) {
+        if let Some(job) = &self.job {
+            (self.conductor.inner.stop)(job);
+        }
     }
 }
 
@@ -1132,6 +1437,8 @@ struct Wanted {
     writes: Vec<String>,
     /// Start over, whatever an earlier run finished.
     fresh: bool,
+    /// The flow is a council, whose answer is a flow to be checked and offered.
+    council: bool,
 }
 
 impl State {
@@ -1302,7 +1609,11 @@ fn set_model(graph: &mut Graph, model: &str) {
     for node in &mut graph.nodes {
         let to = || Some(model.to_string());
         match &mut node.kind {
-            NodeKind::Agent(a) => a.model = to(),
+            NodeKind::Agent(a) => {
+                if a.routing.is_none() {
+                    a.model = to()
+                }
+            }
             NodeKind::Split(s) => s.model = to(),
             NodeKind::Merge(m) => m.model = to(),
             NodeKind::Debate(d) => {
@@ -1534,6 +1845,10 @@ fn tell(job: &FlowJob, over_note: &str) -> String {
     if let Some(error) = &job.error {
         map.insert("error".into(), json!(error));
     }
+    if job.proposal.is_some() {
+        let said = "its flow is drawn on the card, with \"Create flow\" under it";
+        map.insert("proposal".into(), json!(said));
+    }
     if let Some(result) = &job.result {
         map.insert("result".into(), json!(clip(result, MOST_RESULT)));
     }
@@ -1541,6 +1856,17 @@ fn tell(job: &FlowJob, over_note: &str) -> String {
         map.insert("note".into(), json!(over_note));
     }
     serde_json::to_string_pretty(&out).unwrap_or_default()
+}
+
+/// Refuses a call that does what the person has not allowed.
+fn nothing_missing(missing: &[Right]) -> Result<(), String> {
+    match missing.first() {
+        None => Ok(()),
+        Some(right) => Err(format!(
+            "the person has not allowed this: it would {}. It was not done",
+            right.says
+        )),
+    }
 }
 
 /// How many earlier versions of a flow are kept.
@@ -1678,9 +2004,24 @@ impl Hands {
     /// The flow in what the model wrote, as it will be saved and as it will run, if it is one
     /// that can be saved at all.
     fn written(&self, input: &Value) -> Result<(Flow, Flow), String> {
+        self.check_write(input, false)
+    }
+
+    fn check_write(&self, input: &Value, preview: bool) -> Result<(Flow, Flow), String> {
         let text = text_of(input, "markdown")
             .ok_or("`markdown` is needed: the whole flow file, with its front matter and its ```flow block")?;
-        let mut flow: Flow = parse(&text).map_err(|e| format!("this is not a flow file: {e}"))?;
+        let parsed = parse(&text).map_err(|e| format!("this is not a flow file: {e}"))?;
+        let base = self
+            .saved_as(&parsed.meta.name)
+            .and_then(|saved| read_flow(Path::new(&saved.path)).ok());
+        let review = self
+            .conductor
+            .review_flow(&self.folder, parsed, base.as_ref())?;
+        let mut flow = if preview {
+            review.flow
+        } else {
+            review.ready()?
+        };
         // A step may name a connector the person has; its settings are put in for it.
         let ready = ready_connectors(&self.conductor.inner.data, &self.folder);
         fill_connectors(&mut flow, &ready);
@@ -1848,12 +2189,275 @@ impl Hands {
         state.offered.as_ref()?.problem(model)
     }
 
-    fn list_models(&self, input: &Value) -> ToolAnswer {
-        let state = self.conductor.lock();
-        let offered = state.offered.as_ref();
-        let offered = offered.ok_or("the list of models cannot be had from here")?;
+    async fn list_models(&self, input: &Value) -> ToolAnswer {
+        let (pool, active) = {
+            let state = self.conductor.lock();
+            (state.offered.clone(), state.chat_model.clone())
+        };
+        let mut offered = pool.ok_or("the list of models cannot be had from here")?;
         let (job, search) = (text_of(input, "job"), text_of(input, "search"));
-        Ok(offered.said(job.as_deref(), search.as_deref()))
+        if !offered.resting.checking() {
+            return Ok(offered.said(job.as_deref(), search.as_deref()));
+        }
+        let tools = job.as_deref() != Some("simple");
+        let job_kind = if tools {
+            crate::chooser::Job::TakeOver
+        } else {
+            crate::chooser::Job::ReadSkills
+        };
+        let local = active.as_deref().is_some_and(crate::chooser::stays_here);
+        if active.is_some() {
+            offered.default_model = active;
+        }
+        let mut tested = Vec::new();
+        let mut approval = Vec::new();
+        let mut failures = Vec::new();
+        let query = search.as_deref().unwrap_or_default().to_lowercase();
+        for one in offered.ranked(job_kind) {
+            if local && !crate::chooser::stays_here(&one.model) {
+                continue;
+            }
+            let label = format!("{} {}", one.model, one.name).to_lowercase();
+            if !query.split_whitespace().all(|word| label.contains(word)) {
+                continue;
+            }
+            if offered.resting.until(&one.model, unix_now()).is_some() {
+                continue;
+            }
+            if crate::readiness::needs_consent(&one) && offered.resting.known(&one, tools).is_none()
+            {
+                approval.push(one.model);
+                continue;
+            }
+            (self.telling())(format!("Checking quota and response for {}", one.model));
+            match offered.resting.verify(&one, tools, false).await {
+                Ok(_) => tested.push(one),
+                Err(reason) => failures.push(format!("{} unavailable. {reason}", one.model)),
+            }
+        }
+        offered.models = tested;
+        let mut said = if offered.models.is_empty() {
+            "No matching model passed the check. Ask for a different selection or wait for quota."
+                .into()
+        } else {
+            format!(
+                "Verified now or within five minutes. Prefer these exact model IDs.\n{}",
+                offered.said(job.as_deref(), search.as_deref())
+            )
+        };
+        if !approval.is_empty() {
+            said.push_str(&format!(
+                "\nRequire approval for a test before use: {}",
+                approval.join(", ")
+            ));
+        }
+        if !failures.is_empty() {
+            said.push_str(&format!("\n{}", failures.join("\n")));
+        }
+        Ok(said)
+    }
+
+    /// Who would sit on a council now, when there is a model to sit on it.
+    fn seats(&self, settings: &Settings) -> Option<Seats> {
+        let state = self.conductor.lock();
+        let chat = state.chat_model.clone().unwrap_or_default();
+        seats(
+            state.offered.as_ref()?,
+            &chat,
+            usize::from(settings.council_helpers.clamp(2, 4)),
+        )
+    }
+
+    /// Searches once, and for a big job has a few models weigh what was found and one draw
+    /// the flow.
+    async fn research_council(&self, input: &Value) -> ToolAnswer {
+        let goal = text_of(input, "goal").ok_or(NO_GOAL)?;
+        let needs = needs_of(input)?;
+        self.only_allowed("research_council", input)?;
+        let data = self.conductor.inner.data.clone();
+        let settings = Settings::load(&data);
+        let seats = self.seats(&settings).filter(|_| settings.council);
+        let asked: Vec<&str> = needs.iter().map(|need| need.search.as_str()).collect();
+        let key = seats.as_ref().map(|seats| {
+            let what = (&goal, &asked, &seats.helpers, &seats.decider);
+            sum(&serde_json::to_string(&what).unwrap_or_default())
+        });
+        // The same research is not paid for twice in a chat.
+        if let Some(key) = &key {
+            let held = self.conductor.lock().councils.get(key).cloned();
+            let held = held.and_then(|id| self.conductor.job(&id));
+            let ended_badly =
+                |job: &FlowJob| matches!(job.state, JobState::Failed | JobState::Stopped);
+            if let Some(job) = held.filter(|job| !ended_badly(job)) {
+                let job = self.conductor.wait(&job.id, WAIT_MOST).await?;
+                return Ok(self.council_said(&job, None));
+            }
+        }
+        let tell = self.telling();
+        tell("Checking skills and programs".into());
+        let (skills, programs) =
+            tokio::try_join!(self.searched_skills(&needs), self.searched_programs(&needs))?;
+        let tools = tools_dir(&data);
+        let found = format!(
+            "{}\n\n{}",
+            skills_said(&self.folder, &needs, &skills),
+            programs_said(&tools, &needs, &programs)
+        );
+        let (Some(seats), Some(key)) = (seats, key) else {
+            return Ok(found);
+        };
+        let (models, left) = {
+            let state = self.conductor.lock();
+            let models = state.offered.as_ref().map(|o| o.said(None, None));
+            (models.unwrap_or_default(), state.cap - state.spent)
+        };
+        let connected = ready_connectors(&data, &self.folder).into_keys().collect();
+        let findings = findings_of(
+            goal,
+            &needs,
+            &self.folder,
+            &tools,
+            &skills,
+            &programs,
+            connected,
+            models,
+        );
+        if !worth_it(&findings) {
+            return Ok(format!(
+                "{found}\n\nThis job is small enough to plan without a council."
+            ));
+        }
+        let most = usize::from(settings.council_helpers.clamp(2, 4));
+        if left <= 0.0 && self.conductor.lock().cap > 0.0 {
+            return Ok(format!(
+                "{found}\nThe council has reached the chat spending limit."
+            ));
+        }
+        let budget = Some(left).filter(|left| *left > 0.0);
+        let mut seats = seats;
+        let offered = self.conductor.lock().offered.clone();
+        if let Some(mut pool) = offered.filter(|o| o.resting.checking()) {
+            let chat = self.conductor.lock().chat_model.clone().unwrap_or_default();
+            let paid = seats.paid;
+            let mut verified = BTreeSet::new();
+            let mut attempts = 0;
+            loop {
+                let mut failed = None;
+                for id in seats.helpers.iter().chain([&seats.decider]) {
+                    if verified.contains(id) {
+                        continue;
+                    }
+                    let Some(one) = pool.models.iter().find(|one| &one.model == id) else {
+                        return Ok(format!(
+                            "{found}\nThe Council has no verified model. Plan from these findings."
+                        ));
+                    };
+                    tell(format!("Checking quota and response for {id}"));
+                    if attempts >= 8 {
+                        return Ok(format!("{found}\nNo verified Council team is available."));
+                    }
+                    attempts += 1;
+                    match pool
+                        .resting
+                        .verify(one, false, paid && one.pays == crate::chooser::Pays::PerUse)
+                        .await
+                    {
+                        Ok(_) => {
+                            verified.insert(id.clone());
+                        }
+                        Err(reason) => {
+                            tell(format!("{id} unavailable. {reason}"));
+                            failed = Some(id.clone());
+                            break;
+                        }
+                    }
+                }
+                let Some(bad) = failed else { break };
+                pool.models.retain(|one| {
+                    one.model != bad && pool.resting.until(&one.model, unix_now()).is_none()
+                });
+                let Some(next) =
+                    crate::council::seats(&pool, &chat, most).filter(|s| !s.paid || paid)
+                else {
+                    return Ok(format!(
+                        "{found}\nNo Council model passed the check. Use the findings above."
+                    ));
+                };
+                if next.decider == bad || next.helpers.contains(&bad) {
+                    return Ok(format!("{found}\nNo verified Council team is available."));
+                }
+                seats = next;
+            }
+        }
+        let (flow, inputs) = council_flow(&findings, &seats, most, budget);
+        let kept = data.join("council");
+        std::fs::create_dir_all(&kept)
+            .map_err(|e| format!("cannot make {}: {e}", kept.display()))?;
+        let file = kept.join(format!("{key}.md"));
+        write_flow(&file, &flow)?;
+        tell("The council is weighing what was found".into());
+        let job = self.conductor.launch(
+            Wanted {
+                flow,
+                inputs,
+                source: Some(file.to_string_lossy().into_owned()),
+                model: None,
+                piece: None,
+                writes: Vec::new(),
+                fresh: false,
+                council: true,
+            },
+            &self.folder,
+            self.hooked.clone(),
+        )?;
+        self.conductor.lock().councils.insert(key, job.id.clone());
+        // Given up with the turn that asked for it.
+        let mut held = StopOnDrop {
+            conductor: &self.conductor,
+            job: Some(job.id.clone()),
+        };
+        let job = self.conductor.wait(&job.id, WAIT_MOST).await?;
+        held.job = None;
+        Ok(self.council_said(&job, Some(&found)))
+    }
+
+    /// What the chat's model is told of a council.
+    fn council_said(&self, job: &FlowJob, found: Option<&str>) -> String {
+        let verdict = {
+            let state = self.conductor.lock();
+            let tracked = state.jobs.iter().find(|t| t.job.id == job.id);
+            tracked.and_then(|t| t.verdict.clone())
+        };
+        let id = &job.id;
+        match verdict {
+            Some(Ok(proposal)) => {
+                let to_add = match proposal.to_add.is_empty() {
+                    true => "- nothing".to_string(),
+                    false => format!("- {}", proposal.to_add.join("\n- ")),
+                };
+                format!(
+                    "The council decided (job {id}, ${cost:.4}).\nWhy: {why}\nTo add first:\n{to_add}\n\n\
+                     The flow is drawn on its card, with \"Create flow\" under it. Do not \
+                     write it out again: tell the person in a sentence or two what it does and what \
+                     they have to add first. To change it, save a changed one with write_flow.\n\n\
+                     ````markdown\n{file}````",
+                    cost = job.cost_usd,
+                    why = proposal.why,
+                    file = proposal.file,
+                )
+            }
+            Some(Err(why)) => format!(
+                "The council drew a flow that cannot be used, because {why}.\nPut it right and save \
+                 it with write_flow, or tell the person. What the council answered:\n{}",
+                clip(job.result.as_deref().unwrap_or_default(), MOST_RESULT)
+            ),
+            None if job.state.is_over() => {
+                let why = job.error.as_deref().unwrap_or("it was stopped");
+                let found = found.map(|found| format!("\n\n{found}")).unwrap_or_default();
+                format!("The council did not finish: {why}. Plan the flow yourself from what was found.{found}")
+            }
+            None => format!("The council is still at work. Call wait_flow with job {id}."),
+        }
     }
 
     fn discovery(&self) -> Result<Arc<dyn Discovery>, String> {
@@ -1863,13 +2467,7 @@ impl Hands {
 
     /// What is done only with the person's yes, which someone has had to give by now.
     fn only_allowed(&self, tool: &str, input: &Value) -> Result<(), String> {
-        match self.wants(tool, input).first() {
-            None => Ok(()),
-            Some(right) => Err(format!(
-                "the person has not allowed this: it would {}. It was not done",
-                right.says
-            )),
-        }
+        nothing_missing(&self.wants(tool, input))
     }
 
     fn found_skill(&self, input: &Value) -> Result<Candidate, String> {
@@ -1891,24 +2489,14 @@ impl Hands {
     async fn find_skills(&self, input: &Value) -> ToolAnswer {
         let needs = needs_of(input)?;
         self.only_allowed("find_skills", input)?;
-        let search = self.discovery()?.skills(&needs, &self.telling()).await;
-        let mut state = self.conductor.lock();
-        for skill in &search.candidates {
-            state.found_skills.insert(skill.id.clone(), skill.clone());
-        }
-        drop(state);
+        let search = self.searched_skills(&needs).await?;
         Ok(skills_said(&self.folder, &needs, &search))
     }
 
     async fn find_programs(&self, input: &Value) -> ToolAnswer {
         let needs = needs_of(input)?;
         self.only_allowed("find_programs", input)?;
-        let search = self.discovery()?.programs(&needs, &self.telling()).await;
-        let mut state = self.conductor.lock();
-        for found in &search.candidates {
-            state.found_programs.insert(found.id.clone(), found.clone());
-        }
-        drop(state);
+        let search = self.searched_programs(&needs).await?;
         let tools = tools_dir(&self.conductor.inner.data);
         Ok(programs_said(&tools, &needs, &search))
     }
@@ -1932,6 +2520,10 @@ impl Hands {
             .add_program(&found.tool, &tools, self.telling())
             .await?;
         Ok(program_added(&found.tool))
+    }
+
+    fn reach(&self) -> Option<&Arc<Reach>> {
+        self.conductor.inner.reach.as_ref()
     }
 
     /// Where a long job says what it is doing.
@@ -2040,7 +2632,7 @@ impl Hands {
         let setting = rights.first().map(|r| r.key.clone()).unwrap_or_default();
         let others = rights.get(1..).unwrap_or_default().to_vec();
         if !self.conductor.unallowed(others).is_empty()
-            || !self.conductor.lock().allowed.remove(&setting)
+            || self.conductor.lock().allowed.remove(&setting).is_none()
         {
             return Err("the person has not allowed this, so it was not set up".into());
         }
@@ -2730,6 +3322,7 @@ impl Hands {
                 piece: Some(id),
                 writes,
                 fresh: again,
+                council: false,
             },
             &self.folder,
             self.hooked.clone(),
@@ -2763,6 +3356,10 @@ impl Hands {
 }
 
 impl Toolbox for Hands {
+    fn standing(&self) -> Option<String> {
+        self.conductor.standing()
+    }
+
     fn tools(&self) -> Vec<ToolSpec> {
         let run_props = json!({
             "name": { "type": "string", "description": "The name of a saved flow, as list_flows shows it" },
@@ -2995,6 +3592,16 @@ impl Toolbox for Hands {
                 true,
             ));
             tools.push(spec(
+                "research_council",
+                "For a big job, one that needs several different things done: searches for skills and programs once, then a few of the person's models weigh what was found side by side, challenge each other, and one draws the flow. The flow is shown on a card for the person to approve; nothing is installed or saved. It costs several model calls, so for a small job use find_skills or just write the flow. The search words go to GitHub and the web.",
+                json!({
+                    "goal": { "type": "string", "description": "The whole job, in the person's words" },
+                    "needs": { "type": "array", "items": { "type": "string" }, "description": "Each thing a step must be able to do, in a few English words, such as \"find sales leads\"" },
+                }),
+                &["goal", "needs"],
+                true,
+            ));
+            tools.push(spec(
                 "add_skill",
                 "Adds a skill that find_skills listed to this folder, so that steps can name it in `skills`. The person sees where it is from and its files, and says yes first.",
                 id("skill"),
@@ -3009,6 +3616,28 @@ impl Toolbox for Hands {
                 false,
             ));
         }
+        if self.asker.is_some() {
+            tools.push(spec(
+                "project_search",
+                "Look up a specific symbol, dependency or change impact in the local Graphify index. Each lookup refreshes the index when needed. Use project.index alone only for an explicit indexing request. Check source paths. If unavailable, use targeted file search.",
+                json!({
+                    "operation":{"type":"string","enum":["project.index","project.query_symbols","project.dependencies","project.impact_analysis"]},
+                    "question":{"type":"string","maxLength":500}
+                }),
+                &["operation", "question"],
+                true,
+            ));
+            tools.push(spec("ask_user",
+                "Pause for a decision. Present up to six questions with choices and a free-text answer. Not authorization for any action.",
+                json!({"questions":{"type":"array","minItems":1,"maxItems":6,"items":{
+                    "type":"object","required":["question"],"properties":{
+                        "question":{"type":"string"},"multiSelect":{"type":"boolean"},
+                        "options":{"type":"array","items":{"type":"object","required":["label"],"properties":{
+                            "label":{"type":"string"},"description":{"type":"string"}
+                        }}}
+                    }
+                }}}), &["questions"],true));
+        }
         if self.conductor.lock().offered.is_some() {
             tools.push(spec(
                 "list_models",
@@ -3021,7 +3650,23 @@ impl Toolbox for Hands {
                 true,
             ));
         }
+        tools.extend(self.reach().map_or_else(Vec::new, |reach| reach.tools()));
         tools
+    }
+
+    fn begins(&self, chat: &str, said: &str) {
+        let begins = |reach: &Arc<Reach>| reach.begins(chat, said, &self.folder);
+        if self.reach().is_some_and(begins) {
+            // A yes to the web holds for the chat it was given in.
+            let mut state = self.conductor.lock();
+            state.allowed.retain(|key, _| !key.starts_with(RIGHTS));
+        }
+    }
+
+    fn ends(&self) {
+        if let Some(reach) = self.reach() {
+            reach.ends();
+        }
     }
 
     fn wants(&self, name: &str, input: &Value) -> Vec<Right> {
@@ -3030,7 +3675,7 @@ impl Toolbox for Hands {
                 .and_then(|name| self.conductor.whole(&name).ok())
                 .map(|flow| {
                     let mut rights = rights_of(&flow);
-                    rights.extend(self.conductor.without_search(&flow));
+                    rights.extend(self.conductor.searches(&flow));
                     self.conductor.unallowed(rights)
                 })
                 .unwrap_or_default(),
@@ -3050,12 +3695,22 @@ impl Toolbox for Hands {
                 .planned_trigger(input)
                 .map(|(_, rights)| self.conductor.unallowed(rights))
                 .unwrap_or_default(),
-            "find_skills" | "find_programs" => self.conductor.unallowed(vec![Right {
-                key: "search-github".into(),
-                says:
-                    "send your search words to GitHub and the web, to look for skills and programs"
-                        .into(),
-            }]),
+            "find_skills" | "find_programs" => self.conductor.unallowed(vec![searching()]),
+            "research_council" => {
+                let mut rights = vec![searching()];
+                let settings = Settings::load(&self.conductor.inner.data);
+                let paid = settings.council && self.seats(&settings).is_some_and(|s| s.paid);
+                if paid {
+                    rights.push(Right {
+                        key: "council-paid".into(),
+                        says:
+                            "ask models that are charged by use, about 8 times, to weigh what is \
+                               found"
+                                .into(),
+                    });
+                }
+                self.conductor.unallowed(rights)
+            }
             "add_skill" => self
                 .found_skill(input)
                 .map(|skill| {
@@ -3085,22 +3740,32 @@ impl Toolbox for Hands {
                 }
                 self.gains(&flow, replaced.as_ref())
             }
-            _ => Vec::new(),
+            _ => self.reach().map_or_else(Vec::new, |reach| {
+                let model = self.conductor.active_model();
+                self.conductor
+                    .unallowed(reach.wants(CHAT, model.as_deref(), name, input))
+            }),
         }
     }
 
     fn refuses(&self, name: &str, input: &Value) -> Option<String> {
         match name {
-            "write_flow" => self.written(input).err(),
+            "write_flow" => self.check_write(input, true).err(),
             "schedule_flow" => self.planned_schedule(input).err(),
             "add_trigger" => self.planned_trigger(input).err(),
             "propose_mission" => self.proposed(input).err(),
             "continue_mission" => self.kept(input).err(),
             "find_skills" | "find_programs" => needs_of(input).err(),
+            "research_council" => match text_of(input, "goal") {
+                None => Some(NO_GOAL.into()),
+                Some(_) => needs_of(input).err(),
+            },
             "add_skill" => self.found_skill(input).err(),
             "add_program" => self.found_program(input).err(),
             "run_flow" | "start_flow" => text_of(input, "model").and_then(|m| self.not_offered(&m)),
-            _ => None,
+            _ => self
+                .reach()
+                .and_then(|reach| reach.refuses(CHAT, name, input)),
         }
     }
 
@@ -3124,7 +3789,8 @@ impl Toolbox for Hands {
 
     fn allow(&self, rights: &[Right]) {
         let mut state = self.conductor.lock();
-        state.allowed.extend(rights.iter().map(|r| r.key.clone()));
+        let rights = rights.iter().cloned();
+        state.allowed.extend(rights.map(|r| (r.key, r.says)));
     }
 
     fn call<'a>(
@@ -3133,19 +3799,79 @@ impl Toolbox for Hands {
         input: Value,
     ) -> Pin<Box<dyn Future<Output = ToolAnswer> + Send + 'a>> {
         Box::pin(async move {
+            if matches!(name, "run_flow" | "start_flow") {
+                if let Some(id) = text_of(&input, "model") {
+                    let offered = self.conductor.lock().offered.clone();
+                    if let Some(pool) = offered.filter(|o| o.resting.checking()) {
+                        let one = pool.candidate(&id)?;
+                        pool.resting.verify(one, true, false).await?;
+                    }
+                }
+            }
+            // An address that is refused is not worth a question.
+            if let Some(why) = self.reach().and_then(|r| r.refuses(CHAT, name, &input)) {
+                return Err(why);
+            }
             self.ask_first(name, &input).await?;
             let again = STILL_RUNNING;
             match name {
+                "project_search" => {
+                    crate::graphify::query(
+                        &self.conductor.inner.data,
+                        &self.folder,
+                        self.asker
+                            .as_ref()
+                            .ok_or("Project search requires an interactive workspace.")?,
+                        input["operation"]
+                            .as_str()
+                            .unwrap_or("project.query_symbols"),
+                        text_of(&input, "question").ok_or("Choose a symbol or question.")?,
+                    )
+                    .await
+                }
+                "ask_user" => {
+                    crate::chat::question_keys(&input)
+                        .ok_or("Supply one to six distinct questions.")?;
+                    let ask = self
+                        .asker
+                        .as_ref()
+                        .ok_or("Interactive questions require an active chat.")?;
+                    match ask("ask_user", input).await {
+                        Ok(Reply::Answers(answers)) => Ok(answers),
+                        _ => {
+                            Err("The user skipped the questions. No permission was granted.".into())
+                        }
+                    }
+                }
                 "list_flows" => Ok(self.list()),
                 "read_flow" => self.read(&input),
-                "write_flow" => self.write(&input),
+                "write_flow" => {
+                    // Reject malformed or duplicate graphs before any web search or test call.
+                    self.check_write(&input, true)?;
+                    if let Some(file) = text_of(&input, "markdown") {
+                        self.discover_gaps(&file).await?;
+                        let checking = self
+                            .conductor
+                            .lock()
+                            .offered
+                            .as_ref()
+                            .is_some_and(|o| o.resting.checking());
+                        if checking {
+                            self.conductor
+                                .review_checked(&self.folder, &file, None)
+                                .await?;
+                        }
+                    }
+                    self.write(&input)
+                }
                 "schedule_flow" => self.schedule(&input),
                 "add_trigger" => self.add_trigger(&input),
                 "find_skills" => self.find_skills(&input).await,
                 "find_programs" => self.find_programs(&input).await,
+                "research_council" => self.research_council(&input).await,
                 "add_skill" => self.add_skill(&input).await,
                 "add_program" => self.add_program(&input).await,
-                "list_models" => self.list_models(&input),
+                "list_models" => self.list_models(&input).await,
                 "start_flow" => {
                     let job = self.start(&input)?;
                     Ok(format!(
@@ -3231,7 +3957,18 @@ impl Toolbox for Hands {
                     (self.conductor.inner.stop)(&id);
                     Ok(format!("Stopped {}.", job.flow))
                 }
-                other => Err(format!("there is no tool called {other}")),
+                other => match self.reach().filter(|_| Reach::has(other)) {
+                    Some(reach) => {
+                        let model = self.conductor.active_model();
+                        let asked = reach.wants(CHAT, model.as_deref(), other, &input);
+                        nothing_missing(&self.conductor.unallowed(asked.clone()))?;
+                        let lasts = |key: &String, _: &mut String| !key.starts_with(ONCE_RIGHT);
+                        self.conductor.lock().allowed.retain(lasts);
+                        let call = reach.call(CHAT, model.as_deref(), other, &input, asked);
+                        call.await
+                    }
+                    None => Err(format!("there is no tool called {other}")),
+                },
             }
         })
     }

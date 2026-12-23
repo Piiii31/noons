@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { api, type Description, type On, type When } from "../api";
 import { filled, initialValues, missingInputs, money, receiverOf, whenFrom, type ScheduleForm } from "../flow/form";
 import { permissionSentence } from "../flow/permissions";
@@ -6,11 +6,12 @@ import { risks } from "../flow/risks";
 import { smallWords, trySmall } from "../flow/small";
 import type { Flow } from "../flow/types";
 import type { Allowances } from "../flow/spending";
-import { Dialog } from "./Dialog";
+import { Dialog, Section } from "./Dialog";
 import { isLocal } from "../flow/files";
 import { Check, Field } from "./fields";
 import { FileDrop } from "./FileDrop";
 import { useForecast } from "./Forecast";
+import { CalendarClock, Play } from "./icons";
 import { useFileDrops } from "./useFileDrops";
 
 export interface RunChoices {
@@ -40,6 +41,8 @@ function useRunChoices(
   ownSettings = false,
   /** For a flow that starts when something happens: which of the two. */
   trigger: "after" | "folder" | null = null,
+  /** One more choice at the end of the list. */
+  more: ReactNode = null,
 ) {
   const [found, setFound] = useState<Description | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -76,6 +79,9 @@ function useRunChoices(
   /** Auto and browser steps need a yes of their own. */
   const unagreed = warnings.length > 0 && !agreed;
   if (taken) delete values[taken];
+  /** Whether Noon's own questions about sites and apps reach nobody in this run. */
+  const unasked =
+    (scheduled || trigger !== null || autoApprove) && !!found?.permissions.some((p) => /^(Browse|Desktop)\b/.test(p));
   const choices: RunChoices = { inputs: filled(values), autoApprove, userSettings };
 
   const form = found && (
@@ -104,41 +110,58 @@ function useRunChoices(
         </Field>
         ),
       )}
-      <p className="hint mt-3">
-        Works in <span className="mono">{folder}</span>.{" "}
-        {permissionSentence(found.permissions, warnings.length > 0)}{" "}
-        {found.mcp.length > 0 && `They talk to ${found.mcp.map((s) => s.name).join(", ")}. `}
-        {found.budget_usd === null
-          ? "There is no spending limit."
-          : `Spending stops at ${money(found.budget_usd)}.`}
-      </p>
-      {found.notes?.map((line) => (
-        <p key={line} className="warn mt-2">
-          {line}
-        </p>
-      ))}
-      {warnings.length > 0 && (
-        <div className="bad mt-2">
-          {warnings.map((line) => (
-            <p key={line}>{line}</p>
-          ))}
-          <Check checked={agreed} onChange={setAgreed} label="I have read this and want it to run" />
-        </div>
-      )}
-      {found.checkpoints.length > 0 && !trigger && (
+      <Section title="What it will do">
+        <dl className="facts">
+          <dt>Folder</dt>
+          <dd className="mono selectable">{folder}</dd>
+          <dt>Allowed</dt>
+          <dd>{permissionSentence(found.permissions, warnings.length > 0)}</dd>
+          {found.mcp.length > 0 && (
+            <>
+              <dt>Connectors</dt>
+              <dd>{found.mcp.map((s) => s.name).join(", ")}</dd>
+            </>
+          )}
+          <dt>Spending</dt>
+          <dd>{found.budget_usd === null ? "No limit is set." : `Stops at ${money(found.budget_usd)}.`}</dd>
+        </dl>
+        {unasked && (
+          <p className="hint">
+            Nobody is asked during such a run. So it does not click or type on a site, and it does not send, buy or
+            delete anything in an app.
+          </p>
+        )}
+        {found.notes?.map((line) => (
+          <p key={line} className="warn">
+            {line}
+          </p>
+        ))}
+        {warnings.length > 0 && (
+          <div className="bad">
+            {warnings.map((line) => (
+              <p key={line}>{line}</p>
+            ))}
+            <Check checked={agreed} onChange={setAgreed} label="I have read this and want it to run" />
+          </div>
+        )}
+      </Section>
+      <Section title="Options">
+        {found.checkpoints.length > 0 && !trigger && (
+          <Check
+            checked={autoApprove}
+            onChange={setAutoApprove}
+            label="Don't pause for me: approve automatically"
+            hint={`The flow waits at: ${found.checkpoints.join(", ")}`}
+          />
+        )}
         <Check
-          checked={autoApprove}
-          onChange={setAutoApprove}
-          label="Don't pause for me: approve automatically"
-          hint={`The flow waits at: ${found.checkpoints.join(", ")}`}
+          checked={userSettings}
+          onChange={setUserSettings}
+          label="Use my own Claude Code settings"
+          hint="Your hooks, plugins and instructions then apply to every step, and each step costs more."
         />
-      )}
-      <Check
-        checked={userSettings}
-        onChange={setUserSettings}
-        label="Use my own Claude Code settings"
-        hint="Your hooks, plugins and instructions then apply to every step, and each step costs more."
-      />
+        {more}
+      </Section>
     </>
   );
 
@@ -160,8 +183,18 @@ export function RunDialog(props: {
   onStart: (choices: RunChoices) => void;
 }) {
   const { resume } = props;
-  const run = useRunChoices(props.flow, props.folder, props.answers, false, resume?.userSettings);
   const [small, setSmall] = useState(false);
+  const run = useRunChoices(
+    props.flow,
+    props.folder,
+    props.answers,
+    false,
+    resume?.userSettings,
+    null,
+    !resume && (
+      <Check checked={small} onChange={setSmall} label="Try it small first" hint={smallWords(props.flow)} />
+    ),
+  );
   // A small try is a copy with its own name, so its past runs are what the estimate rests on.
   const forecast = useForecast(
     small ? trySmall(props.flow).meta.name : props.flow.meta.name,
@@ -192,6 +225,12 @@ export function RunDialog(props: {
   return (
     <Dialog
       title={resume ? `Resume ${props.flow.meta.name} at ${resume.from}` : `Run ${props.flow.meta.name}`}
+      icon={Play}
+      about={
+        resume
+          ? "Steps that finished and have not changed are not run again, so you do not pay for them twice. Changes to the files in the folder are not noticed."
+          : props.flow.meta.description
+      }
       onClose={props.onCancel}
       actions={
         <>
@@ -221,22 +260,8 @@ export function RunDialog(props: {
           </button>
         </div>
       )}
-      {resume && (
-        <p className="hint mb-3">
-          Steps that finished and have not changed are not run again, so you do not pay for them
-          twice. Changes to the files in the folder are not noticed.
-        </p>
-      )}
       <form id="run-questions" ref={body} onSubmit={submit} noValidate>
         {run.form}
-        {!resume && (
-          <Check
-            checked={small}
-            onChange={setSmall}
-            label="Try it small first"
-            hint={smallWords(props.flow)}
-          />
-        )}
       </form>
       {forecast.node}
     </Dialog>
@@ -302,6 +327,14 @@ export function ScheduleDialog(props: {
   return (
     <Dialog
       title={`Run ${props.flow.meta.name} on its own`}
+      icon={CalendarClock}
+      about={`It keeps a copy of the flow as it is now. ${
+        trigger === "folder"
+          ? "It watches the folder while Noon is open."
+          : trigger === "after"
+            ? "It starts each time the other flow ends well."
+            : "This computer has to be on and you have to be signed in."
+      }`}
       onClose={props.onCancel}
       actions={
         <>
@@ -401,14 +434,6 @@ export function ScheduleDialog(props: {
         </Field>
       )}
       {run.form}
-      <p className="hint mt-3">
-        It keeps a copy of the flow as it is now.{" "}
-        {trigger === "folder"
-          ? "It watches the folder while Noon is open."
-          : trigger === "after"
-            ? "It starts each time the other flow ends well."
-            : "This computer has to be on and you have to be signed in."}
-      </p>
       {waits && (
         <p className="warn mt-2">
           {trigger

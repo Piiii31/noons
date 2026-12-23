@@ -224,7 +224,7 @@ export function catalogsToFetch(statuses: ProviderStatus[], have: string[], inUs
   const wanted = readyProviders(statuses).filter(
     (one) =>
       one.ready &&
-      (inUse.includes(one.id) || statuses.some((status) => status.id === one.id && status.needsKey && status.hasKey)),
+      (["ollama", "lmstudio"].includes(one.id) || inUse.includes(one.id) || statuses.some((status) => status.id === one.id && status.needsKey && status.hasKey)),
   );
   return [...wanted, ...installedPrograms(statuses)].map((one) => one.id).filter((id) => !have.includes(id));
 }

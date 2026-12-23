@@ -1,0 +1,9 @@
+[["desktop_observe", {"app": "textedit"}],
+ 1,
+ ["desktop_act", {"app": "textedit", "action": "type", "control": "=<textbox", "text": "Milk\nBread\nApples"}],
+ 3,
+ ["desktop_act", {"app": "textedit", "action": "add", "control": "=<textbox", "text": "\nCoffee, added while you type elsewhere."}],
+ 3,
+ ["desktop_observe", {"app": "textedit"}],
+ 2,
+ "Done. The list in TextEdit has four lines."]

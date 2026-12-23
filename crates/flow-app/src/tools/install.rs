@@ -20,7 +20,7 @@ const TAIL: usize = 3_000;
 
 /// Where a tool lives, if it is ready.
 pub fn tool_ready(tools: &Path, tool: &ToolRef) -> bool {
-    tools.join(tool.folder_name()).join(TOOL_READY).is_file()
+    tool.installed_in(tools)
 }
 
 /// What `install_tool` is told while it works, in words for the screen.
@@ -39,6 +39,9 @@ pub async fn install_tool<F: Fetch>(
     let folder = tools.join(tool.folder_name());
     if tool_ready(tools, tool) {
         return Ok(folder);
+    }
+    if folder.join(TOOL_READY).exists() {
+        return Err("An installation with a different source or command uses this folder. Review the installed version first.".into());
     }
     if let Some(why) = tool_problem(tool) {
         return Err(why);
@@ -60,10 +63,17 @@ pub async fn install_tool<F: Fetch>(
         tool.repo,
         &tool.git_ref[..7]
     ));
-    let files = hub
-        .archive(&tool.repo, &tool.git_ref)
-        .await
-        .map_err(|e| e.to_string())?;
+    let files = if let Some(asset) = &tool.release {
+        progress(format!(
+            "Verifying {} from release {}",
+            asset.asset, asset.tag
+        ));
+        super::release::download(hub, tool, asset).await?
+    } else {
+        hub.archive(&tool.repo, &tool.git_ref)
+            .await
+            .map_err(|e| e.to_string())?
+    };
     let origin = Origin {
         repo: tool.repo.clone(),
         path: String::new(),
