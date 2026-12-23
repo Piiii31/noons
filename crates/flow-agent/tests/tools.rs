@@ -125,18 +125,20 @@ async fn bash_answers_with_what_the_command_printed_and_its_failure() {
 }
 
 #[tokio::test]
-async fn a_command_that_takes_too_long_is_stopped() {
+async fn a_command_that_takes_too_long_is_stopped_with_all_it_started() {
     let dir = tempfile::tempdir().unwrap();
     let rules = auto(dir.path());
     let started = std::time::Instant::now();
     let said = run(
         &rules,
         "Bash",
-        &json!({"command": "sleep 20", "timeout_ms": 300}),
+        &json!({"command": "(sleep 1; echo late > late.txt) & sleep 20", "timeout_ms": 300}),
     )
     .await;
     assert!(said.contains("took longer"), "{said}");
     assert!(started.elapsed().as_secs() < 10);
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    assert!(!dir.path().join("late.txt").exists(), "a part ran on");
 }
 
 #[tokio::test]

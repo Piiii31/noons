@@ -672,7 +672,8 @@ fn kill_tree(pid: u32) {
     #[cfg(not(windows))]
     let mut stop = {
         let mut stop = std::process::Command::new("kill");
-        stop.args(["-9", &format!("-{pid}")]);
+        // Without the `--`, Ubuntu's `kill` reads -1234 as -1: every program of the person.
+        stop.args(["-9", "--", &format!("-{pid}")]);
         stop
     };
     let _ = stop
