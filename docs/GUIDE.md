@@ -39,6 +39,12 @@ tools**, **Runs** and **Schedules**. Your chats are listed under it, by the fold
 they worked in, then **Help** and **Settings**. Everything else is under **More**, at
 the top right: File, Edit, View, Run and Help.
 
+**Closing the window does not end Noon.** Its icon stays beside the clock (on a Mac at the
+top of the screen, on Linux in the panel), and chats and flows go on. Press the icon to
+open the window again. **Quit Noon** is in the icon's menu and under **More**; it asks first when
+something is not saved. Some Linux desktops show no such icons, as GNOME without an
+extension: there, closing the window ends Noon.
+
 The **Playground** has the chat at the left, the flow in the middle and the details
 of what you choose at the right. In a small window they become three tabs: **Chat**,
 **Canvas** and **Details**.
@@ -53,7 +59,7 @@ computer, is enough to start.
 In the app you can:
 
 - press **Check my setup** (More, then Help) to see what works and what needs you: Claude
-  Code, your folder, other models, GitHub, and the connectors and programs of the
+  Code, your folder, other models, and the connectors and programs of the
   open flow. Each line that needs you has a button that goes to the fix. It only
   looks, so it costs nothing;
 - tick **Try it small first** in the box that opens when you press Run. It runs a
@@ -67,8 +73,8 @@ In the app you can:
 - talk to a model in the chat, on Home or beside the flow. It works as Claude Code
   does in an editor: `/` for commands
   and skills, `@` for a file, a mode button (**Ask me first**, **Accept edits**,
-  **Plan first**, **Approve for me**; Shift+Tab changes it), a gauge of how full the
-  conversation is, and your past conversations for that folder. Claude asks before it
+  **Plan first**, **Approve for me**, each with a line on what it does; Shift+Tab changes
+  it), a gauge of how full the conversation is, and your past conversations for that folder. Claude asks before it
   changes anything unless you let it edit on its own;
 - choose the model and how hard it thinks with one button in the box: "Haiku 5.5 High".
   Models without levels show their name only;
@@ -164,9 +170,9 @@ In the app you can:
   and a press on it takes you there. The card stays away during a full-screen game or a
   presentation; then, with a screen reader, and on a Mac or Linux, the system's own
   notification says it;
-- connect GitHub once (make a token there, paste it in Settings) and publish a
-  flow from **Share** as a secret or public Gist, to send as a link. You read the exact text
-  first, and the token stays in your system keychain;
+- put a flow on GitHub by asking in the chat: any model can do it with `git` in the terminal.
+  You sign in to GitHub yourself, as you do for your own work, and it asks you before
+  anything is public;
 - make it run on its own (More, then File, then **Schedule**): every day, every week or every few
   hours, after another flow ends, or when a file arrives in a folder.
 
@@ -183,8 +189,7 @@ first search in a chat asks too, because the search words go to GitHub and the w
 after another flow ends well (which hands on its result), or when a new file
 arrives in a folder (which hands over the file, while Noon is open). It asks you
 first every time. Such a run cannot stop to ask you anything, and you remove it
-on the **Schedules** page. To have flows work without internet, say so, or pick
-**This computer** under **Which models steps may use** in Settings: steps then
+on the **Schedules** page. To have flows work without internet, say so: steps then
 use only Ollama or LM Studio, and the flows that need nothing else say *works
 offline* under **Flows**.
 
@@ -193,8 +198,9 @@ saves it as a file. Skills installed through Noon are written into the file
 with the exact commit they came from, so whoever receives it can install the same
 ones.
 
-**Settings** shows one section at a time: Appearance, Folders and defaults, Other
-models, Accounts, Spending, GitHub, Notifications, and Advanced and data. Its search
+**Settings** shows one section at a time: Appearance, Other models, Accounts,
+Spending, Notifications, and Advanced and data. The working folder and the models are
+not there: you choose them in the chat, and at the top of the Playground. Its search
 box finds a setting by name and takes you to it. **Help** is a page you can search: how
 to start, answers to "How do I…", the words the app uses and the keys. On the
 Playground, F1 opens a short guide to that screen
@@ -230,7 +236,7 @@ The layout changed after v0.6. Every feature is still there; this is where it we
 | Favorites and templates in that list | **Flows** |
 | Star beside the flow's name | More, then File, then **Add to favorites** |
 | **?** and the light or dark button | F1 or More, then Help; More, then View, or Settings, under Appearance |
-| **Publish** at the top | **Share**, then **Publish to GitHub** |
+| **Publish** at the top | Gone: ask in the chat to put the flow on GitHub |
 | **View** button over the canvas (dots, cards under steps) | The last button beside **Pan**, or Settings, under Appearance |
 | **Skills** page | **Skills & tools** |
 | Developer mode, data and about, in Settings | **Advanced and data** |
@@ -238,6 +244,15 @@ The layout changed after v0.6. Every feature is still there; this is where it we
 | Step cards an AI made | **Add step**, in the group they belong to |
 | A flow as one step, or one called by another | **Add step**, under **Flow control** |
 | n8n workflows | The same: drop the file, paste it on Home, or More, then File |
+
+After v0.7 these pages left Settings:
+
+| Before | Now |
+|---|---|
+| **Folders and defaults** | The folder and the model: in the chat, and at the top of the Playground. That model is for every step without one of its own, also on a schedule |
+| Which models steps may use, weighing big jobs, how many weigh them | Noon decides for each job. With **Developer mode** on, the three are under **Advanced and data** |
+| **GitHub** | Gone. A token that Noon had saved is deleted |
+| **Web and apps** | Noon downloads what it needs by itself. The sites you signed in to are under **Accounts** |
 | Token saver | Settings, under Other models, on the card of Claude Code |
 | Remote Control | The button over the conversation |
 | Switching account at a limit | The same box when it happens; accounts are in Settings, under Accounts |
@@ -275,7 +290,15 @@ terms, so check them before you share a flow made from one.
 
 Open **Settings > Other models** and select Claude Code, Gemini or Codex, even when it already says Ready. The card shows the program location, detection source, version check and model catalog when available. Anthropic API has its own card.
 
-**Choose folder** points to the directory containing the program. **Choose file** selects the executable directly. **Detect automatically** clears the saved choice. **Refresh** checks again after an installation or sign-in. The flow's working folder is independent, under **Folders and defaults**. Windows can use standalone Codex without installing Node.js.
+**Choose folder** points to the directory containing the program. **Choose file** selects the executable directly. **Detect automatically** clears the saved choice. **Refresh** checks again after an installation or sign-in. The flow's working folder is another one: you choose it at the top of the Playground. Windows can use standalone Codex without installing Node.js.
+
+### Updates and other versions
+
+When a newer version of Claude Code, Codex or another program is out, Noon says so at the start, with the button **Update**. The same window opens from **Settings > Other models** with **Update or change versions**. It shows the version you have and the newest one, the command before it runs, what that prints, and the version you have afterwards. **Another version…** lists the last ten of Claude Code, Codex and Gemini CLI, to go back to one that worked better. Antigravity CLI and Hermes Agent can only go to the newest. Claude Code also updates itself, so it may leave an older version on its own. A program that a chat or a flow is using is not touched until it is done.
+
+### New models
+
+Noon asks each program and each provider which models it has: at the start, after an update, when you press **Refresh programs and models**, and when you turn a page or come back to the window after ten minutes. So a new model is there without a new Noon, with the levels of thinking its maker gives it. Only while a program does not answer, such as one that is not signed in, a list kept in Noon stands in.
 
 ### Model checks
 
@@ -337,7 +360,7 @@ Noon no longer works with OpenCode. A flow that names an `opencode:` model says 
 before it runs, and you pick another; a saved choice of one in Settings is let go.
 
 Set them up in the app, on **Settings > Other models** (the window a model is
-chosen in has **Add other models…**, which goes there). Each provider is a tile with
+chosen in has **Add another**, which goes there). Each provider is a tile with
 its logo and one word on its state (**Ready**, **Needs a key**, **Not
 installed**...), in three groups: programs with their own sign-in, models on your
 computer, and companies with an API key. Choose a tile and it opens under its
@@ -365,7 +388,7 @@ shown as a warning. Local models cost nothing; for the others it counts tokens
 against a price list, and the spending limits above apply.
 
 Claude, Gemini and Codex search the web on their own. For these
-servers and API providers, install Obscura in Settings, under **Web and apps**
+servers and API providers Noon uses Obscura, which it downloads by itself
 (see [Reading the web](#reading-the-web-and-working-in-apps)). Its free search sends
 the search words to `api.keenable.ai` and needs no key.
 Noon uses the same search when it looks for skills and programs, so that it can
@@ -373,7 +396,7 @@ also tell you of paid services, and of programs GitHub's own search misses.
 Without Obscura, Claude searches the web itself when it is the model that reads
 them; with another model the web is not searched, and Noon says so. A search
 stops after about five minutes and keeps what it has read, so a slow model for
-searching skills, chosen in Settings, gives less than a quick one. A
+reading skills gives less than a quick one. A
 step still needs the `WebSearch` permission, and before a run Noon tells you
 which steps will work without searching if Obscura is missing.
 
@@ -449,18 +472,26 @@ CLI and Codex CLI the plan card becomes a flow you can read first.
 chat and when you ask for a new flow, show the models of the providers you have
 set up, with their maker's mark. For OpenRouter they come from its own list, free
 ones and ones that can use tools first, each with a line such as "Free · Tools ·
-262k"; Gemini CLI and Codex list their free and paid ones too.
-**Filter by price and maker…** narrows them down. Makers that have a
+262k"; Gemini CLI and Codex list their free and paid ones too. Makers that have a
 logo in the app show it; the rest get a letter tile in a colour of their own, since
 the app does not download logos. When you ask for a new flow you choose the model
 that plans it and whether it should **Plan first** or **Build it now**; building
 at once still stops to show the plan when it needs a skill or a tool you have not
 agreed to.
 
-Wherever a model is chosen, a window opens with a box to search in. Press the star
-beside a model to keep it under **Favorites**, at the top. The choice that follows
-Settings stands alone above them all. The model that searches skills for your steps
-is chosen on Skills & tools, under **Discover**, on the skill card in the chat, or in Settings.
+Wherever a model is chosen, the same window opens. At the left you say where to look:
+**Favorites**, **All models**, one provider, or **This computer**. At the right are its models,
+with price, length and what each can do. Type to search; **Free**, **Uses tools** and
+**Sees pictures** narrow the list, and so do the makers' names where it is long. Below stands
+the chosen one, with **Test** and **Use**; a double click or Enter uses a model at once. The star
+beside a model keeps it under **Favorites**.
+
+A name such as "Opus 5.6" can be there twice: one is always the newest Opus, the other
+stays on that version. The line beside each says which.
+
+The model that reads skills for your steps stands at the top of that window, in the chat
+and in the Playground, under **Reads skills**. You can also choose it on Skills & tools, under
+**Discover**, and on the skill card in the chat.
 
 **What a model reads and writes** is said under its name, such as "Reads text and
 images · Writes text", where its maker or its provider's list says: OpenRouter,
@@ -488,8 +519,9 @@ window or written to a log. A key in an environment variable (`OPENAI_API_KEY`,
 `MISTRAL_API_KEY`) is used when none is saved. A server that needs a key is only
 reached over `https`, except on your own computer.
 
-Not yet tried for real: Gemini CLI, Codex CLI, Antigravity CLI and Hermes Agent (written from
-their documentation and tested against stand-in programs), the installers (only on
+Not yet tried for real: runs with Gemini CLI, Codex CLI, Antigravity CLI and Hermes Agent (written
+from their documentation and tested against stand-in programs), the updates of the last two (those of
+Claude Code, Codex and Gemini CLI were tried on Windows), the first installs (only on
 Windows, and never run for real in tests), any provider's live service except OpenRouter's
 free models (the others are tested against a fake server), the Remote
 Control feature, adding a second Claude account (the window was only tried with a
@@ -501,14 +533,19 @@ and has a **Copy details** button for the exact text, with keys removed.
 ## Reading the web and working in apps
 
 Any model, free and local ones too, can read full web pages with a browser of Noon's
-own, also pages that a script builds. This works on Windows, macOS and Linux. Set it up once in
-Settings, under **Web and apps**:
+own, also pages that a script builds. This works on Windows, macOS and Linux. There is nothing
+to set up: after its first start Noon downloads what it needs in the background (about 125 MB on
+Windows) and says so once. Without internet it tries again at the next start.
 
-- **Obscura** is the first choice, a small browser with no window. Noon downloads one
-  fixed version (about 70 MB) from its GitHub page and checks it.
+- **Obscura** is the first choice, a small browser with no window. Noon takes one
+  fixed version from its GitHub page and checks it.
 - **Microsoft Edge** is tried once when Obscura cannot read a page, and is what a model
-  clicks and types with. It is on your computer already; Noon adds what drives it, which
-  needs Node.js.
+  clicks and types with. It is on your computer already; Noon adds what drives it. That
+  needs Node.js, so on a computer without it Noon gets a copy of its own (41 MB on Windows,
+  about 60 MB on a Mac and on Linux).
+
+Obscura and Freefall (see below) are made by others and are not signed. Noon uses only the exact
+files that were checked, but an antivirus may still ask you about them.
 
 Neither uses your own browser or its sign-ins, and neither opens addresses on your
 computer or home network, except a site of your own that you allow (see below). A search goes through Obscura to the free service
@@ -534,7 +571,7 @@ go back:
   window for you: sign in, tick "Keep me signed in" if the site offers it, and close the
   window (on a Mac, press Cmd+Q in it). Noon is not connected to that window. The sign-in is kept for that site and that
   folder, apart from your own browser, and a chat asks before it uses it. Settings, under
-  **Web and apps**, lists these sign-ins, each with **Forget**.
+  **Accounts**, lists these sign-ins, each with **Forget**.
 - A site of your own on this computer, such as `localhost:3000`, can be opened after a
   question of its own. The yes is for that address and nothing else on your computer.
 - **This computer** above the message box has **What this chat may do…**: every yes that
@@ -550,8 +587,9 @@ carries what it may open, never what it read. Whoever opens it is told what to i
 
 **In an app on your computer**, any model can read a window as text, press its buttons, choose
 from its lists and type in it, also a model that cannot see pictures. This part, with your own
-browser, works on Windows and Linux. On a Mac it is new. There is nothing to install: turn on
-**Apps on this computer** in Settings, under **Web and apps**. Then the same chat or step can read
+browser, works on Windows and Linux. On a Mac it is new. There is nothing to install or to turn
+on, and Noon asks you for each app. To switch it off for a chat, press **This computer** above the
+message box, then **Apps on this computer**. The same chat or step can read
 a page and put what it found into an app:
 
 > Read the price on example.com/keyboard and type it into Notepad.
@@ -582,10 +620,10 @@ a page and put what it found into an app:
   administrator. On Windows it was tried with Google Chrome, the classic Notepad and small test
   apps, not yet with Office or with apps from the Store.
 
-**On Linux** Noon uses the accessibility service, as screen readers do. The switch in Settings
-turns it on, and off again if it was off before. Some things are different there:
+**On Linux** Noon uses the accessibility service, as screen readers do, and turns it on the first
+time you let it use an app. Some things are different there:
 
-- Close Chrome and open it again once after you turned this on, so that Noon can read its pages.
+- Close Chrome and open it again once after that, so that Noon can read its pages.
 - In Chrome, and in apps made with it such as VS Code, only you can type. Noon reads them, presses
   their buttons, and asks you for the text. Firefox and most other apps take text from Noon.
 - Noon presses the shortcuts that stand in an app's own menus, such as Ctrl+S, and no others. It
@@ -600,8 +638,9 @@ turns it on, and off again if it was off before. Some things are different there
 - It was tried on Ubuntu 24.04 with Mousepad, GNOME Text Editor, FeatherPad, LibreOffice Writer,
   Firefox and Chrome, not yet with KDE or with apps from Flathub.
 
-**On a Mac** Noon uses the accessibility service too, and you have to allow it first. Settings
-says so under **Web and apps**, and **Open its settings** opens the right page: turn on Noon there.
+**On a Mac** Noon uses the accessibility service too, and you have to allow it first. **This
+computer** above the message box says so, and a press on that line opens the right page of your
+Mac's settings: turn on Noon there.
 Some things are different on a Mac:
 
 - An app that is behind switches off many entries of its menus. For those, and for keys such as
@@ -618,8 +657,8 @@ Some things are different on a Mac:
 **Freefall** is a second way, on Windows only, for apps that Noon cannot read. It looks at
 pictures of the window, so it needs a model that can see them.
 [Freefall](https://github.com/walidboulanouar/freefall) is a free program made by others, and a
-preview. Its maker has not signed it, so Noon does not install it for you: get it from its
-page, install it, press **Look again** and turn it on. A model uses it when Noon's own way does
+preview. Noon downloads one fixed version of it with its other tools, checks it and keeps it in
+its own folder; nothing is installed in Windows. A model uses it when Noon's own way does
 not work, or when you ask for it.
 
 - The app has to be open already. Freefall adds text to a box. It cannot clear or replace text
@@ -702,8 +741,8 @@ your models can weigh it: each looks at one side of what was found (what is
 ready-made, what runs on this computer, keys and money, what is missing), they
 argue, and one decides. What it draws is shown on a card, with **Create flow**
 and **Create and go ahead**; nothing runs before that. It costs about 6 to 8 model calls, asks first
-when a model is charged by use, and small jobs do without it. **Settings >
-Folders and defaults** switches it off or sets how many weigh it.
+when a model is charged by use, and small jobs do without it. How many weigh it depends on
+the job. With **Developer mode** on, **Settings > Advanced and data** can switch it off.
 
 ## Watching a flow the chat started
 
@@ -763,10 +802,9 @@ touch skills Noon installed.
 Finding and installing need no GitHub account or token: these are public
 repositories. GitHub allows a limited number of requests without one, so when it
 asks for a wait Noon waits a little or reads the repository another way, and
-says so if it cannot. A token is only needed to publish a flow. One you have
-saved under Settings, or set as `GITHUB_TOKEN`, is still used. A saved token is
-kept in your system keychain, and the command line uses it too. On Linux that
-needs a secret service such as GNOME Keyring.
+says so if it cannot. A token of yours that is set as `GITHUB_TOKEN` raises that limit, in
+the app and on the command line. Noon itself keeps none: one that an older version had saved
+is deleted.
 
 ## A flow file
 
@@ -982,7 +1020,7 @@ permissions, act on your computer.
   give web or MCP access to a flow you do not trust.
 - `Read`, `Write`, `Bash` and web tools are not limited to the working folder.
   Read the whole file before allowing them.
-- Nothing is sent to GitHub unless you press Publish, and only the text you were
-  shown. The token it uses is kept in the system keychain; the window can ask
-  whether there is one, and never reads it back. The app opens only pages on
-  github.com and gist.github.com.
+- Noon sends nothing of yours to GitHub by itself. When you ask a model to publish
+  something, it uses `git` in the terminal with your own sign-in. It is told to look for
+  keys and private folders first and to ask you before anything is public, but that is an
+  instruction: read what it wants to run before you say yes.

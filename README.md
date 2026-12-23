@@ -51,6 +51,9 @@ Noon is used by hand on Windows, and was tried on Ubuntu 24.04. The automatic
 tests of every version run on Windows, macOS and Linux, but nobody has told us yet
 how the macOS and Linux installers do.
 
+> **On Windows, use v0.7.1 or newer.** v0.6.0 to v0.7.0 could close when you sent a chat
+> message.
+>
 > **On Linux, use v0.6.1 or newer.** In v0.2.0 to v0.6.0, when a model other than
 > Claude Code started a command that took too long, stopping it could close all your
 > open programs, for example on Ubuntu 24.04. Windows and macOS were not affected.
@@ -118,6 +121,9 @@ what needs you. Press F1 for a short guide to the screen you are on.
 **Run them on any model**
 
 - **Any model, any step.** Give each step the model that suits it, with prices shown.
+- **New models by themselves.** Noon asks each program and provider what it offers. It says
+  when Claude Code, Codex or Gemini CLI has a newer version, and updates it, or takes it
+  back to an older one, with one press.
 - **Every model can do the work.** Local and free ones too: they read and change
   files, run commands, build flows and run them, and ask you first. Small models
   make more mistakes, so read what they made.
@@ -144,6 +150,8 @@ what needs you. Press F1 for a short guide to the screen you are on.
 
 **Keep going**
 
+- **It works with the window closed.** Noon's icon stays beside the clock, and chats and
+  flows go on until you press **Quit Noon**.
 - **Schedules.** Run a flow every morning, week or few hours, after another flow,
   or when a file arrives in a folder.
 - **Run history.** Every answer and its cost, on your computer. Rerun from the
@@ -154,8 +162,8 @@ what needs you. Press F1 for a short guide to the screen you are on.
 
 ## Reading the web and working in your apps
 
-Any model can do this, free and local ones too. You switch it on under **Web and
-apps** in Settings, and Noon asks before a chat uses a site or an app.
+Any model can do this, free and local ones too. There is nothing to set up: Noon
+downloads its tools after the first start, and asks before a chat uses a site or an app.
 
 > Read the price on example.com/keyboard and type it into Notepad.
 
@@ -191,8 +199,8 @@ after your yes.
 | **Microsoft Edge** or **Google Chrome** | Presses and types on websites. Noon starts one of its own, apart from the browser you use |
 | **Your own Chrome or Edge** | Works on a page you have open, with your sign-ins |
 | **Apps on your computer** | Reads a window as text, presses its buttons and types |
-| **[Freefall](https://github.com/walidboulanouar/freefall)** (preview, Windows) | A second way into apps, from pictures of the window. You install it yourself |
-| **Web search** | Claude, Gemini and Codex search on their own. Every other model searches through Obscura, or with a free [Tavily](https://tavily.com) key |
+| **[Freefall](https://github.com/walidboulanouar/freefall)** (preview, Windows) | A second way into apps, from pictures of the window |
+| **Web search** | Claude, Gemini and Codex search on their own. Every other model searches through Obscura |
 | **Connectors** (MCP servers) | GitHub, Linear, Stripe, Sentry, Context7 and a separate browser are ready to add. Any other one works too |
 | **Skills** | Found on GitHub from inside Noon. You can read every file before you install one |
 | **Programs from GitHub** | A flow can name a public program for a job. You see it and its setup first, and nothing downloads until you say |
@@ -243,7 +251,7 @@ A flow from someone else is a program that can spend your money and, with
 permissions, act on your computer. So nothing runs until you confirm; you see what a
 flow would use when you open it and again before a run; and a step can only use
 the tools its flow lists. Keys stay in your system keychain and are never shown
-again. Nothing is sent to GitHub unless you press Publish. The full list is in
+again. Noon sends nothing of yours to GitHub by itself. The full list is in
 the [guide](docs/GUIDE.md#safety).
 
 ## Learn more
