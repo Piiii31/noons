@@ -59,7 +59,7 @@ describe("the details of a failure, to send to someone who can help", () => {
 describe("explain", () => {
   test("says that Noon's browser comes by itself when a flow has none to open pages with", () => {
     // The words of `PreflightError::NoBrowser`.
-    const said = "this flow opens web pages with Noon's own browser, which is not here yet. The Noon app downloads it by itself once it has started";
+    const said = "this flow opens web pages with Noon's own browser, which is not ready yet. The Noon app gets it ready by itself once it has started";
     expect(explain(said)).toMatchObject({ fix: "retry", title: expect.stringContaining("by itself") });
   });
 

@@ -338,12 +338,7 @@ export function App() {
     });
   };
   useLaunchScreen(loaded, openOtherModels, () => setAsk({ kind: "updates" }), () => {
-    api.reachGet().then(
-      (some) =>
-        some &&
-        showToast({ kind: "info", text: "Noon is downloading its tools for web pages and apps. You can go on working." }),
-      () => {},
-    );
+    api.reachGet().catch(() => {});
   });
   // While the first screen is up, the rest is fetched.
   useEffect(() => {

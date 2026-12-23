@@ -10,13 +10,16 @@ Noon can invoke software installed separately on your computer. These integratio
 - Graphify uses extract and query. Approval per project and executable path.
 - [Obscura](https://github.com/h4ckf0r0day/obscura) uses mcp. Apache License 2.0. Noon asks once per chat, and for each address nobody typed or found.
 - [Playwright MCP](https://github.com/microsoft/playwright-mcp) uses mcp. Apache License 2.0. Noon asks once per chat, and for each address nobody typed or found.
+- [Node.js](https://nodejs.org) runs Playwright MCP. MIT License. Started only on a computer without a Node.js of its own.
 - [Freefall](https://github.com/walidboulanouar/freefall) uses command line and a local model endpoint. MIT License. Noon asks for each app and company, and every time for what cannot be taken back.
 
 Graphify is optional. Verify the origin and version of your installation before enabling it. An approved project search can write a local index and share relevant excerpts with your selected agent.
 
-Obscura and Playwright MCP are added only when you press Install in Settings, under Web and apps. Noon downloads one fixed version of each, from GitHub and from npm, and checks it against a known checksum. A web search goes through Obscura to api.keenable.ai.
+Claude Code, Codex CLI, Gemini CLI, Hermes Agent, Antigravity CLI and Graphify are not in Noon's installer. Noon uses the ones you installed. It installs or updates one of them only when you press the button for it, and shows you the command first.
 
-Freefall is a preview that you install yourself. Noon works with it on Windows, and starts it only when you switched it on in Settings, for one task in one app at a time, and gives it no key of yours: it is lent the model of the chat or the step.
+The installer does bring Obscura, Playwright MCP, Node.js and, on Windows, Freefall, as their makers published them. Their licenses are beside them, in tools/LICENSES.md. When Noon starts for the first time, it checks each file against a known checksum and unpacks it into a folder of its own. A Noon that was built without the installer downloads the same files, from GitHub, npm and nodejs.org. A web search goes through Obscura to api.keenable.ai.
+
+Freefall is a preview. Noon starts it only in an app that you allowed, for one task at a time, and gives it no key of yours: it is lent the model of the chat or the step.
 
 ## Code from others in Noon
 
@@ -46,6 +49,6 @@ Noon works in apps on Linux with crates/flow-app/src/reach/atspi.rs. Parts of th
 
 ## Distribution
 
-These programs are independently supplied. Noon does not include their executables, login credentials or a grant to redistribute them. The accompanying agent-policy.json records the scope of each integration. A null review date indicates that distribution review remains open. Runtime detection reports the version installed on each machine.
+These programs are independently supplied. The accompanying agent-policy.json records the scope of each integration, and whether the installer brings the program (bundled) or not (external-only). Noon does not include the executables of those that are external-only, any login credentials, or a grant to redistribute them. A null review date indicates that distribution review remains open. Runtime detection reports the version installed on each machine.
 
 This notice covers the external programs and the code above. It does not constitute a dependency license audit.

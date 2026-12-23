@@ -156,7 +156,7 @@ export const missingSkill = ({ name, source }: Description["skills"][number]): C
 });
 
 /** Said where a flow reads full pages and there is nothing to read them with. */
-export const NO_BROWSER = "This flow opens web pages, and Noon’s browser is not here yet. Noon downloads it by itself.";
+export const NO_BROWSER = "This flow opens web pages, and Noon’s browser is not ready yet. Noon gets it ready by itself.";
 
 const browserCheck = (ready: boolean): Check =>
   ready
@@ -164,8 +164,8 @@ const browserCheck = (ready: boolean): Check =>
     : {
         id: "browser",
         tone: "problem",
-        title: "Noon’s browser is not here yet",
-        about: "The flow reads pages with it. Noon downloads it by itself, once it has started.",
+        title: "Noon’s browser is not ready yet",
+        about: "The flow reads pages with it. Noon gets it ready by itself, once it has started.",
       };
 
 /** The same for a flow that works in an app, on a Mac that has not let Noon do that. */

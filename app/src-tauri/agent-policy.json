@@ -73,8 +73,8 @@
     "permissions": "Noon asks once per chat, and for each address nobody typed or found",
     "evidence": "stand-in browser tests and engine trials",
     "reference": "https://github.com/h4ckf0r0day/obscura",
-    "distribution": "external-only",
-    "licenseReviewDate": null
+    "distribution": "bundled",
+    "licenseReviewDate": "2026-12-23"
   },
   {
     "id": "playwright-mcp",
@@ -84,8 +84,19 @@
     "permissions": "Noon asks once per chat, and for each address nobody typed or found",
     "evidence": "stand-in browser tests and engine trials",
     "reference": "https://github.com/microsoft/playwright-mcp",
-    "distribution": "external-only",
-    "licenseReviewDate": null
+    "distribution": "bundled",
+    "licenseReviewDate": "2026-12-23"
+  },
+  {
+    "id": "node",
+    "name": "Node.js",
+    "protocol": "runs Playwright MCP",
+    "authentication": "None",
+    "permissions": "Started only for Playwright MCP, on a computer without a Node.js of its own",
+    "evidence": "a first start without Node.js",
+    "reference": "https://nodejs.org",
+    "distribution": "bundled",
+    "licenseReviewDate": "2026-12-23"
   },
   {
     "id": "freefall",
@@ -95,7 +106,7 @@
     "permissions": "Noon asks for each app and company, and every time for what cannot be taken back",
     "evidence": "stand-in tests and a live Haiku trial",
     "reference": "https://github.com/walidboulanouar/freefall",
-    "distribution": "external-only",
-    "licenseReviewDate": null
+    "distribution": "bundled",
+    "licenseReviewDate": "2026-12-23"
   }
 ]

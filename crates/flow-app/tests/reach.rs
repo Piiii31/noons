@@ -541,14 +541,15 @@ async fn without_a_browser_there_is_nothing_to_call() {
 }
 
 /// Into a folder of its own: `NOON_REACH=<folder> cargo test -p flow-app --test reach
-/// what_is_missing -- --ignored --nocapture`.
+/// what_is_missing -- --ignored --nocapture`. `NOON_TOOLS` is a folder with what an installer brings.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "downloads about 125 MB"]
-async fn what_is_missing_is_downloaded() {
+async fn what_is_missing_is_added() {
     let data = std::path::PathBuf::from(std::env::var("NOON_REACH").unwrap());
     let missing = flow_app::reach::missing(&data).await;
     println!("missing: {missing:?}");
-    flow_app::reach::add_all(&data, missing).await;
+    let brought = std::path::PathBuf::from(std::env::var_os("NOON_TOOLS").unwrap_or_default());
+    flow_app::reach::add_all(&data, &brought, missing).await;
     assert_eq!(flow_app::reach::waits(), None);
     assert_eq!(flow_app::reach::missing(&data).await, []);
 }
@@ -843,7 +844,7 @@ fn a_flow_that_browses_needs_a_browser_and_its_pages_go_with_the_run() {
     let options = with_reach(data.path(), &flow, "run-1", None, options);
     let refused = flow_runner::preflight(&flow, &options).unwrap_err();
     assert!(
-        refused.to_string().contains("downloads it by itself"),
+        refused.to_string().contains("gets it ready by itself"),
         "{refused}"
     );
 

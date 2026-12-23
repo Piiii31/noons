@@ -1,5 +1,5 @@
 //! One small task in one Windows app that is open already, done by Freefall, a program that others
-//! make and Noon downloads. It looks at the app's window, asks a model what to do, and
+//! make and Noon's installer brings. It looks at the app's window, asks a model what to do, and
 //! types and presses. The model is lent by Noon over a door of its own on this computer (see
 //! `conductor_http`), so Freefall gets no key and works with whatever model the chat or step has.
 //!

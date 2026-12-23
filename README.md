@@ -47,6 +47,10 @@ it tomorrow, or give it to a colleague. A flow is the job written down:
 Windows, `.dmg` for macOS, `.AppImage`, `.deb` or `.rpm` for Linux. The newest
 version is at the top.
 
+The installer brings everything Noon works with, so after it you only connect a provider.
+AI programs such as Claude Code, Codex, Gemini CLI and Hermes are not in it: Noon uses
+the ones you have.
+
 Noon is used by hand on Windows, and was tried on Ubuntu 24.04. The automatic
 tests of every version run on Windows, macOS and Linux, but nobody has told us yet
 how the macOS and Linux installers do.
@@ -68,6 +72,9 @@ npm install
 npm run tauri dev       # run the desktop app
 npm run tauri build     # or make installers, in target/release/bundle
 ```
+
+Without an installer, Noon downloads its tools for web pages and apps when it first starts
+(about 125 MB on Windows).
 
 On Linux, Tauri also needs `libwebkit2gtk-4.1-dev`, `libappindicator3-dev`,
 `librsvg2-dev` and `patchelf`.
@@ -162,8 +169,8 @@ what needs you. Press F1 for a short guide to the screen you are on.
 
 ## Reading the web and working in your apps
 
-Any model can do this, free and local ones too. There is nothing to set up: Noon
-downloads its tools after the first start, and asks before a chat uses a site or an app.
+Any model can do this, free and local ones too. There is nothing to set up: the
+installer brings the tools, and Noon asks before a chat uses a site or an app.
 
 > Read the price on example.com/keyboard and type it into Notepad.
 

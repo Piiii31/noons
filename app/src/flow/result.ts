@@ -52,7 +52,7 @@ const KNOWN: [RegExp, Fix, Words][] = [
   [
     /opens web pages with Noon's own browser/i,
     "retry",
-    "Noon's browser is not here yet. Noon downloads it by itself: run the flow again in a few minutes.",
+    "Noon's browser is not ready yet. Noon gets it ready by itself: run the flow again in a minute.",
   ],
   [/uses the tool `[^`]+`, which is not installed/i, "program", "A program from GitHub is not installed yet."],
 ];

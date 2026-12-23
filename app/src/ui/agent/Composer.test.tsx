@@ -53,7 +53,7 @@ describe("what the chat can use on this computer", () => {
   });
 
   it("says why there is no browser yet", () => {
-    const waits = "Noon is still downloading its browser.";
+    const waits = "Noon is getting it ready";
     expect(reachWords({ ...here, browsers: [], waits }, false).pages).toBe(waits);
   });
 

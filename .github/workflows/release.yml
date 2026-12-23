@@ -32,7 +32,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf xauth xvfb
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -61,3 +61,7 @@ jobs:
           releaseName: Noon ${{ github.ref_name }}
           releaseDraft: true
           args: ${{ matrix.args }}
+      # The draft is there by now. It stays unpublished when this fails.
+      - name: Nothing is left to download after the installer
+        shell: bash
+        run: bash .github/check-installer.sh

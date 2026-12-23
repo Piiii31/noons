@@ -710,7 +710,7 @@ impl Reach {
     fn closed(&self, url: &str) -> Option<String> {
         match (own_site(url), check_url(url)) {
             (Some(_), _) if driver(&self.lock().engines).is_none() => Some(
-                "a site on this computer opens in Edge or Chrome only, and what Noon drives them with is not here. Where one of them is installed, Noon downloads it at its next start".into(),
+                "a site on this computer opens in Edge or Chrome only, and what Noon drives them with is not here. Where one of them is installed, Noon gets it ready at its next start".into(),
             ),
             (None, Verdict::Deny(why)) => Some(why),
             _ => self.outside(url),

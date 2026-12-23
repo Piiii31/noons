@@ -252,7 +252,7 @@ After v0.7 these pages left Settings:
 | **Folders and defaults** | The folder and the model: in the chat, and at the top of the Playground. That model is for every step without one of its own, also on a schedule |
 | Which models steps may use, weighing big jobs, how many weigh them | Noon decides for each job. With **Developer mode** on, the three are under **Advanced and data** |
 | **GitHub** | Gone. A token that Noon had saved is deleted |
-| **Web and apps** | Noon downloads what it needs by itself. The sites you signed in to are under **Accounts** |
+| **Web and apps** | Noon's installer brings what it needs. The sites you signed in to are under **Accounts** |
 | Token saver | Settings, under Other models, on the card of Claude Code |
 | Remote Control | The button over the conversation |
 | Switching account at a limit | The same box when it happens; accounts are in Settings, under Accounts |
@@ -388,7 +388,7 @@ shown as a warning. Local models cost nothing; for the others it counts tokens
 against a price list, and the spending limits above apply.
 
 Claude, Gemini and Codex search the web on their own. For these
-servers and API providers Noon uses Obscura, which it downloads by itself
+servers and API providers Noon uses Obscura, which its installer brings
 (see [Reading the web](#reading-the-web-and-working-in-apps)). Its free search sends
 the search words to `api.keenable.ai` and needs no key.
 Noon uses the same search when it looks for skills and programs, so that it can
@@ -511,7 +511,8 @@ yet.)
 
 A program that is missing can be installed from its tile: the window shows the
 exact command, runs it, and shows what it prints. It only does that for a short
-list of programs (Claude Code, Node.js, Gemini CLI, Codex CLI, Ollama).
+list of programs (Claude Code, Node.js, Gemini CLI, Codex CLI, Ollama), and only when you press
+the button. The AI programs are not in Noon's own installer.
 
 Keys are kept in your system's password store and are never sent to the app's
 window or written to a log. A key in an environment variable (`OPENAI_API_KEY`,
@@ -534,18 +535,18 @@ and has a **Copy details** button for the exact text, with keys removed.
 
 Any model, free and local ones too, can read full web pages with a browser of Noon's
 own, also pages that a script builds. This works on Windows, macOS and Linux. There is nothing
-to set up: after its first start Noon downloads what it needs in the background (about 125 MB on
-Windows) and says so once. Without internet it tries again at the next start.
+to set up or to download: Noon's installer brings what it needs. When Noon starts for the first
+time, it unpacks that into its own folder in the background, which takes some seconds. (A Noon that
+you built without the installer downloads the same files instead, about 125 MB on Windows.)
 
-- **Obscura** is the first choice, a small browser with no window. Noon takes one
-  fixed version from its GitHub page and checks it.
+- **Obscura** is the first choice, a small browser with no window.
 - **Microsoft Edge** is tried once when Obscura cannot read a page, and is what a model
   clicks and types with. It is on your computer already; Noon adds what drives it. That
-  needs Node.js, so on a computer without it Noon gets a copy of its own (41 MB on Windows,
-  about 60 MB on a Mac and on Linux).
+  needs Node.js, so on a computer without it Noon uses a copy of its own.
 
-Obscura and Freefall (see below) are made by others and are not signed. Noon uses only the exact
-files that were checked, but an antivirus may still ask you about them.
+Obscura and Freefall (see below) are made by others and are not signed. Noon uses one fixed
+version of each and checks it first, but an antivirus may still ask you about them. Their
+licenses are in the folder `tools` beside Noon.
 
 Neither uses your own browser or its sign-ins, and neither opens addresses on your
 computer or home network, except a site of your own that you allow (see below). A search goes through Obscura to the free service
@@ -657,8 +658,8 @@ Some things are different on a Mac:
 **Freefall** is a second way, on Windows only, for apps that Noon cannot read. It looks at
 pictures of the window, so it needs a model that can see them.
 [Freefall](https://github.com/walidboulanouar/freefall) is a free program made by others, and a
-preview. Noon downloads one fixed version of it with its other tools, checks it and keeps it in
-its own folder; nothing is installed in Windows. A model uses it when Noon's own way does
+preview. Noon's installer brings one fixed version of it, and Noon keeps it in its own folder, so
+you do not see it among the programs of Windows. A model uses it when Noon's own way does
 not work, or when you ask for it.
 
 - The app has to be open already. Freefall adds text to a box. It cannot clear or replace text

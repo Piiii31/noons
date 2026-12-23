@@ -146,25 +146,25 @@ pub fn reach_state(state: State<'_, App>) -> ReachState {
     }
 }
 
-/// Begins to download what is missing of it, and says whether something is. The window asks once
-/// it is up, and hears when that is over.
+/// Begins to get ready what is missing of it: from the files the installer put beside Noon, or by
+/// downloading. The window asks once it is up, and hears when that is over.
 #[tauri::command]
-pub async fn reach_get(app: AppHandle, state: State<'_, App>) -> Answer<bool> {
+pub async fn reach_get(app: AppHandle, state: State<'_, App>) -> Answer<()> {
     static BEGUN: AtomicBool = AtomicBool::new(false);
     // A window that is loaded again asks again.
     if BEGUN.swap(true, Ordering::Relaxed) {
-        return Ok(false);
+        return Ok(());
     }
     let missing = reach::missing(&state.data).await;
-    let some = !missing.is_empty();
-    if some {
+    if !missing.is_empty() {
         let data = state.data.clone();
+        let brought = app.path().resource_dir().unwrap_or_default().join("tools");
         tauri::async_runtime::spawn(async move {
-            reach::add_all(&data, missing).await;
+            reach::add_all(&data, &brought, missing).await;
             let _ = app.emit(REACH_EVENT, ());
         });
     }
-    Ok(some)
+    Ok(())
 }
 
 /// Opens the page of a Mac's settings where the person lets Noon work in apps.

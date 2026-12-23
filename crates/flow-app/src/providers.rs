@@ -149,7 +149,7 @@ pub fn search_note(flow: &Flow, can_search: bool, stand_in: Option<&str>) -> Opt
         _ => ("Steps", "their models need", "they work"),
     };
     Some(format!(
-        "{step} {names} cannot search the web yet: {its} Obscura for that, which Noon downloads by itself once it has started. Until then {runs} without searching."
+        "{step} {names} cannot search the web yet: {its} Obscura for that, which Noon gets ready by itself once it has started. Until then {runs} without searching."
     ))
 }
 

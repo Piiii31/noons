@@ -243,7 +243,7 @@ pub enum PreflightError {
     NoToolHost(String),
     #[error("node `{0}` starts flows of its own, which this program cannot do. Open the flow in the Noon app or command line")]
     NoManager(String),
-    #[error("this flow opens web pages with Noon's own browser, which is not here yet. The Noon app downloads it by itself once it has started")]
+    #[error("this flow opens web pages with Noon's own browser, which is not ready yet. The Noon app gets it ready by itself once it has started")]
     NoBrowser,
     #[error("this flow works in an app on this computer, which this program cannot do. Open the flow in the Noon app or command line")]
     NoDesktop,

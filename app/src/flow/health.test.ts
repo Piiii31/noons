@@ -32,7 +32,7 @@ describe("checking the setup", () => {
   it("speaks of the browser and of apps only for a flow that needs them", () => {
     expect(find(base, "browser")).toBeUndefined();
     expect(find({ ...base, browser: true }, "browser")).toMatchObject({ tone: "ok" });
-    // Noon downloads its browser by itself, so there is nothing to press.
+    // Noon gets its browser ready by itself, so there is nothing to press.
     const waiting = find({ ...base, browser: false }, "browser");
     expect(waiting).toMatchObject({ tone: "problem", about: expect.stringContaining("by itself") });
     expect(waiting?.fix).toBeUndefined();

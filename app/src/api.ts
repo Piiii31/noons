@@ -595,7 +595,7 @@ export interface FlowReview { flow: Flow; assignments: Assignment[] }
 export interface ReachState {
   /** The browsers Noon reads web pages with, by name, the first choice first. */
   browsers: string[];
-  /** Why something Noon downloads by itself is not here yet, while that is so. */
+  /** Why something Noon gets ready by itself is not here yet, while that is so. */
   waits: string | null;
   /** Whether this computer lets Noon work in its apps. Only a Mac asks the person about that. */
   allowed: boolean;
@@ -640,8 +640,8 @@ export const api = {
   saverRemove: () => invoke<void>("saver_remove"),
   /** What Noon reads the web and works in apps with. */
   reachState: () => invoke<ReachState>("reach_state"),
-  /** Begins to download what is missing of it, and says whether something is. */
-  reachGet: () => invoke<boolean>("reach_get"),
+  /** Begins to get ready what is missing of it. */
+  reachGet: () => invoke<void>("reach_get"),
   /** That is over, well or not. */
   onReach: (handle: () => void) => listen("reach", handle),
   /** Opens the page of a Mac's settings where the person lets Noon work in apps. */

@@ -1,3 +1,5 @@
 /target
 /.superpowers
 node_modules/
+/app/src-tauri/tools/*
+!/app/src-tauri/tools/LICENSES.md
