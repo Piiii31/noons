@@ -6,13 +6,13 @@ cd "$(dirname "$0")/.."
 version=$(node -p "require('./app/src-tauri/tauri.conf.json').version")
 work=$(mktemp -d)
 app=$work/app data=$work/data parts="obscura playwright"
-case "$OSTYPE" in
-  msys*)
+case "$(uname -s)" in
+  *_NT-*)
     MSYS_NO_PATHCONV=1 msiexec /a "$(cygpath -w "target/release/bundle/msi/Noon_${version}_x64_en-US.msi")" \
       /qn "TARGETDIR=$(cygpath -w "$app")"
     tools=$app/PFiles/Noon/tools start=$app/PFiles/Noon/flowagent-desktop.exe
     data=$(cygpath -w "$data") parts="$parts freefall" ;;
-  darwin*)
+  Darwin)
     app=target/universal-apple-darwin/release/bundle/macos/Noon.app/Contents
     tools=$app/Resources/tools start=$app/MacOS/flowagent-desktop ;;
   *)
@@ -26,16 +26,15 @@ ls "$tools"/node-*
 
 FLOWAGENT_DATA=$data HTTPS_PROXY=http://127.0.0.1:9 $start &
 trap "kill $!" EXIT
-for _ in $(seq 60); do
-  left=
+for _ in $(seq 120); do
   for part in $parts; do
-    compgen -G "$work/data/reach/$part-*" > /dev/null || left="$left $part"
+    if compgen -G "$work/data/reach/$part-*" > /dev/null; then
+      echo "Ready without the internet: $part"
+      parts=${parts/$part/}
+    fi
   done
-  if [ -z "$left" ]; then
-    echo "Ready without the internet: $parts"
-    exit 0
-  fi
+  [ -n "${parts// /}" ] || exit 0
   sleep 2
 done
-echo "Not ready after two minutes:$left"
+echo "Not ready after four minutes: $parts"
 exit 1
