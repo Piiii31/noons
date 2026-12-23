@@ -27,11 +27,12 @@ pictures.
 While it loads, a small window with the logo sits in the middle of the screen;
 then Noon takes its place, at full size.
 
-It opens on **Home**: a box where you type what the flow should do, a short setup
-list (a model that works, a working folder, your first run, and GitHub if you
-want it), four ways to start, your favorite flows, recent runs and templates.
+It opens on **New**: a chat where you say what you want done. Above it you see
+whether a model is ready and which folder it works in, and the buttons **New
+flow**, **Create with AI** and **Open a file**. Your chats are kept at the left,
+under **Recent**.
 
-The first time, Home also shows a **Connect a model** card with every model you
+The first time, it also shows a **Connect a model** card with every model you
 can use: Claude Code, Gemini and Codex (programs with their own sign-in), Ollama, LM Studio or another server on this computer, or a key for
 OpenAI, the Anthropic API, OpenRouter, DeepSeek, Groq or Mistral. Press one and
 it opens its own steps: install it, sign in, or paste a key, then **Test**.
@@ -41,7 +42,7 @@ computer, is enough to start.
 
 In the app you can:
 
-- press **Check my setup** on Home to see what works and what needs you: Claude
+- press **Check my setup** on **New** to see what works and what needs you: Claude
   Code, your folder, other models, GitHub, and the connectors and programs of the
   open flow. Each line that needs you has a button that goes to the fix. It only
   looks, so it costs nothing;
@@ -88,7 +89,7 @@ In the app you can:
 - add another flow into the open one, either as steps you join yourself or as
   **one step**: a single card with the flow inside, which you connect like any
   other. Double-click it to see or change its steps;
-- star a flow to keep it under **Favorites**, on Home and in the list of steps;
+- star a flow to keep it under **Favorites**, on **Flows** and in the list of steps;
 - give the canvas the room: the menu at the left folds down to its pictures (the
   button at its foot, and it stays as you left it), the list of steps folds away,
   and so does the panel at the right, which can be dragged wider or narrower. It
@@ -123,9 +124,8 @@ In the app you can:
   twice. Changing an input, a permission, a connector or the folder runs every
   step again, and changes to the files in the folder are not noticed, so use
   **Run again** when they matter;
-- see your latest runs in the sidebar under **Recent**, and press **See all** (or
-  View, then Runs) to search and filter every past run, give one a name and a
-  note, and delete one, several or all of them;
+- open **Runs** to search and filter every past run, give one a name and a note,
+  and delete one, several or all of them;
 - find the flows you saved or opened under **Flows**: open one, search them, or
   take one off the list (the file stays on disk);
 - answer a question that wants a picture, a PDF, a file or a folder by dropping it
@@ -187,7 +187,7 @@ back the next time.
 ## Bring in n8n workflows
 
 Noon reads n8n workflow files. Drop a `.json` file, or several, on the
-window, or copy a workflow in n8n and paste it on Home. Each one becomes a flow
+window, or copy a workflow in n8n and paste it on **New**. Each one becomes a flow
 you can read, change and run.
 
 - **Open.** Free and quick, with no model. A report says, node by node, what was
@@ -390,8 +390,8 @@ reached over `https`, except on your own computer.
 
 Not yet tried for real: Gemini CLI and Codex CLI (written from their
 documentation and tested against stand-in programs), the installers (only on
-Windows, and never run for real in tests), any provider's live service (tested
-against a fake server, so a real OpenRouter key was never used here), the Remote
+Windows, and never run for real in tests), any provider's live service except
+OpenRouter's free models (the others are tested against a fake server), the Remote
 Control feature, adding a second Claude account (the window was only tried with a
 stand-in that pretends to sign in), and a model that returns a picture or a video inside its reply
 (only files a step saves are shown). Please open an issue if a provider does not
@@ -418,7 +418,7 @@ that could run (an `.exe`, a script) is never opened, only shown in its folder.
 Names and cells are always shown as plain text, never as markup. Large files are
 cut off with a note. Nothing is uploaded.
 
-To make a flow that produces pictures, say so in the box on Home. The planner picks
+To make a flow that produces pictures, say so in the box on **New**. The planner picks
 a model, connector or program that can make one, and the last step saves the file
 and says where.
 

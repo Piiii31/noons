@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Piiii31/noons/releases"><img alt="Beta v0.3" src="https://img.shields.io/badge/beta-v0.3-9BEA52?style=flat-square&labelColor=24262B"></a>
+  <a href="https://github.com/Piiii31/noons/releases"><img alt="Status: beta" src="https://img.shields.io/badge/status-beta-9BEA52?style=flat-square&labelColor=24262B"></a>
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-FE3494?style=flat-square&labelColor=24262B"></a>
   <img alt="Windows tested" src="https://img.shields.io/badge/tested%20on-Windows-9BEA52?style=flat-square&labelColor=24262B">
   <img alt="Rust and React, on Tauri" src="https://img.shields.io/badge/Rust%20%2B%20React-Tauri-FE3494?style=flat-square&labelColor=24262B">
@@ -18,7 +18,8 @@
 <p align="center">
   <sub>The whole tour, with captions (1 min 57 s):
   <a href="https://github.com/Piiii31/noons/releases/download/v0.3.0/Noon-tour.mp4">Noon-tour.mp4</a>.
-  Recorded on Windows. Every screen is the real app; the runs use a stand-in program in place of Claude, so they cost nothing.</sub>
+  Recorded with v0.3 on Windows, so some screens look different now; the pictures below are new.
+  Every screen is the real app. In the video a stand-in program takes the place of Claude, so its runs cost nothing.</sub>
 </p>
 
 Noon turns a job you would hand to an AI into a **flow**: a few steps you can
@@ -40,10 +41,19 @@ it tomorrow, or give it to a colleague. A flow is the job written down:
 
 ## Get it
 
-**Status: beta (v0.3), tried on Windows only.** Download the installer for your
-system from [Releases](https://github.com/Piiii31/noons/releases): `.exe` or
-`.msi` for Windows, `.dmg` for macOS, `.AppImage`, `.deb` or `.rpm` for Linux. The
-macOS and Linux ones are built by CI, but nobody has used them yet.
+**Status: beta.** Download the installer for your system from
+[Releases](https://github.com/Piiii31/noons/releases): `.exe` or `.msi` for
+Windows, `.dmg` for macOS, `.AppImage`, `.deb` or `.rpm` for Linux. The newest
+version is at the top.
+
+Noon has been used by hand on Windows only. The automatic tests of every version
+run on Windows, macOS and Linux, but nobody has told us yet how the macOS and
+Linux installers do.
+
+> **On Linux, use v0.6.1 or newer.** In v0.2.0 to v0.6.0, when a model that Noon
+> runs itself (such as OpenRouter or Ollama) started a command that took too
+> long, stopping it could close all your open programs, for example on
+> Ubuntu 24.04. Windows and macOS were not affected.
 
 Or build it yourself. You need [Rust](https://rustup.rs) and
 [Node.js](https://nodejs.org) 22 or newer:
@@ -59,38 +69,42 @@ npm run tauri build     # or make installers, in target/release/bundle
 On Linux, Tauri also needs `libwebkit2gtk-4.1-dev`, `libappindicator3-dev`,
 `librsvg2-dev` and `patchelf`.
 
-Noon was called FlowAgent before v0.3. The repository, the `flowagent` command
-and the `~/FlowAgent` folder keep that name, so nothing you saved is lost.
+Noon was called FlowAgent before v0.3. The `flowagent` command and the
+`~/FlowAgent` folder keep that name, so nothing you saved is lost.
 
 ## A minute to your first flow
 
-1. **Connect a model.** The first time, Home shows a **Connect a model** card
-   with every model you can use. Pick one and follow its steps. You do not need
-   Claude Code: a free [OpenRouter](https://openrouter.ai) key, or
+1. **Connect a model.** The first time, the page **New** shows a **Connect a
+   model** card with every model you can use. Pick one and follow its steps. You
+   do not need Claude Code: a free [OpenRouter](https://openrouter.ai) key, or
    [Ollama](https://ollama.com) on your computer, is enough.
-2. **Say what you want.** Type it in the box on Home, or start from a template
-   or a file. Noon plans the steps; nothing runs yet.
-3. **Check, then run.** Press **Check my setup**, tick **Try it small first** for
-   a cheap copy, then press **Run flow**. When a flow needs a picture, a PDF or a
-   file, you drop it on the box instead of typing a path. The answers and their
-   cost are kept: your latest runs show in the sidebar under **Recent**, and the
-   flows you saved wait under **Flows**.
+2. **Say what you want.** Type it in the box on **New**. Noon draws the flow in
+   the chat. Press **Preview and change** to rewrite, add or remove steps.
+   Nothing is saved or run until you press **Allow**. You can also start from a
+   template, a file, or an empty canvas.
+3. **Run it.** Press **Run flow**, and tick **Try it small first** for a cheap
+   copy. When a flow needs a picture, a PDF or a file, you drop it on the box
+   instead of typing a path. Your chats are kept under **Recent**, the flows
+   you saved under **Flows**, and every answer with its cost under **Runs**.
 
-Press F1 in the app for a short guide to the screen you are on.
+Press **Check my setup** on **New** to see what works and what still needs you.
+Press F1 for a short guide to the screen you are on.
 
-![Home: say what you want, or start from a template, with recent runs below](docs/images/home.png)
+![The page New: a card to connect a model, and the chat where you say what you want](docs/images/home.png)
 
 ## What you get
 
 **Make flows**
 
-- **Visual flows.** Join steps on a canvas, or say what you want and let an AI plan them.
+- **One chat that builds and runs them.** Say the job. Noon draws the flow, you
+  change it or send it back with comments, and it is saved or run only after your
+  yes. One chat can look after several flows, and give a big job to many small
+  helpers.
+- **Visual flows.** Join steps on a canvas yourself, or let an AI plan them.
 - **One file per flow.** Plain markdown: easy to read, review and share. Every
   flow you save or open is listed under **Flows**.
-- **A familiar top bar.** File, Edit, View, Run and Help sit at the top of the
-  window, as in a code editor, and the sidebar folds with one button beside the name.
-- **Templates and a chat panel.** Ask Claude to explain a flow or change it, and
-  see exactly what it would add or remove before you press **Apply changes**.
+- **Templates and a chat beside the canvas.** Ask an AI to explain a flow or change
+  it, and see exactly what it would add or remove before you press **Apply changes**.
 - **Bring in n8n workflows.** Drop an n8n `.json` file and it opens as a flow, with
   the services it needs shown as connectors.
 - **An Output step, and steps an AI invents.** Add **Output** to see the result as
@@ -98,21 +112,27 @@ Press F1 in the app for a short guide to the screen you are on.
   can make a new step card with its own name and picture. The card travels inside
   the flow file, and whoever opens the flow can add it to their own list.
 
+![A chat in which Noon suggests a flow of four steps, drawn as a canvas, and waits for Allow or Deny](docs/images/chat.png)
+
 **Run them on any model**
 
-- **Any model, any step.** Claude Code, Gemini CLI, Codex CLI, Ollama,
-  LM Studio, or a key for OpenAI, Anthropic, OpenRouter, DeepSeek, Groq or
-  Mistral. Give each step the model that suits it, with prices shown.
+- **Any model, any step.** Give each step the model that suits it, with prices shown.
+- **Every model can do the work.** Local and free ones too: they read and change
+  files, run commands, build flows and run them, and ask you first. Small models
+  make more mistakes, so read what they made.
 - **Free or paid, your choice.** Say once that steps may use only free models,
   only paid ones, or any. When a plan or the chat picks a model for a step, it
   looks through the models you connected and picks the best one that fits.
+- **A model that stops does not stop you.** When one fails or reaches its limit, the
+  chat can go on with another you connected. It asks before it uses a paid one,
+  and before your words leave your computer.
 - **Several accounts.** More than one key for a company? Switch when one hits its limit.
-- **Connectors and skills.** Add MCP servers (GitHub, Linear, Stripe…) and skills
-  to a step. A flow can also name a public program from GitHub for a job; you see
-  it and its setup first, and nothing downloads until you say.
 
 **Trust them**
 
+- **You choose how much it does alone.** Four modes: **Manual** asks before each
+  change, **Accept edits** lets it change files, **Plan** shows a plan first, and
+  **Auto** goes ahead with what is safe.
 - **Limits that do not lose work.** A limit pauses the run. Wait and carry on, try
   again, switch account or model, or stop.
 - **Spending stops.** A live meter, a warning near the limit, and a pause that
@@ -122,29 +142,47 @@ Press F1 in the app for a short guide to the screen you are on.
 
 **Keep going**
 
-- **Schedules.** Run a flow every morning, week or few hours.
+- **Schedules.** Run a flow every morning, week or few hours, after another flow,
+  or when a file arrives in a folder.
 - **Run history.** Every answer and its cost, on your computer. Rerun from the
   step that failed; finished steps are not paid for twice.
 - **Results that look like results.** A picture, a sound or a table is shown as one.
 
-![A flow on the canvas, with its step open on the right](docs/images/app.png)
+![A finished run: every step is done, the answer is below the canvas, and it cost under one cent](docs/images/app.png)
+
+## Tools a flow can use
+
+The chat looks for what a job needs, shows you what it found, and adds it only
+after your yes.
+
+| Tool | What it does |
+|---|---|
+| **Files and commands** | Reads and changes files in the folder you chose, and runs commands |
+| **Web search** | Claude, Gemini and Codex search on their own. For every other model, save a free [Tavily](https://tavily.com) key |
+| **Connectors** (MCP servers) | GitHub, Linear, Stripe, Sentry, Context7 and a separate browser are ready to add. Any other one works too |
+| **Skills** | Found on GitHub from inside Noon. You can read every file before you install one |
+| **Programs from GitHub** | A flow can name a public program for a job. You see it and its setup first, and nothing downloads until you say |
+| **Other flows** | A whole flow can be one step of another |
+| **Token saver** | Microsoft's [TokenEconomizer](https://github.com/microsoft/TokenEconomizer) makes long tool results shorter. Off until you turn it on |
+| **Voice** | Speak instead of typing, on Windows |
 
 ## Any model
 
 | | How it signs in | Cost |
 |---|---|---|
 | **Claude Code** | your Claude account, no key | your Claude plan |
-| **Gemini CLI**, **Codex CLI** | their own sign-in | their plans |
+| **Codex CLI** | its own sign-in | your plan there |
+| **Gemini CLI** | a Google AI Studio key | free models, or by the token |
 | **Ollama**, **LM Studio**, any local server | nothing to sign in to | free, nothing leaves your computer |
 | **OpenAI**, **Anthropic API**, **OpenRouter**, **DeepSeek**, **Groq**, **Mistral** | a key, kept in your system keychain | by the token (OpenRouter has free models) |
 | **Any other service that speaks the OpenAI way**, added by you | its address and a key | what its own list says |
 
-![The model list of a step: Claude, Gemini, Codex, OpenAI and OpenRouter models with their prices](docs/images/models.png)
+![The window where you choose a model: what each one costs, reads and writes, with a star for your favorites](docs/images/models.png)
 
-> Claude steps are the best tried. The other models are written from their
-> documentation and tested against stand-in programs and a fake server, not real
-> installs, so please [open an issue](https://github.com/Piiii31/noons/issues)
-> if one does not behave.
+> Claude is the best tried, and free models on OpenRouter were tried for real. The
+> others are written from their documentation and tested against stand-in programs
+> and a fake server, not real installs, so please
+> [open an issue](https://github.com/Piiii31/noons/issues) if one does not behave.
 
 ## How it works
 
@@ -183,10 +221,10 @@ the [guide](docs/GUIDE.md#safety).
 
 Ideas we would like help with. None is promised.
 
-- Using it on macOS and Linux. The installers are built there, but nobody has
-  tried them yet.
-- Trying the other-model support against real installs of Gemini CLI, Codex CLI
-  and local servers, and fixing what that shows.
+- Reading web pages, and working in the apps on your computer. This is being built now.
+- Using it on macOS and Linux. The installers are built there, but we have not
+  heard from anybody who tried them.
+- Trying Gemini CLI, Codex CLI and local servers for real, and fixing what that shows.
 - More example flows.
 
 ## Contributing
