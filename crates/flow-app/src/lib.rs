@@ -99,7 +99,7 @@ pub use hub::{global_skills, project_skills, web_hub};
 pub use job_steps::{JobStep, StepState};
 pub use learned::{record_written, written_by_mission};
 pub use library::{Library, SavedFlow};
-pub use links::{is_claude_link, is_github_link};
+pub use links::is_claude_link;
 pub use models::{reading_choices, reading_model, ModelList, ReadingChoices};
 pub use offered::Offered;
 pub use pack::{pack, read_brought, receive, BuiltFile, Pack, PackChoices, Received, Written};

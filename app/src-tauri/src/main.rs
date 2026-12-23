@@ -284,7 +284,6 @@ fn main() -> ExitCode {
             commands::trigger_list,
             commands::trigger_add,
             commands::trigger_remove,
-            commands::open_github_link,
             commands::search_skills,
             commands::repo_skills,
             commands::review_skills,

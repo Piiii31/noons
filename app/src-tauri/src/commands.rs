@@ -9,6 +9,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use flow_app::carry;
 use flow_app::chooser::{self, Fallback, Job, Lists, Wishes};
+use flow_app::is_claude_link;
 use flow_app::n8n;
 use flow_app::providers::{
     self, catalog_of, chat_for, clean_address, engine_for, models_of, ready_for_plans,
@@ -35,7 +36,6 @@ use flow_app::{
 use flow_app::{add_found_skill, Candidate, Discovery, Looked, OnHub};
 use flow_app::{every_model, find_python, offered_now, update, AnyEngine, Saver};
 use flow_app::{find_skills, skill_steps, Need, Reader, Search};
-use flow_app::{is_claude_link, is_github_link};
 use flow_app::{pack, read_brought, read_shared, receive, record_written, written_by_mission};
 use flow_app::{reading_choices, reading_model, ModelList, ReadingChoices};
 use flow_app::{sign_in, Profile, Profiles, ProviderAccount, ProviderAccounts, OWN_ACCOUNT};
@@ -1337,15 +1337,6 @@ pub async fn review_skills(
     paths: Vec<String>,
 ) -> Answer<Review> {
     review(&web_hub(), &repo, git_ref.as_deref(), &paths).await
-}
-
-/// Opens a page on GitHub, such as that of a program. Nothing else.
-#[tauri::command]
-pub fn open_github_link(app: AppHandle, url: String) -> Answer<()> {
-    if !is_github_link(&url) {
-        return Err("Noon opens only pages on GitHub.".into());
-    }
-    app.opener().open_url(url, None::<&str>).map_err(say)
 }
 
 /// A project's skills folder, or the user's own.

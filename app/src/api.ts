@@ -738,7 +738,6 @@ export const api = {
 
   /** Saves the flow of an approved plan that no card asked about. */
   chatApprovePlan: (folder: string, file: string) => invoke<string>("chat_approve_plan", { folder, file }),
-  openGithubLink: (url: string) => invoke<void>("open_github_link", { url }),
   searchSkills: (query: string) =>
     invoke<{ repos: RepoHit[]; official: string[] }>("search_skills", { query }),
   repoSkills: (repo: string) => invoke<Listing>("repo_skills", { repo }),
