@@ -9,24 +9,17 @@ import { ProviderAccountsPanel } from "../ui/ProviderAccounts";
 import { Dialog } from "../ui/Dialog";
 import { Providers } from "../ui/Providers";
 import { NumberField } from "../ui/fields";
-import { AUTOMATIC_READER, ModelPicker } from "../ui/pickers";
-import { GithubConnect } from "../ui/GithubConnect";
-import { GithubMark } from "../ui/GithubMark";
 import {
   Bell,
   BellDuo,
   Cpu,
   Database,
   DatabaseDuo,
-  Globe,
-  GlobeDuo,
   Palette,
   PaletteDuo,
   Search,
   ShieldCheck,
   ShieldCheckDuo,
-  SlidersHorizontal,
-  SlidersHorizontalDuo,
   Trash2,
   Undo2,
   Users,
@@ -38,18 +31,15 @@ import { PageHead } from "../ui/kit/Page";
 import { SectionCard, SettingRow } from "../ui/kit/SectionCard";
 import { showToast } from "../ui/kit/toasts";
 import { findSettings, sectionName, SECTIONS, type Findable, type SectionId } from "../ui/settingsNav";
+import { SignIns } from "../ui/SignIns";
 import { SpentSoFar } from "../ui/SpentSoFar";
 import { ThemePicker } from "../ui/ThemePicker";
 import { TokenSaver } from "../ui/TokenSaver";
-import { WebAndApps } from "../ui/WebAndApps";
 
 interface Props {
   settings: Chosen;
-  /** Where steps work, chosen or not. */
-  folder: string;
   /** Answers, when it can, once the change is on disk. */
   onChange: (patch: Partial<Chosen>) => Promise<unknown> | void;
-  onPickFolder: () => void;
   /** What the app says about Claude Code. */
   claude: ReactNode;
   claudeState?: import("../flow/claude").ClaudeStatus | null;
@@ -83,19 +73,16 @@ function pointAt(section: HTMLElement, words: string) {
 
 const NAV_ICONS: Record<SectionId, ReactNode> = {
   appearance: <Palette size={16} aria-hidden="true" />,
-  defaults: <SlidersHorizontal size={16} aria-hidden="true" />,
   notifications: <Bell size={16} aria-hidden="true" />,
   providers: <Cpu size={16} aria-hidden="true" />,
-  web: <Globe size={16} aria-hidden="true" />,
   accounts: <Users size={16} aria-hidden="true" />,
   spending: <ShieldCheck size={16} aria-hidden="true" />,
-  github: <GithubMark size={15} />,
   advanced: <Database size={16} aria-hidden="true" />,
 };
 
 const icon = (Icon: IconType) => <Icon size={19} aria-hidden="true" />;
 
-export function Settings({ settings, folder, onChange, onPickFolder, claude, claudeState, onCheckClaude, onProviders, at, onArrived }: Props) {
+export function Settings({ settings, onChange, claude, claudeState, onCheckClaude, onProviders, at, onArrived }: Props) {
   const [version, setVersion] = useState("");
   const [asking, setAsking] = useState<"history" | "reset" | null>(null);
   // The added services as the app has them: the key list is read again when they change.
@@ -142,6 +129,10 @@ export function Settings({ settings, folder, onChange, onPickFolder, claude, cla
     open(at);
     onArrived?.();
   }, [at]);
+
+  /** A technical setting shows in developer mode, and to whoever changed it before. */
+  const technical = (name: "modelCost" | "council" | "councilHelpers") =>
+    settings.developerMode || settings[name] !== DEFAULTS[name];
 
   const searching = query.trim() !== "";
   const hits = findSettings(query);
@@ -279,71 +270,6 @@ export function Settings({ settings, folder, onChange, onPickFolder, claude, cla
           </SectionCard>
 
           <SectionCard
-            {...part("defaults")}
-            about="Where steps work, and what a new step starts with."
-            icon={icon(SlidersHorizontalDuo)}
-            tone="lime"
-          >
-            <SettingRow label="Working folder" hint="Steps read and write files here." stacked>
-              <div className="row">
-                <span className="mono selectable grow">{folder}</span>
-                <button type="button" className="btn btn-small" onClick={onPickFolder}>
-                  Change folder
-                </button>
-              </div>
-            </SettingRow>
-            <SettingRow
-              label="Model for new steps"
-              hint="Haiku is the cheapest of Claude's. Models of other providers work too, or search for one. A step can have its own."
-            >
-              <ModelPicker
-                label="Model for new steps"
-                unset={null}
-                value={settings.defaultModel ?? "sonnet"}
-                onChange={(defaultModel) => onChange({ defaultModel })}
-              />
-            </SettingRow>
-            <SettingRow
-              label="Model for searching skills"
-              hint="Searches, reads and judges the skills and programs found on GitHub. Left to Noon, it takes a free or cheap model you connected, and moves to the next one if that one does not answer."
-            >
-              <ModelPicker
-                label="Model for searching skills"
-                unset={AUTOMATIC_READER}
-                value={settings.readingModel ?? ""}
-                onChange={(readingModel) => onChange({ readingModel: readingModel || null })}
-              />
-            </SettingRow>
-            <SettingRow
-              label="Which models steps may use"
-              hint="When a plan or the chat picks a model for a step, it looks through the models you connected, such as OpenRouter's, for the best one that fits the job. Free models cost nothing but are slower and often cannot use tools. Paid ones are more reliable. This computer uses only Ollama or LM Studio, so flows work without internet."
-            >
-              <Segmented
-                label="Which models steps may use"
-                value={settings.modelCost}
-                options={COSTS}
-                onChange={(modelCost) => onChange({ modelCost })}
-              />
-            </SettingRow>
-            <Switch
-              label="Weigh big jobs with several models"
-              hint="For a job with many parts, a few of your models check what was found side by side, then one draws the flow for you to approve. It costs about 6 to 8 model calls each time."
-              checked={settings.council}
-              onChange={(council) => onChange({ council })}
-            />
-            {settings.council && (
-              <SettingRow label="How many weigh it" hint="More give more views, and cost more.">
-                <Segmented
-                  label="How many weigh it"
-                  value={String(settings.councilHelpers)}
-                  options={["2", "3", "4"].map((count) => ({ value: count, label: count }))}
-                  onChange={(count) => onChange({ councilHelpers: Number(count) })}
-                />
-              </SettingRow>
-            )}
-          </SectionCard>
-
-          <SectionCard
             {...part("notifications")}
             about="How you hear that a flow or a chat has ended, or needs you."
             icon={icon(BellDuo)}
@@ -375,15 +301,6 @@ export function Settings({ settings, folder, onChange, onPickFolder, claude, cla
                 onProviders?.(found);
               }}
             />
-          </SectionCard>
-
-          <SectionCard
-            {...part("web")}
-            about="A browser of Noon’s own. With it any model can read web pages, and shows where each fact came from."
-            icon={icon(GlobeDuo)}
-            tone="lime"
-          >
-            <WebAndApps control={settings} onControl={onChange} />
           </SectionCard>
 
           <SectionCard
@@ -420,6 +337,7 @@ export function Settings({ settings, folder, onChange, onPickFolder, claude, cla
                 ))}
               </select>
             </SettingRow>
+            <SignIns />
           </SectionCard>
 
           <SectionCard
@@ -471,15 +389,6 @@ export function Settings({ settings, folder, onChange, onPickFolder, claude, cla
           </SectionCard>
 
           <SectionCard
-            {...part("github")}
-            about="Only for publishing a flow as a link. Skills and programs are found without it."
-            icon={<GithubMark size={18} />}
-            tone="lime"
-          >
-            <GithubConnect />
-          </SectionCard>
-
-          <SectionCard
             {...part("advanced")}
             about="The technical side, and the files Noon keeps on this computer."
             icon={icon(DatabaseDuo)}
@@ -491,6 +400,37 @@ export function Settings({ settings, folder, onChange, onPickFolder, claude, cla
               checked={settings.developerMode}
               onChange={(developerMode) => onChange({ developerMode })}
             />
+            {technical("modelCost") && (
+              <SettingRow
+                label="Which models steps may use"
+                hint="Noon looks through the models you connected for the best one for each step. Free models cost nothing but are slower and often cannot use tools. This computer uses only Ollama or LM Studio, so flows work without internet."
+              >
+                <Segmented
+                  label="Which models steps may use"
+                  value={settings.modelCost}
+                  options={COSTS}
+                  onChange={(modelCost) => onChange({ modelCost })}
+                />
+              </SettingRow>
+            )}
+            {technical("council") && (
+              <Switch
+                label="Weigh big jobs with several models"
+                hint="For a job with many parts, a few of your models check what was found side by side, then one draws the flow for you to approve. It costs about 6 to 8 model calls each time."
+                checked={settings.council}
+                onChange={(council) => onChange({ council })}
+              />
+            )}
+            {settings.council && technical("councilHelpers") && (
+              <SettingRow label="How many weigh it" hint="At most. Noon takes as many as the job needs.">
+                <Segmented
+                  label="How many weigh it"
+                  value={String(settings.councilHelpers)}
+                  options={["2", "3", "4"].map((count) => ({ value: count, label: count }))}
+                  onChange={(count) => onChange({ councilHelpers: Number(count) })}
+                />
+              </SettingRow>
+            )}
             <SettingRow label="Data folder" hint="Where Noon keeps its files. They stay on this computer.">
               <button type="button" className="btn btn-small" onClick={() => api.openDataFolder().catch(say)}>
                 Open data folder
@@ -527,7 +467,7 @@ export function Settings({ settings, folder, onChange, onPickFolder, claude, cla
           about={
             asking === "history"
               ? "What past runs answered and cost will be gone. This cannot be undone."
-              : "Everything on this page goes back to how it came: appearance, working folder, models, spending limits, services you added and where your programs are. Your flows, skills, saved keys, accounts and run history stay."
+              : "What you chose goes back to how it came: appearance, working folder, models, spending limits, services you added and where your programs are. Your flows, skills, saved keys, accounts and run history stay."
           }
           onClose={() => setAsking(null)}
           actions={

@@ -407,7 +407,7 @@ pub fn readers(
             if let Some(usual) = usual.filter(|model| !model.is_empty()) {
                 return Ok(vec![usual.to_string()]);
             }
-            "Choose a model for searching skills in Settings, or install Claude Code."
+            "Choose a model for searching skills under Skills & tools, or install Claude Code."
         }
         ModelCost::Local => "No model on this computer is running to read skills. Start one.",
         ModelCost::Free => {
@@ -689,11 +689,8 @@ mod tests {
     fn claude(value: &str) -> flow_runner::ModelInfo {
         flow_runner::ModelInfo {
             value: value.into(),
-            resolved_model: None,
             display_name: value.into(),
-            description: String::new(),
-            disabled: false,
-            supports_effort: true,
+            ..Default::default()
         }
     }
 

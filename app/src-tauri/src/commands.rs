@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -21,20 +22,20 @@ use flow_app::tools::{
     Progress as Telling, ToolPick, ToolSearch, ToolState,
 };
 use flow_app::{
-    about_connector, account, available_skills, changed_flow, claude_settings_file, claude_status,
+    about_connector, available_skills, changed_flow, claude_settings_file, claude_status,
     claude_status_as, filled_connector, global_skills, install_reviewed, keep_connector,
     list_folder, list_repo, make_folder, newly_unlisted, parse_connector, pin_skills,
     project_skills, providers_named, read_claude_servers, read_flow, readiness, ready_connectors,
-    review, set_token, stored_token, templates, web_hub, works_offline, write_flow, Account, Added,
-    Api, Approved, Chat, ChatMessage, ChatUpdate, ClaudeStatus, ConnectorNote, CreateOptions,
-    Draft, Entry, Favorite, Favorites, History, Keychain, Library, Listing, NewSchedule, Pasted,
-    Pick, PlanTurn, PlanView, Planner, Readiness, Review, RunRecord, Runs, SavedFlow, Schedule,
-    Schedules, Settings, Shelf, Sink, Standby, StartRun, SystemScheduler, Trusted, Unlisted, When,
+    review, templates, web_hub, works_offline, write_flow, Added, Approved, Chat, ChatMessage,
+    ChatUpdate, ClaudeStatus, ConnectorNote, CreateOptions, Draft, Entry, Favorite, Favorites,
+    History, Keychain, Library, Listing, NewSchedule, Pasted, Pick, PlanTurn, PlanView, Planner,
+    Readiness, Review, RunRecord, Runs, SavedFlow, Schedule, Schedules, Settings, Shelf, Sink,
+    Standby, StartRun, SystemScheduler, Trusted, Unlisted, When,
 };
 use flow_app::{add_found_skill, Candidate, Discovery, Looked, OnHub};
-use flow_app::{choose_token, is_claude_link, is_github_link, publish_gist, Published, TOKEN_PAGE};
-use flow_app::{every_model, find_python, offered_now, AnyEngine, Saver};
+use flow_app::{every_model, find_python, offered_now, update, AnyEngine, Saver};
 use flow_app::{find_skills, skill_steps, Need, Reader, Search};
+use flow_app::{is_claude_link, is_github_link};
 use flow_app::{pack, read_brought, read_shared, receive, record_written, written_by_mission};
 use flow_app::{reading_choices, reading_model, ModelList, ReadingChoices};
 use flow_app::{sign_in, Profile, Profiles, ProviderAccount, ProviderAccounts, OWN_ACCOUNT};
@@ -127,51 +128,49 @@ pub fn conductor_for(
 /// How what Noon reads the web and works in apps with stands.
 #[derive(Serialize)]
 pub struct ReachState {
-    parts: Vec<reach::PartState>,
+    /// The names of the browsers that are here, the first choice first.
+    browsers: Vec<String>,
+    /// Why there is none yet, when Noon is getting one or could not.
+    waits: Option<String>,
     /// This computer lets Noon work in its apps. Only a Mac asks the person about that.
     allowed: bool,
-    /// Freefall is installed. `None` where there is none for this system.
-    freefall: Option<bool>,
 }
 
 #[tauri::command(async)]
 pub fn reach_state(state: State<'_, App>) -> ReachState {
+    let here = reach::engines(&state.data).into_iter();
     ReachState {
-        parts: reach::state(&state.data),
+        browsers: here.map(|one| one.name).collect(),
+        waits: reach::waits(),
         allowed: reach::allowed(),
-        freefall: cfg!(windows).then(|| reach::freefall().is_some()),
     }
+}
+
+/// Begins to download what is missing of it, and says whether something is. The window asks once
+/// it is up, and hears when that is over.
+#[tauri::command]
+pub async fn reach_get(app: AppHandle, state: State<'_, App>) -> Answer<bool> {
+    static BEGUN: AtomicBool = AtomicBool::new(false);
+    // A window that is loaded again asks again.
+    if BEGUN.swap(true, Ordering::Relaxed) {
+        return Ok(false);
+    }
+    let missing = reach::missing(&state.data).await;
+    let some = !missing.is_empty();
+    if some {
+        let data = state.data.clone();
+        tauri::async_runtime::spawn(async move {
+            reach::add_all(&data, missing).await;
+            let _ = app.emit(REACH_EVENT, ());
+        });
+    }
+    Ok(some)
 }
 
 /// Opens the page of a Mac's settings where the person lets Noon work in apps.
 #[tauri::command(async)]
 pub fn reach_ask_to_allow() {
     reach::ask_to_allow();
-}
-
-/// Adds one of the browsers. `install_stop` stops it.
-#[tauri::command]
-pub async fn reach_add(app: AppHandle, state: State<'_, App>, part: reach::Part) -> Answer<()> {
-    let (stop, _running) = state.installing.begin()?;
-    // Told only when the number that is shown changes.
-    let last = std::sync::atomic::AtomicU64::new(0);
-    let tell: reach::Progress = Arc::new(move |have, all| {
-        let percent = have * 100 / all.max(1);
-        if last.swap(percent, std::sync::atomic::Ordering::Relaxed) != percent {
-            let _ = app.emit(REACH_EVENT, percent);
-        }
-    });
-    state.reach.close().await;
-    reach::add(&state.data, part, tell, stop).await
-}
-
-#[tauri::command]
-pub async fn reach_remove(state: State<'_, App>, part: reach::Part) -> Answer<()> {
-    state.reach.close().await;
-    let data = state.data.clone();
-    tauri::async_runtime::spawn_blocking(move || reach::remove(&data, part))
-        .await
-        .map_err(say)?
 }
 
 /// The pages read and found in a chat, for the sources under its answers.
@@ -526,9 +525,6 @@ pub fn settings_save(state: State<'_, App>, settings: Settings) -> Answer<()> {
     state.runs.at_their_limit().clear_checks();
     state.lists.clear();
     state.conductor.forget_catalog();
-    // It asks the system, which must not hold up the window.
-    let data = state.data.clone();
-    std::thread::spawn(move || reach::follow(&data));
     Ok(())
 }
 
@@ -1343,81 +1339,7 @@ pub async fn review_skills(
     review(&web_hub(), &repo, git_ref.as_deref(), &paths).await
 }
 
-/// Where a GitHub token comes from. The token itself never goes to the window.
-#[derive(Serialize)]
-pub struct TokenState {
-    stored: bool,
-    environment: bool,
-}
-
-// The keychain can be slow to answer, so these two stay off the window's thread.
-#[tauri::command(async)]
-pub fn github_token_state() -> TokenState {
-    TokenState {
-        stored: stored_token().is_some(),
-        environment: std::env::var("GITHUB_TOKEN").is_ok_and(|token| !token.trim().is_empty()),
-    }
-}
-
-/// Keeps the token in the system keychain; an empty one removes it.
-#[tauri::command(async)]
-pub fn save_github_token(token: Option<String>) -> Answer<()> {
-    set_token(token.as_deref())
-}
-
-/// The token to use, from the environment or the keychain. It stays here.
-fn github_token() -> Option<String> {
-    choose_token(std::env::var("GITHUB_TOKEN").ok(), stored_token())
-}
-
-/// Whose token it is and what it may do, or `None` when there is no token.
-#[tauri::command(async)]
-pub fn github_account() -> Answer<Option<Account>> {
-    match github_token() {
-        Some(token) => account(&Api::default(), &token).map(Some),
-        None => Ok(None),
-    }
-}
-
-/// Puts the flow, as it is shared, in a Gist. The window asks only after the
-/// person has read the text and pressed Publish.
-#[tauri::command(async)]
-pub fn github_publish(flow: Flow, folder: String, public: bool) -> Answer<Published> {
-    let token = github_token().ok_or("Connect GitHub first: no token is saved.")?;
-    let shared = share_ready(flow, &folder)?;
-    // A key or a folder of this computer never goes to GitHub.
-    let checked = pack(
-        &shared.flow,
-        Path::new(&folder),
-        &[],
-        &PackChoices::default(),
-        home_folder().as_deref(),
-    )?;
-    if !checked.blocks.is_empty() {
-        return Err(format!("Not published: {}.", checked.blocks.join("; ")));
-    }
-    let about = &shared.flow.meta.description;
-    let description = match about.trim() {
-        "" => format!("{}, a Noon flow", shared.flow.meta.name),
-        text => format!("{text} (a Noon flow)"),
-    };
-    publish_gist(
-        &Api::default(),
-        &token,
-        &shared.flow.meta.name,
-        &shared.text,
-        &description,
-        public,
-    )
-}
-
-/// Opens GitHub's page for making a token, with everything filled in.
-#[tauri::command]
-pub fn open_token_page(app: AppHandle) -> Answer<()> {
-    app.opener().open_url(TOKEN_PAGE, None::<&str>).map_err(say)
-}
-
-/// Opens a page on GitHub, such as the Gist that was just made. Nothing else.
+/// Opens a page on GitHub, such as that of a program. Nothing else.
 #[tauri::command]
 pub fn open_github_link(app: AppHandle, url: String) -> Answer<()> {
     if !is_github_link(&url) {
@@ -1835,6 +1757,7 @@ pub async fn chat_send(app: AppHandle, state: State<'_, App>, message: ChatMessa
         .clone()
         .or_else(|| settings.default_model.clone());
     state.conductor.chatting_with(chat_with);
+    state.reach.without_apps(message.apps_off);
     // And whether a flow that searches the web can, on each of its steps.
     let other = stand_in(&settings, &claude);
     let searches = reach::search_of(&state.data).is_some();
@@ -1927,21 +1850,73 @@ pub async fn install_run(
 ) -> Answer<()> {
     use flow_app::install::{found, run, Have, Os};
     let (stop, _running) = state.installing.begin()?;
-    let said = app.clone();
-    let on_line: flow_app::install::Lines = Arc::new(move |line| {
-        // A closed window is not a reason to stop installing.
-        let _ = said.emit(
-            INSTALL_EVENT,
-            serde_json::json!({ "kind": kind, "line": line }),
-        );
-    });
-    run(kind, Os::current(), Have::now(), on_line, stop).await?;
+    run(
+        kind,
+        Os::current(),
+        Have::now(),
+        install_lines(app, kind),
+        stop,
+    )
+    .await?;
     match found(kind) {
         Some(_) => Ok(()),
         None => {
             Err("It finished, but Noon cannot find it yet. Close Noon and open it again.".into())
         }
     }
+}
+
+fn install_lines(app: AppHandle, kind: flow_app::install::Kind) -> flow_app::install::Lines {
+    Arc::new(move |line| {
+        // A closed window is not a reason to stop installing.
+        let _ = app.emit(
+            INSTALL_EVENT,
+            serde_json::json!({ "kind": kind, "line": line }),
+        );
+    })
+}
+
+/// The command line programs that are here, each with its version and its maker's newest.
+#[tauri::command]
+pub async fn program_versions(state: State<'_, App>) -> Answer<Vec<update::Program>> {
+    let settings = Settings::load(&state.data);
+    tauri::async_runtime::spawn_blocking(move || update::programs(&settings))
+        .await
+        .map_err(say)
+}
+
+/// The last versions of one of them, the newest first.
+#[tauri::command]
+pub async fn program_releases(
+    state: State<'_, App>,
+    kind: flow_app::install::Kind,
+) -> Answer<Vec<update::Release>> {
+    let settings = Settings::load(&state.data);
+    tauri::async_runtime::spawn_blocking(move || update::others(&settings, kind))
+        .await
+        .map_err(say)?
+}
+
+/// Brings one of them to a version, or to the newest. What it prints arrives as the lines of
+/// an install do, and `install_stop` stops it.
+#[tauri::command]
+pub async fn program_update(
+    app: AppHandle,
+    state: State<'_, App>,
+    kind: flow_app::install::Kind,
+    version: Option<String>,
+) -> Answer<String> {
+    // A program cannot be replaced safely while it works.
+    if state.runs.going() || state.chat.is_open() {
+        return Err("A chat or a flow is at work. Wait until it is done, then update.".into());
+    }
+    let (stop, _running) = state.installing.begin()?;
+    let settings = Settings::load(&state.data);
+    let done = update::update(&settings, kind, version, install_lines(app, kind), stop).await;
+    // Another version offers other models.
+    state.lists.clear();
+    state.conductor.forget_catalog();
+    done
 }
 
 /// Stops the install that is running.
@@ -1966,14 +1941,8 @@ pub fn install_page(app: AppHandle, kind: flow_app::install::Kind) -> Answer<()>
 /// Opens the resolved CLI in a terminal for interactive setup.
 #[tauri::command]
 pub fn install_sign_in(state: State<'_, App>, kind: flow_app::install::Kind) -> Answer<()> {
-    use flow_app::install::{sign_in_terminal, Kind, Os};
-    let provider = match kind {
-        Kind::Codex => Provider::Codex,
-        Kind::Gemini => Provider::Gemini,
-        Kind::Hermes => Provider::Hermes,
-        Kind::Agy => Provider::Antigravity,
-        _ => return Err("Choose a CLI to sign in.".into()),
-    };
+    use flow_app::install::{sign_in_terminal, Os};
+    let (provider, _) = update::program(kind)?;
     let program = Settings::load(&state.data).resolve_program(provider)?.path;
     let (shell, args) = sign_in_terminal(kind, Os::current(), &program.to_string_lossy())
         .ok_or("Open a terminal and run the program once to sign in.")?;
@@ -2342,6 +2311,10 @@ pub async fn provider_catalog(
     provider: String,
 ) -> Answer<Vec<flow_app::providers::ModelInfo>> {
     let provider = provider_named(&provider)?;
+    // Asking a program starts it, and one that runs cannot be replaced.
+    if provider.reach() == flow_runner::Reach::Program && state.installing.busy() {
+        return Err("A program is being updated. Its models are read after that.".into());
+    }
     let settings = Settings::load(&state.data);
     tauri::async_runtime::spawn_blocking(move || catalog_of(&settings, &Keychain, provider))
         .await

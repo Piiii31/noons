@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { api } from "../../api";
 import { sameFlow } from "../../flow/agent";
 import { MAKE_FLOW } from "../../flow/approve";
@@ -7,11 +7,11 @@ import { ago, money } from "../../flow/form";
 import type { FlowJob } from "../../flow/jobs";
 import { titleOf } from "../../flow/talks";
 import type { Flow } from "../../flow/types";
+import { EASE, still } from "../../motion";
 import type { Talk } from "../../useChat";
 import { Dialog } from "../Dialog";
 import type { SkillChoice } from "../Extras";
 import {
-  Check,
   ChevronDown,
   MessageSquare,
   MonitorSmartphone,
@@ -26,9 +26,7 @@ import { Menu, type MenuEntry } from "../kit/Menu";
 import { showToast } from "../kit/toasts";
 import { ConnectorCard, KeyCard, type ConnectorHand } from "./AskCards";
 import { ModelChooser } from "../pickers";
-import { modelName } from "../../flow/models";
 import { Composer } from "./Composer";
-import type { Place } from "./ThisComputer";
 import { Proposal } from "./Proposal";
 import { SuggestedAnswer } from "../draft/Suggested";
 import { SkillCard, type SkillHand } from "./SkillCard";
@@ -50,8 +48,8 @@ interface Props {
   talk: Talk;
   folder: string;
   defaultModel: string;
-  /** What the strip above the message box shows. */
-  place: Place;
+  /** The menu of the working folder, where the top of the window does not show it already. */
+  folderMenu?: ReactNode;
   /** Left out where there is no flow to talk about. */
   canvas?: CanvasHand;
   /** Skills and connectors where no flow is open, as on the New page. */
@@ -83,6 +81,21 @@ export function AgentPanel(props: Props) {
   /** Which question is on the screen. */
   const [asking, setAsking] = useState<"remote" | "forget" | "model" | null>(null);
 
+  const panel = useRef<HTMLElement>(null);
+  /** Where the box stands before anything is said: the first message brings it down from there. */
+  const stood = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    if (!home && stood.current === null) return;
+    const box = panel.current!.querySelector(".agent-composer")!;
+    const { top } = box.getBoundingClientRect();
+    const from = stood.current;
+    stood.current = home ? top : null;
+    if (home || still()) return;
+    box.animate([{ translate: `0 ${from! - top}px` }, {}], { duration: 360, easing: EASE });
+    for (const part of panel.current!.querySelectorAll(".agent-head, .agent-log"))
+      part.animate([{ opacity: 0 }, {}], { duration: 360, easing: "ease-in" });
+  });
+
   useEffect(() => {
     if (!folder) return;
     api.skillChoices(folder).then(setSkills, () => setSkills([]));
@@ -110,7 +123,8 @@ export function AgentPanel(props: Props) {
           id: one.id,
           label: one.title,
           hint: `${ago(one.at / 1000, Date.now())}${one.cost ? `, ${money(one.cost)}` : ""}`,
-          icon: one.id === chat.session ? <Check size={16} /> : <MessageSquare size={16} />,
+          icon: <MessageSquare size={16} />,
+          checked: one.id === chat.session,
           disabled: locked,
           run: () => talk.resume(one),
         })),
@@ -128,7 +142,7 @@ export function AgentPanel(props: Props) {
   const ideas = canvas?.flow.graph.nodes.length ? IDEAS.flow : IDEAS.blank;
 
   return (
-    <section className="agent" aria-label={who.name} data-home={home ? true : undefined}>
+    <section ref={panel} className="agent" aria-label={who.name} data-home={home ? true : undefined}>
       {!home && <header className="agent-head">
         <Menu
           trigger={
@@ -309,7 +323,7 @@ export function AgentPanel(props: Props) {
         defaultModel={defaultModel}
         canvas={canvas}
         skills={skills}
-        place={props.place}
+        folderMenu={props.folderMenu}
         onRemote={toggleRemote}
         onNew={() => !locked && talk.clear()}
       />
@@ -317,10 +331,9 @@ export function AgentPanel(props: Props) {
 
       {asking === "model" && (
         <ModelChooser
-          label="Model"
-          value={talk.options.model}
-          unset={`As in Settings (${modelName(defaultModel)})`}
-          standsFor={defaultModel}
+          label="Model of this chat"
+          value={talk.options.model || defaultModel}
+          unset={null}
           reads
           onChange={(next) => talk.change({ model: next })}
           onClose={() => setAsking(null)}

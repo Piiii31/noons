@@ -21,6 +21,7 @@ import { ProviderArt } from "./brand";
 import { InstallDialog } from "./InstallDialog";
 import { CircleAlert, CircleCheck, CircleDashed, Download, KeyRound, LoaderCircle, Play, Plus, Search, Trash2, X } from "./icons";
 import { showToast } from "./kit/toasts";
+import { Updates } from "./Updates";
 
 export interface CardActions {
   location?: ReactNode;
@@ -722,6 +723,7 @@ export function Providers(props: {
   const { settings, onChange } = props;
   const [statuses, setStatuses] = useState<ProviderStatus[] | null>(null);
   const [installing, setInstalling] = useState<InstallKind | null>(null);
+  const [updating, setUpdating] = useState(false);
 
   const request = useRef(0);
   const [lists, setLists] = useState<Record<string, string[]>>({});
@@ -747,9 +749,9 @@ export function Providers(props: {
     }, say);
     if (id === request.current) setChecking(false);
   };
+  // Leaving the page does not stop it: the app has to hear what was found after a change.
   useEffect(() => {
     void load();
-    return () => { ++request.current; };
   }, []);
 
   const choose = async (id: string, what: "file" | "folder" | "auto" | "refresh") => {
@@ -787,6 +789,9 @@ export function Providers(props: {
           <button key={what} type="button" className="btn btn-small" onClick={() => void choose(id, what).catch(say)}>
             {{folder:"Choose folder", file:"Choose file", auto:"Detect automatically", refresh:"Refresh"}[what]}
           </button>)}
+        {status?.installed && (
+          <button type="button" className="btn btn-small" onClick={() => setUpdating(true)}>Update or change version</button>
+        )}
       </div>
       {status?.installed && !!models?.length && (
         <CliCheck key={id + path + models.join(",")} provider={id} models={models} />
@@ -871,6 +876,11 @@ export function Providers(props: {
         <button type="button" className="btn btn-small" disabled={checking} onClick={() => void load()}>
           {checking ? "Checking programs…" : "Refresh programs and models"}
         </button>
+        {statuses?.some((one) => one.installed) && (
+          <button type="button" className="btn btn-small" onClick={() => setUpdating(true)}>
+            Update or change versions
+          </button>
+        )}
       </div>
       <ProviderList
         statuses={shown ?? null}
@@ -889,6 +899,7 @@ export function Providers(props: {
           onClose={() => setInstalling(null)}
         />
       )}
+      {updating && <Updates onChanged={() => void load()} onClose={() => setUpdating(false)} />}
     </>
   );
 }

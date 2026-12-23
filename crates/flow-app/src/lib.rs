@@ -20,7 +20,6 @@ mod earlier;
 mod favorites;
 mod files;
 mod finder;
-mod github;
 mod graphify;
 mod history;
 mod hub;
@@ -59,9 +58,9 @@ mod store;
 mod system;
 mod takeover;
 mod templates;
-mod token;
 pub mod tools;
 mod triggers;
+pub mod update;
 
 pub use builtin::{builtin_plugin, handbook, is_builtin_skill};
 pub use chat::{Chat, ChatError, ChatMessage, ChatUpdate, Earlier, Standby};
@@ -92,10 +91,6 @@ pub use finder::{add_skills, find_skills, skill_steps, Candidate, Pick, Reader, 
 pub use flow_agent::AnyEngine;
 /// What the web is searched with, when the person has a key for it.
 pub use flow_agent::Search as WebSearch;
-pub use github::{
-    account, gist_file_name, is_github_link, publish_gist, Account, Api, GitHub, Published, Reply,
-    TOKEN_PAGE,
-};
 pub use history::{
     HelperRecord, History, NewRun, NodeRecord, NodeStatus, Recorder, RunRecord, RunStatus, Trigger,
     KEPT_RUNS,
@@ -104,7 +99,7 @@ pub use hub::{global_skills, project_skills, web_hub};
 pub use job_steps::{JobStep, StepState};
 pub use learned::{record_written, written_by_mission};
 pub use library::{Library, SavedFlow};
-pub use links::is_claude_link;
+pub use links::{is_claude_link, is_github_link};
 pub use models::{reading_choices, reading_model, ModelList, ReadingChoices};
 pub use offered::Offered;
 pub use pack::{pack, read_brought, receive, BuiltFile, Pack, PackChoices, Received, Written};
@@ -131,5 +126,4 @@ pub use system::{
 };
 pub use takeover::{every_model, offered_now, others_now, Others};
 pub use templates::{templates, Template};
-pub use token::{choose_token, clean_token, set_token, stored_token};
 pub use triggers::{FlowTrigger, NewTrigger, On, Start, TriggerError, Triggers, Watch};

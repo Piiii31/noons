@@ -1,16 +1,14 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { DEFAULTS } from "../flow/settings";
+import { DEFAULTS, type Settings as Chosen } from "../flow/settings";
 import { FINDABLE, SECTIONS, type SectionId } from "../ui/settingsNav";
 import { Settings } from "./Settings";
 
-const page = (at?: SectionId) =>
+const page = (at?: SectionId, more: Partial<Chosen> = {}) =>
   renderToStaticMarkup(
     <Settings
-      settings={DEFAULTS}
-      folder="C:/work"
+      settings={{ ...DEFAULTS, ...more }}
       onChange={() => {}}
-      onPickFolder={() => {}}
       claude={null}
       onProviders={() => {}}
       at={at}
@@ -34,5 +32,13 @@ describe("the Settings page", () => {
       // Words that end a tag: the page finds a setting by the whole of its text.
       expect(html.slice(from, next === -1 ? undefined : next), `${section}: ${name}`).toContain(`>${under ?? name}</`);
     }
+  });
+
+  it("shows how steps pick models in developer mode, and to whoever changed it before", () => {
+    const rows = ["Which models steps may use", "Weigh big jobs with several models", "How many weigh it"];
+    const seen = (more: Partial<Chosen>) => rows.filter((row) => page("advanced", more).includes(row));
+    expect(seen({})).toEqual([]);
+    expect(seen({ developerMode: true })).toEqual(rows);
+    expect(seen({ modelCost: "free" })).toEqual(rows.slice(0, 1));
   });
 });

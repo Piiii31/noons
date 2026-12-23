@@ -214,7 +214,8 @@ fn about() {
                 { "value": "sonnet", "resolvedModel": "claude-sonnet-5-5",
                   "displayName": "Sonnet", "description": "For everyday work" },
                 { "value": "haiku", "resolvedModel": "claude-haiku-5-5",
-                  "displayName": "Haiku", "description": "Fastest", "supportsEffort": true },
+                  "displayName": "Haiku", "description": "Fastest", "supportsEffort": true,
+                  "supportedEffortLevels": ["low", "max"], "supportsThinkingOff": false },
             ],
         }),
     );

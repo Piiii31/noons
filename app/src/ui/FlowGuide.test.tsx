@@ -66,6 +66,7 @@ describe("the strip over a flow", () => {
         path={null}
         savedAt={null}
         folder={null}
+        model={null}
         share={[]}
         canShare
         canRun

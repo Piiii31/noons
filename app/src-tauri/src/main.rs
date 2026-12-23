@@ -4,6 +4,7 @@ mod commands;
 mod launch;
 mod overlay;
 mod startup;
+mod tray;
 mod voice;
 
 use std::path::PathBuf;
@@ -12,7 +13,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use flow_app::chooser::Lists;
-use flow_app::providers::forget_search_key;
+use flow_app::providers::{forget_github_token, forget_search_key};
 use flow_app::reach::Reach;
 use flow_app::{
     data_dir, others_now, run_scheduled, Chat, Keychain, ModelList, Planner, Resting, RunStatus,
@@ -87,17 +88,21 @@ fn main() -> ExitCode {
     let runs = Runs::default().standing_by(others).resting(resting.clone());
     // Made first, so that each check sees the data folder as the last run left it.
     let checks = startup::checks(&data);
-    // The password store can be slow to answer, and nothing waits for this.
-    std::thread::spawn(|| {
-        if let Err(why) = forget_search_key(&Keychain) {
-            eprintln!("the old search key could not be deleted: {why}");
-        }
-    });
+    // The password store can be slow to answer, and nothing waits for this. A Noon with a data
+    // folder of its own, as tests have, leaves what belongs to the other one.
+    if std::env::var_os("FLOWAGENT_DATA").is_none() {
+        std::thread::spawn(|| {
+            for gone in [forget_search_key(&Keychain), forget_github_token()] {
+                if let Err(why) = gone {
+                    eprintln!("an old key could not be deleted: {why}");
+                }
+            }
+        });
+    }
     // Nor for the apps of Linux, which are asked here to tell what is in them.
-    let apps = data.clone();
-    std::thread::spawn(move || flow_app::reach::follow(&apps));
+    std::thread::spawn(flow_app::reach::follow);
     let window = Arc::new(OnceLock::new());
-    commands::watch_folders(runs.clone(), data.clone());
+    let watched = (runs.clone(), data.clone());
     let reach = Arc::new(Reach::new(data.clone()));
     let conductor =
         commands::conductor_for(data.clone(), runs.clone(), window.clone(), reach.clone());
@@ -105,10 +110,21 @@ fn main() -> ExitCode {
     let bridge = tauri::async_runtime::block_on(flow_app::Bridge::start())
         .map_err(|e| eprintln!("the flow tools for Claude Code could not start: {e}"))
         .ok();
-    let built = tauri::Builder::default()
+    let mut builder = tauri::Builder::default();
+    // Starting Noon again brings the window of the one that runs to the front, and ends the new
+    // one. One with a data folder of its own, as tests have, may run beside it.
+    if std::env::var_os("FLOWAGENT_DATA").is_none() {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            launch::front(app);
+        }));
+    }
+    let built = builder
         .manage(launch::Launch::now())
         .setup(move |app| {
             let _ = window.set(app.handle().clone());
+            // Not before it is known that this is the only Noon: two would both run a flow.
+            commands::watch_folders(watched.0, watched.1);
+            tray::start(app.handle());
             launch::start_checks(app.handle(), checks);
             overlay::start(app.handle());
             let handle = app.handle().clone();
@@ -135,6 +151,10 @@ fn main() -> ExitCode {
                 if !window.state::<launch::Launch>().opened() =>
             {
                 window.app_handle().exit(0);
+            }
+            (launch::MAIN, tauri::WindowEvent::CloseRequested { api, .. }) => {
+                api.prevent_close();
+                tray::close(window.app_handle());
             }
             (launch::MAIN, tauri::WindowEvent::Focused(true)) => overlay::seen(window.app_handle()),
             // The windows over other programs, hidden or not, do not keep Noon running.
@@ -163,6 +183,8 @@ fn main() -> ExitCode {
         })
         .invoke_handler(tauri::generate_handler![
             launch::app_ready,
+            tray::unsaved,
+            tray::quit_noon,
             overlay::card_show,
             overlay::card_press,
             commands::default_folder,
@@ -208,8 +230,7 @@ fn main() -> ExitCode {
             commands::saver_remove,
             commands::reach_state,
             commands::reach_ask_to_allow,
-            commands::reach_add,
-            commands::reach_remove,
+            commands::reach_get,
             commands::reach_sign_ins,
             commands::reach_forget_sign_in,
             commands::chat_allows,
@@ -261,11 +282,6 @@ fn main() -> ExitCode {
             commands::trigger_list,
             commands::trigger_add,
             commands::trigger_remove,
-            commands::github_token_state,
-            commands::save_github_token,
-            commands::github_account,
-            commands::github_publish,
-            commands::open_token_page,
             commands::open_github_link,
             commands::search_skills,
             commands::repo_skills,
@@ -295,6 +311,9 @@ fn main() -> ExitCode {
             commands::install_plan,
             commands::install_run,
             commands::install_stop,
+            commands::program_versions,
+            commands::program_releases,
+            commands::program_update,
             commands::install_page,
             commands::install_sign_in,
             commands::provider_test,
@@ -313,6 +332,11 @@ fn main() -> ExitCode {
         }
     };
     app.run(|handle, event| {
+        // Pressing Noon in the Dock of a Mac.
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Reopen { .. } = event {
+            launch::front(handle);
+        }
         // Calls to Claude would outlive the window and go on spending.
         if !matches!(event, tauri::RunEvent::Exit) {
             return;

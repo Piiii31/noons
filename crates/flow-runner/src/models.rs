@@ -26,6 +26,11 @@ pub struct ModelInfo {
     pub description: String,
     pub disabled: bool,
     pub supports_effort: bool,
+    /// The thinking levels it takes, whether thinking can be off, and whether it runs in auto
+    /// mode. Older versions of Claude Code do not say.
+    pub supported_effort_levels: Vec<String>,
+    pub supports_thinking_off: Option<bool>,
+    pub supports_auto_mode: Option<bool>,
 }
 
 /// What to use when the list cannot be read.

@@ -1,20 +1,22 @@
-//! Getting the two browsers. Obscura is one download of a fixed version, checked before it is
-//! unpacked. Edge or Chrome is on the computer already: what drives it comes from npm, at the
-//! versions and checksums of the lock file that ships with Noon.
+//! Getting what Noon reads the web and works in apps with, by itself, after it has started. Obscura
+//! and Freefall are each one download of a fixed version, checked before it is unpacked. Edge or
+//! Chrome is on the computer already: what drives it comes from npm, at the versions and checksums
+//! of the lock file that ships with Noon. It runs in Node.js, which Noon gets a copy of where the
+//! computer has none.
 
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use flow_runner::locate;
-use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use super::browser::{Engine, Kind};
+use super::desktop;
 use crate::install::{run_command, Lines, Tool};
 
 const OBSCURA: &str = "obscura-0.2.9";
@@ -37,28 +39,37 @@ const DRIVER: &str = "playwright-0.0.88";
 const DRIVER_CLI: &str = "node_modules/@playwright/mcp/cli.js";
 const PACKAGE: &str = include_str!("../../reach/package.json");
 const LOCK: &str = include_str!("../../reach/package-lock.json");
-const NODE: u32 = 20;
+/// The oldest Node.js the driver runs in.
+const NODE_LEAST: u32 = 20;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+const NODE: &str = "node-v26.15.1";
+const NODE_PAGE: &str = "https://nodejs.org/dist/v26.15.1/";
+
+const FREEFALL: &str = "freefall-0.3.0";
+const FREEFALL_FILE: Pinned = (
+    "https://github.com/walidboulanouar/freefall/releases/download/v0.3.0/Freefall-windows-x64.msi",
+    30_965_847,
+    "3d8e58fe9de50db96f83176f8855cac56ed002b3a0c885660820832f03c96da9",
+);
+
+/// The name or address of a file, its size and its checksum.
+type Pinned = (&'static str, u64, &'static str);
+
+/// One of the things Noon downloads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Part {
     Obscura,
+    Node,
     Driver,
+    Freefall,
 }
 
-/// One of the two browsers, for the settings.
-#[derive(Debug, Clone, Serialize)]
-pub struct PartState {
-    pub part: Part,
-    /// The browser's name.
-    pub name: String,
-    pub ready: bool,
-    /// What has to be there first, in words. `None` when it can be added.
-    pub needs: Option<String>,
-}
+static WAITS: Mutex<Option<String>> = Mutex::new(None);
 
-/// Bytes so far, and how many there will be.
-pub type Progress = Arc<dyn Fn(u64, u64) + Send + Sync>;
+/// Why something is not here yet, while that is so.
+pub fn waits() -> Option<String> {
+    WAITS.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
 
 pub fn folder(data: &Path) -> PathBuf {
     data.join("reach")
@@ -66,7 +77,7 @@ pub fn folder(data: &Path) -> PathBuf {
 
 /// The archive of Obscura for a system and its chip, with its size and checksum as its release
 /// page gives them.
-fn obscura_for(system: &str, chip: &str) -> Option<(&'static str, u64, &'static str)> {
+fn obscura_for(system: &str, chip: &str) -> Option<Pinned> {
     Some(match (system, chip) {
         ("windows", "x86_64") => (
             "x86_64-windows.zip",
@@ -97,15 +108,73 @@ fn obscura_for(system: &str, chip: &str) -> Option<(&'static str, u64, &'static 
     })
 }
 
-fn obscura_here() -> Option<(&'static str, u64, &'static str)> {
+fn obscura_here() -> Option<Pinned> {
     obscura_for(std::env::consts::OS, std::env::consts::ARCH)
+}
+
+/// The same of Node.js, as its SHASUMS256.txt gives them.
+fn node_for(system: &str, chip: &str) -> Option<Pinned> {
+    Some(match (system, chip) {
+        ("windows", "x86_64") => (
+            "win-x64.zip",
+            41_382_715,
+            "d2547f11d5f9b9d227c73ae32ce7c47ea9acfdf1fe77421268909c5e0c37de1e",
+        ),
+        ("linux", "x86_64") => (
+            "linux-x64.tar.gz",
+            64_168_271,
+            "1866b4e5a0116e006cdffd40c32980429760613406df18fa5e8900efd0a662cd",
+        ),
+        ("linux", "aarch64") => (
+            "linux-arm64.tar.gz",
+            63_387_939,
+            "445cbe20f8dd106dabd470c81bcb0f7758684dac81dc2b68dffcb8af6de927b5",
+        ),
+        ("macos", "x86_64") => (
+            "darwin-x64.tar.gz",
+            60_010_689,
+            "e03baed9ebdf74d98987bff133984d3546458ace517fe6669c6e995ff0c61a32",
+        ),
+        ("macos", "aarch64") => (
+            "darwin-arm64.tar.gz",
+            58_495_756,
+            "61736b6519adcc3142aba5a7cffe0763cd750f96b58a27ea4c95f109d9fe6515",
+        ),
+        _ => return None,
+    })
+}
+
+fn node_here() -> Option<Pinned> {
+    node_for(std::env::consts::OS, std::env::consts::ARCH)
 }
 
 fn place(data: &Path, part: Part) -> PathBuf {
     folder(data).join(match part {
         Part::Obscura => OBSCURA,
+        Part::Node => NODE,
         Part::Driver => DRIVER,
+        Part::Freefall => FREEFALL,
     })
+}
+
+/// Noon's own copy of Node.js, when it has one: the program, and npm beside it.
+fn own_node(data: &Path) -> Option<(PathBuf, PathBuf)> {
+    let (archive, ..) = node_here()?;
+    let top = format!("{NODE}-{}", archive.split('.').next()?);
+    let top = place(data, Part::Node).join(top);
+    let (node, packages) = match cfg!(windows) {
+        true => ("node.exe", "node_modules"),
+        false => ("bin/node", "lib/node_modules"),
+    };
+    let npm = top.join(packages).join("npm/bin/npm-cli.js");
+    let node = top.join(node);
+    (node.is_file() && npm.is_file()).then_some((node, npm))
+}
+
+/// Noon's own copy of Freefall.
+pub(super) fn own_freefall(data: &Path) -> Option<PathBuf> {
+    let program = "PFiles64/Freefall/bin/freefall-windows.exe";
+    Some(place(data, Part::Freefall).join(program)).filter(|program| program.is_file())
 }
 
 /// The browser Playwright is to drive: its name, what Playwright calls it, and its program.
@@ -159,9 +228,12 @@ pub fn engines(data: &Path) -> Vec<Engine> {
         });
     }
     let cli = place(data, Part::Driver).join(DRIVER_CLI);
-    if let (true, Some(node), Some((name, channel, _))) =
-        (cli.is_file(), locate("node"), own_browser())
-    {
+    let node = || {
+        own_node(data)
+            .map(|(node, _)| node)
+            .or_else(|| locate("node"))
+    };
+    if let (true, Some(node), Some((name, channel, _))) = (cli.is_file(), node(), own_browser()) {
         all.push(Engine {
             name: name.into(),
             kind: Kind::Playwright,
@@ -177,35 +249,62 @@ pub fn engines(data: &Path) -> Vec<Engine> {
     all
 }
 
-/// How things stand, for the settings. It starts Node to ask its version.
-pub fn state(data: &Path) -> Vec<PartState> {
-    let ready = |kind| engines(data).iter().any(|engine| engine.kind == kind);
-    let browser = own_browser();
-    let driver = ready(Kind::Playwright);
-    let needs = match browser {
-        _ if driver => None,
-        None => Some("It needs Microsoft Edge or Google Chrome on this computer."),
-        Some(_) if node_version().is_none_or(|v| v < NODE) || Tool::Npm.find().is_none() => {
-            Some("It needs Node.js 20 or newer. Get it from nodejs.org, then come back here.")
+/// Deletes what is left of a download that Noon was closed in the middle of.
+// shortcut: the folder of an older version stays, delete it here once one of the versions changes.
+fn tidy(data: &Path) {
+    let left = fs::read_dir(folder(data)).into_iter().flatten().flatten();
+    for one in left.filter(|one| one.file_name().to_string_lossy().starts_with("adding-")) {
+        let _ = gone(&one.path());
+    }
+}
+
+/// What this computer can use and does not have, in the order to get it.
+pub async fn missing(data: &Path) -> Vec<Part> {
+    let data = data.to_path_buf();
+    let look = tokio::task::spawn_blocking(move || {
+        tidy(&data);
+        lacks(&data)
+    });
+    look.await.unwrap_or_default()
+}
+
+/// It can start Node.js, to ask its version.
+fn lacks(data: &Path) -> Vec<Part> {
+    let ready = engines(data);
+    let has = |kind| ready.iter().any(|engine| engine.kind == kind);
+    let mut all = Vec::new();
+    if !has(Kind::Obscura) && obscura_here().is_some() {
+        all.push(Part::Obscura);
+    }
+    if !has(Kind::Playwright) && own_browser().is_some() {
+        let new_enough = || node_version().is_some_and(|version| version >= NODE_LEAST);
+        if own_node(data).is_none() && !(new_enough() && Tool::Npm.find().is_some()) {
+            all.push(Part::Node);
         }
-        Some(_) => None,
-    };
-    vec![
-        PartState {
-            part: Part::Obscura,
-            name: "Obscura".into(),
-            ready: ready(Kind::Obscura),
-            needs: obscura_here()
-                .is_none()
-                .then(|| "It is not made for this computer.".into()),
-        },
-        PartState {
-            part: Part::Driver,
-            name: browser.map_or("Microsoft Edge", |(name, ..)| name).into(),
-            ready: driver,
-            needs: needs.map(String::from),
-        },
-    ]
+        if !place(data, Part::Driver).join(DRIVER_CLI).is_file() {
+            all.push(Part::Driver);
+        }
+    }
+    if cfg!(windows) && desktop::find(data).is_none() {
+        all.push(Part::Freefall);
+    }
+    all
+}
+
+/// Gets them, one after the other. What cannot be had now is missing the next time Noon starts.
+pub async fn add_all(data: &Path, parts: Vec<Part>) {
+    let say = |words: Option<String>| *WAITS.lock().unwrap_or_else(|e| e.into_inner()) = words;
+    say(Some("Noon is downloading it".into()));
+    let mut failed = None;
+    for part in parts {
+        if let Err(why) = add(data, part).await {
+            eprintln!("{part:?} could not be added: {why}");
+            failed.get_or_insert(format!(
+                "Noon could not download it and tries again at its next start. {why}"
+            ));
+        }
+    }
+    say(failed);
 }
 
 fn node_version() -> Option<u32> {
@@ -228,34 +327,36 @@ fn node_version() -> Option<u32> {
 }
 
 /// Adds one of them. Until the last step it is not there: what fails half-way leaves nothing.
-pub async fn add(
-    data: &Path,
-    part: Part,
-    tell: Progress,
-    stop: Arc<AtomicBool>,
-) -> Result<(), String> {
+async fn add(data: &Path, part: Part) -> Result<(), String> {
     let (home, to) = (folder(data), place(data, part));
     fs::create_dir_all(&home).map_err(|e| e.to_string())?;
     let new = tempfile::Builder::new()
         .prefix("adding-")
         .tempdir_in(&home)
         .map_err(|e| e.to_string())?;
-    match part {
-        Part::Obscura => {
-            let into = new.path().to_path_buf();
-            tokio::task::spawn_blocking(move || obscura_into(&into, &tell, &stop))
-                .await
-                .map_err(|e| e.to_string())??;
-        }
-        Part::Driver => driver_into(new.path(), stop).await?,
+    let into = new.path().to_path_buf();
+    if part == Part::Driver {
+        driver_into(&into, own_node(data)).await?;
+    } else {
+        tokio::task::spawn_blocking(move || match part {
+            Part::Obscura => obscura_into(&into),
+            Part::Node => node_into(&into),
+            _ => freefall_into(&into),
+        })
+        .await
+        .map_err(|e| e.to_string())??;
     }
-    remove(data, part)?;
-    fs::rename(new.path(), &to).map_err(|e| format!("It could not be put in its place: {e}"))
-}
-
-/// Deletes one of them. Its program must have been ended.
-pub fn remove(data: &Path, part: Part) -> Result<(), String> {
-    gone(&place(data, part))
+    gone(&to)?;
+    // A virus scanner can hold a new program for a moment.
+    let mut tries = 0;
+    while let Err(why) = fs::rename(new.path(), &to) {
+        if tries == 10 {
+            return Err(format!("It could not be put in its place: {why}"));
+        }
+        tries += 1;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    Ok(())
 }
 
 /// Deletes a folder that a program was only just using.
@@ -273,8 +374,8 @@ pub(super) fn gone(folder: &Path) -> Result<(), String> {
     }
 }
 
-fn obscura_into(folder: &Path, tell: &Progress, stop: &AtomicBool) -> Result<(), String> {
-    let (name, bytes, sha) = obscura_here().ok_or("Obscura is not made for this computer.")?;
+/// Downloads a file, as one that has no name, for as long as it is held.
+fn fetched(folder: &Path, url: &str, bytes: u64, sha: &str) -> Result<File, String> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .https_only(true)
         .timeout_connect(Some(Duration::from_secs(20)))
@@ -283,34 +384,80 @@ fn obscura_into(folder: &Path, tell: &Progress, stop: &AtomicBool) -> Result<(),
         .build()
         .into();
     let mut answer = agent
-        .get(format!("{OBSCURA_PAGE}{name}"))
+        .get(url)
         .call()
-        .map_err(|e| format!("Obscura could not be downloaded: {e}"))?;
-    let mut archive = tempfile::tempfile_in(folder).map_err(|e| e.to_string())?;
-    let from = answer.body_mut().as_reader();
-    keep_checked(from, &mut archive, bytes, sha, tell, stop)?;
+        .map_err(|e| format!("{url} could not be downloaded: {e}"))?;
+    let mut file = tempfile::tempfile_in(folder).map_err(|e| e.to_string())?;
+    keep_checked(answer.body_mut().as_reader(), &mut file, bytes, sha)?;
+    Ok(file)
+}
+
+fn obscura_into(folder: &Path) -> Result<(), String> {
+    let (name, bytes, sha) = obscura_here().ok_or("Obscura is not made for this computer.")?;
+    let archive = fetched(folder, &format!("{OBSCURA_PAGE}{name}"), bytes, sha)?;
     match name.ends_with(".zip") {
         true => unpack(archive, OBSCURA_FILES, folder),
         false => unpack_tar(archive, OBSCURA_FILES, folder),
     }
 }
 
+fn node_into(folder: &Path) -> Result<(), String> {
+    let (name, bytes, sha) = node_here().ok_or("Node.js is not made for this computer.")?;
+    let mut archive = fetched(folder, &format!("{NODE_PAGE}{NODE}-{name}"), bytes, sha)?;
+    match name.ends_with(".zip") {
+        true => zip::ZipArchive::new(archive)
+            .and_then(|mut zip| zip.extract(folder))
+            .map_err(|e| broken(&e)),
+        false => archive
+            .rewind()
+            .and_then(|()| tar::Archive::new(flate2::read::GzDecoder::new(archive)).unpack(folder))
+            .map_err(|e| broken(&e)),
+    }
+}
+
+/// Unpacks Freefall's installer. Nothing is installed by that, and Windows asks for nothing.
+fn freefall_into(folder: &Path) -> Result<(), String> {
+    let (url, bytes, sha) = FREEFALL_FILE;
+    let mut file = fetched(folder, url, bytes, sha)?;
+    // Beside what comes out of it: Windows puts a small installer of the same name there.
+    let (from, name) = (folder.join("from"), "freefall.msi");
+    let installer = from.join(name);
+    fs::create_dir(&from).map_err(|e| broken(&e))?;
+    file.rewind()
+        .and_then(|()| io::copy(&mut file, &mut File::create_new(&installer)?))
+        .map_err(|e| broken(&e))?;
+    drop(file);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let system = std::env::var_os("SystemRoot").unwrap_or(r"C:\Windows".into());
+        let mut command =
+            std::process::Command::new(Path::new(&system).join(r"System32\msiexec.exe"));
+        // It reads quotes in a way of its own.
+        command.raw_arg(format!(
+            "/a \"{}\" /qn TARGETDIR=\"{}\"",
+            installer.display(),
+            folder.display()
+        ));
+        let ended = command.status().map_err(|e| broken(&e))?;
+        if !ended.success() {
+            return Err(broken(&ended));
+        }
+    }
+    let _ = fs::remove_file(folder.join(name));
+    gone(&from)
+}
+
+fn broken(why: &dyn std::fmt::Display) -> String {
+    format!("The download could not be unpacked: {why}")
+}
+
 /// Copies exactly the file that is expected, or fails.
-fn keep_checked(
-    mut from: impl Read,
-    to: &mut File,
-    bytes: u64,
-    sha: &str,
-    tell: &Progress,
-    stop: &AtomicBool,
-) -> Result<(), String> {
+fn keep_checked(mut from: impl Read, to: &mut File, bytes: u64, sha: &str) -> Result<(), String> {
     let mut hash = Sha256::new();
     let mut have = 0;
     let mut part = vec![0; 256 * 1024];
     loop {
-        if stop.load(Ordering::Relaxed) {
-            return Err("Stopped. Nothing was added.".into());
-        }
         let read = from
             .read(&mut part)
             .map_err(|e| format!("The download broke off: {e}"))?;
@@ -324,7 +471,6 @@ fn keep_checked(
         hash.update(&part[..read]);
         to.write_all(&part[..read])
             .map_err(|e| format!("It could not be saved: {e}"))?;
-        tell(have, bytes);
     }
     let found: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
     if have != bytes || found != sha {
@@ -335,7 +481,6 @@ fn keep_checked(
 
 /// Takes these files, and no others, out of an archive.
 fn unpack(zip: impl Read + Seek, names: &[&str], into: &Path) -> Result<(), String> {
-    let broken = |e: &dyn std::fmt::Display| format!("The download could not be unpacked: {e}");
     let mut zip = zip::ZipArchive::new(zip).map_err(|e| broken(&e))?;
     for name in names {
         let entry = zip.by_name(name).map_err(|e| broken(&e))?;
@@ -350,7 +495,7 @@ fn unpack(zip: impl Read + Seek, names: &[&str], into: &Path) -> Result<(), Stri
 
 /// The same out of a .tar.gz, which also says that they are programs.
 fn unpack_tar(mut tar: impl Read + Seek, names: &[&str], into: &Path) -> Result<(), String> {
-    let broken = |e: io::Error| format!("The download could not be unpacked: {e}");
+    let broken = |e: io::Error| broken(&e);
     tar.rewind().map_err(broken)?;
     let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(tar));
     let mut left = names.to_vec();
@@ -369,13 +514,11 @@ fn unpack_tar(mut tar: impl Read + Seek, names: &[&str], into: &Path) -> Result<
     }
 }
 
-async fn driver_into(folder: &Path, stop: Arc<AtomicBool>) -> Result<(), String> {
+/// `own` is Noon's copy of Node.js and its npm. Without one, those of the computer are used.
+async fn driver_into(folder: &Path, own: Option<(PathBuf, PathBuf)>) -> Result<(), String> {
     for (name, text) in [("package.json", PACKAGE), ("package-lock.json", LOCK)] {
         fs::write(folder.join(name), text).map_err(|e| e.to_string())?;
     }
-    let npm = Tool::Npm
-        .find()
-        .ok_or("It needs Node.js 20 or newer, which brings npm.")?;
     // `ci` takes exactly what the lock file names, and no package runs code of its own.
     let mut args: Vec<String> = [
         "ci",
@@ -387,8 +530,17 @@ async fn driver_into(folder: &Path, stop: Arc<AtomicBool>) -> Result<(), String>
     .map(String::from)
     .to_vec();
     args.push(folder.display().to_string());
+    let npm = match own {
+        Some((node, npm)) => {
+            args.insert(0, npm.display().to_string());
+            node
+        }
+        None => Tool::Npm
+            .find()
+            .ok_or("It needs Node.js, which brings npm.")?,
+    };
     let quiet: Lines = Arc::new(|_| {});
-    run_command(&npm, &args, quiet, stop).await?;
+    run_command(&npm, &args, quiet, Arc::new(AtomicBool::new(false))).await?;
     match folder.join(DRIVER_CLI).is_file() {
         true => Ok(()),
         false => Err("npm finished, but what drives the browser is not there.".into()),
@@ -398,7 +550,6 @@ async fn driver_into(folder: &Path, stop: Arc<AtomicBool>) -> Result<(), String>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
 
     fn sha(bytes: &[u8]) -> String {
         let hash = Sha256::digest(bytes);
@@ -409,22 +560,13 @@ mod tests {
     fn only_the_very_file_that_is_known_is_kept() {
         let bytes = b"a browser".as_slice();
         let size = bytes.len() as u64;
-        let told = Arc::new(Mutex::new(Vec::new()));
-        let tell: Progress = {
-            let told = told.clone();
-            Arc::new(move |have, all| told.lock().unwrap().push((have, all)))
+        let keep = |from: &[u8], size, sha: &str| {
+            keep_checked(from, &mut tempfile::tempfile().unwrap(), size, sha)
         };
-        let keep = |from: &[u8], size, sha: &str, stop: bool| {
-            let mut to = tempfile::tempfile().unwrap();
-            keep_checked(from, &mut to, size, sha, &tell, &AtomicBool::new(stop))
-        };
-        keep(bytes, size, &sha(bytes), false).unwrap();
-        assert_eq!(*told.lock().unwrap(), [(size, size)]);
-        assert!(keep(b"a brewser", size, &sha(bytes), false).is_err());
-        assert!(keep(&bytes[..4], size, &sha(&bytes[..4]), false).is_err());
-        assert!(keep(bytes, size - 1, &sha(bytes), false).is_err());
-        let stopped = keep(bytes, size, &sha(bytes), true).unwrap_err();
-        assert!(stopped.starts_with("Stopped"), "{stopped}");
+        keep(bytes, size, &sha(bytes)).unwrap();
+        assert!(keep(b"a brewser", size, &sha(bytes)).is_err());
+        assert!(keep(&bytes[..4], size, &sha(&bytes[..4])).is_err());
+        assert!(keep(bytes, size - 1, &sha(bytes)).is_err());
     }
 
     #[test]
@@ -487,7 +629,7 @@ mod tests {
     }
 
     #[test]
-    fn obscura_is_there_for_every_computer_noon_is_made_for() {
+    fn the_downloads_are_there_for_every_computer_noon_is_made_for() {
         for (system, chip) in [
             ("windows", "x86_64"),
             ("linux", "x86_64"),
@@ -497,6 +639,9 @@ mod tests {
             let (name, bytes, sha) = obscura_for(system, chip).unwrap();
             assert!(name.starts_with(&format!("{chip}-{system}.")), "{name}");
             assert!(bytes > 60_000_000 && sha.len() == 64, "{name}");
+            assert_eq!(name.ends_with(".zip"), system == "windows");
+            let (name, bytes, sha) = node_for(system, chip).unwrap();
+            assert!(bytes > 30_000_000 && sha.len() == 64, "{name}");
             assert_eq!(name.ends_with(".zip"), system == "windows");
         }
     }

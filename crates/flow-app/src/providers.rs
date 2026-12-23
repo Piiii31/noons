@@ -100,6 +100,15 @@ pub fn forget_search_key(vault: &dyn Vault) -> Result<(), String> {
     vault.delete("search-tavily")
 }
 
+/// The same for the GitHub token of up to version 0.7, which was saved in a way of its own.
+pub fn forget_github_token() -> Result<(), String> {
+    let entry = keyring::Entry::new("FlowAgent", "github-token");
+    match entry.and_then(|entry| entry.delete_credential()) {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(e) => Err(format!("The system keychain could not be used: {e}")),
+    }
+}
+
 /// Where the search words of a flow go, or what it does without when Noon has nothing to search
 /// with. Claude and the other programs search on their own; Noon's own agent needs Obscura.
 /// `stand_in` is the model that runs Claude's steps on a computer without Claude Code.
@@ -140,7 +149,7 @@ pub fn search_note(flow: &Flow, can_search: bool, stand_in: Option<&str>) -> Opt
         _ => ("Steps", "their models need", "they work"),
     };
     Some(format!(
-        "{step} {names} cannot search the web: {its} Obscura for that. Install it in Settings, under Web and apps, or {runs} without searching."
+        "{step} {names} cannot search the web yet: {its} Obscura for that, which Noon downloads by itself once it has started. Until then {runs} without searching."
     ))
 }
 
@@ -614,7 +623,7 @@ pub fn chat_for(data: &Path, settings: &Settings, claude: ClaudeCli) -> AnyChat 
     AnyChat::new(claude, agent_engine(data, settings, Keychain))
 }
 
-/// Said of a program asked for its models: neither Claude Code nor the others print a list.
+/// Said of a program that is asked for its models as a server would be.
 fn no_list(provider: Provider) -> String {
     format!(
         "{} starts by itself and does not give a list. Type the model's name, or leave it empty for its own choice.",
@@ -668,16 +677,35 @@ pub fn catalog_with(
 /// Where Google's own list of models is, unless a test says otherwise.
 const GOOGLE: &str = "https://generativelanguage.googleapis.com/v1beta";
 
-/// What Google offers the person's Gemini key, when they have one and Google answers.
-fn googles_list(vault: &dyn Vault, env: impl Fn(&str) -> Option<String>) -> Option<Vec<ModelInfo>> {
-    let key = vault
+fn google_key(vault: &dyn Vault, env: impl Fn(&str) -> Option<String>) -> Option<String> {
+    vault
         .get(&key_name(Provider::Gemini))
         .or_else(|| env("GEMINI_API_KEY"))
         .or_else(|| env("GOOGLE_API_KEY"))
-        .filter(|key| !key.trim().is_empty())?;
+        .filter(|key| !key.trim().is_empty())
+}
+
+/// What Google offers the person's Gemini key, when they have one and Google answers.
+fn googles_list(vault: &dyn Vault, env: impl Fn(&str) -> Option<String>) -> Option<Vec<ModelInfo>> {
+    let key = google_key(vault, &env)?;
     let address = env("FLOWAGENT_GOOGLE_API").unwrap_or_else(|| GOOGLE.into());
     let live = probe::google_models(&address, key.trim()).ok()?;
-    let list = program_models::merged(Provider::Gemini, live);
+    let list = program_models::googles_in_order(program_models::merged(Provider::Gemini, live));
+    (!list.is_empty()).then_some(list)
+}
+
+/// What Gemini's own program offers someone who is signed in to it. Before 0.67 it took these
+/// words for a question to a model, so an older one is not asked.
+fn geminis_list(settings: &Settings) -> Option<Vec<ModelInfo>> {
+    program_signed_in(Provider::Gemini, home().as_deref(), from_environment)
+        .filter(|signed_in| *signed_in)?;
+    let program = settings.resolve_program(Provider::Gemini).ok()?.path;
+    if crate::cli_versions::installed(&program)? < semver::Version::new(0, 67, 0) {
+        return None;
+    }
+    let args = ["models", "list", "--output-format", "json"];
+    let said = crate::claude_status::ask(&program, &args, None)?;
+    let list = program_models::merged(Provider::Gemini, program_models::geminis(&said));
     (!list.is_empty()).then_some(list)
 }
 
@@ -689,7 +717,7 @@ fn codexs_list(settings: &Settings) -> Option<Vec<ModelInfo>> {
     (!list.is_empty()).then_some(list)
 }
 
-/// [`catalog_with`] with the real environment. Codex is started to be asked for its own.
+/// [`catalog_with`] with the real environment. The programs are started to be asked for theirs.
 pub fn catalog_of(
     settings: &Settings,
     vault: &dyn Vault,
@@ -698,12 +726,16 @@ pub fn catalog_of(
     if matches!(provider, Provider::Hermes | Provider::Antigravity) {
         return flow_agent::acp::catalog(&settings.resolve_program(provider)?.path);
     }
-    if provider == Provider::Codex {
-        if let Some(list) = codexs_list(settings) {
-            return Ok(list);
-        }
+    let own = match provider {
+        Provider::Codex => codexs_list(settings),
+        // With a key, Google's list says more than the program's.
+        Provider::Gemini if google_key(vault, from_environment).is_none() => geminis_list(settings),
+        _ => None,
+    };
+    match own {
+        Some(list) => Ok(list),
+        None => catalog_with(settings, vault, provider, from_environment),
     }
-    catalog_with(settings, vault, provider, from_environment)
 }
 
 /// Asks a model to use a tool, to learn whether it can.

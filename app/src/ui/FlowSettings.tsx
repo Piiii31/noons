@@ -18,12 +18,10 @@ interface Props {
   /** The file it was last saved to. */
   path: string | null;
   folder: string;
-  /** Whether work in apps is switched on, so that one can be allowed. */
-  apps: boolean;
   onChange: (flow: Flow) => void;
 }
 
-function Allowed(props: { tools: string[]; apps: boolean; onChange: (tools: string[]) => void }) {
+function Allowed(props: { tools: string[]; onChange: (tools: string[]) => void }) {
   const developer = useContext(Developer);
   const [confirming, setConfirming] = useState(false);
   const { tools, onChange } = props;
@@ -73,17 +71,13 @@ function Allowed(props: { tools: string[]; apps: boolean; onChange: (tools: stri
         </>
       )}
       <p className="hint">Steps can do nothing else.</p>
-      {props.apps && (
-        <>
-          <p className="hint mt-2">Steps can also work in an app on this computer. Name it as its program is called.</p>
-          <AddByName
-            label="app"
-            example="e.g. notepad"
-            taken={appsOf(tools)}
-            onAdd={(app) => onChange([...tools, `Desktop(${app.toLowerCase()})`])}
-          />
-        </>
-      )}
+      <p className="hint mt-2">Steps can also work in an app on this computer. Name it as its program is called.</p>
+      <AddByName
+        label="app"
+        example="e.g. notepad"
+        taken={appsOf(tools)}
+        onAdd={(app) => onChange([...tools, `Desktop(${app.toLowerCase()})`])}
+      />
       {developer && (
         <div className="mt-2">
           <span className="label">Exact tool list, one per line</span>
@@ -224,7 +218,7 @@ function AddByName(props: {
   );
 }
 
-export function FlowSettings({ flow, path, folder, apps, onChange }: Props) {
+export function FlowSettings({ flow, path, folder, onChange }: Props) {
   const developer = useContext(Developer);
   const [adding, setAdding] = useState(false);
   const [keysOf, setKeysOf] = useState<McpServer | null>(null);
@@ -262,7 +256,7 @@ export function FlowSettings({ flow, path, folder, apps, onChange }: Props) {
         />
       </Field>
 
-      <Allowed tools={meta.permissions ?? []} apps={apps} onChange={(permissions) => setMeta({ permissions })} />
+      <Allowed tools={meta.permissions ?? []} onChange={(permissions) => setMeta({ permissions })} />
 
       <span className="label">Asked before each run</span>
       <ul className="grid gap-2">

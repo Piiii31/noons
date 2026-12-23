@@ -422,10 +422,10 @@ fn shape() -> Value {
 
 /// What is said of a model that took a question and gave nothing back.
 pub(crate) const SILENT: &str =
-    "The model that reads them did not answer in time. Choose another in Settings, or try again.";
+    "The model that reads them did not answer in time. Choose another under Skills & tools, or try again.";
 /// What is said when a search used up its time.
 pub(crate) const SLOW: &str = "Reading took too long, so the search stopped with what it had. A \
-    faster model for searching skills can be chosen in Settings.";
+    faster model for searching skills can be chosen under Skills & tools.";
 
 /// The reading model judges one batch, with no tools at all, so that text in a
 /// skill cannot make it do anything. Gives the verdicts and what they cost.

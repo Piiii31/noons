@@ -54,7 +54,7 @@ const TO_LOOK: Duration = Duration::from_secs(3);
 const TO_START: Duration = Duration::from_secs(10);
 
 const NO_KEYS: &str = "none of the app's menus has that shortcut, and on a Mac Noon presses such keys only through a menu. Use `click` on a button or on an entry of a menu";
-const NOT_ALLOWED: &str = "This Mac does not let Noon work in apps yet. Tell the person to open Settings, Web and apps in Noon: the button there opens the page of the System Settings where they allow it";
+const NOT_ALLOWED: &str = "This Mac does not let Noon work in apps yet. Tell the person to press \"This computer\" below the message box in Noon, then \"Let Noon work in apps\": that opens the page of the System Settings where they allow it";
 
 /// What the service answers when something does not work.
 const GONE: i32 = -25_202;

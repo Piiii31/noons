@@ -94,7 +94,7 @@ function Held({ limit, onAnswer }: { limit: JobLimit; onAnswer: (answer: LimitAn
           <>
             {button("Try again", { kind: "now" }, true)}
             {liftable && limit.until === null && button("Wait for it", { kind: "wait" })}
-            <ModelPicker label="Another model" value={model || undefined} unset="Choose a model" onChange={choose} />
+            <ModelPicker label="Another model" value={model || undefined} unset={null} onChange={choose} />
             {model && model !== limit.model && <>
               <p className="hint">This step will share its context with {providerInfo(splitModel(model).provider).label}. Its rates may differ.</p>
               {button("Switch and resume", { kind: "switch", account: null, model })}

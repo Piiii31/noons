@@ -75,7 +75,7 @@ pub enum Tool {
 }
 
 impl Tool {
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Tool::PowerShell => "powershell",
             Tool::Shell => "sh",
@@ -102,7 +102,14 @@ impl Recipe {
     pub fn shown(&self) -> String {
         match self.tool {
             Tool::PowerShell | Tool::Shell => self.args.last().cloned().unwrap_or_default(),
-            other => format!("{} {}", other.name(), self.args.join(" ")),
+            other => {
+                let quoted = |arg: &String| match arg.contains(' ') {
+                    true => format!("\"{arg}\""),
+                    false => arg.clone(),
+                };
+                let args: Vec<String> = self.args.iter().map(quoted).collect();
+                format!("{} {}", other.name(), args.join(" "))
+            }
         }
     }
 }
@@ -473,6 +480,10 @@ impl Installing {
         let stop = Arc::new(AtomicBool::new(false));
         *slot = Some(stop.clone());
         Ok((stop, Running(self)))
+    }
+
+    pub fn busy(&self) -> bool {
+        self.lock().is_some()
     }
 
     /// Asks the install that is running to stop. False when there is none.

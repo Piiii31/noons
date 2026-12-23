@@ -4,12 +4,13 @@ use std::path::{Path, PathBuf};
 
 use skill_hub::{Cached, Hub, Web};
 
-use crate::token::{choose_token, stored_token};
-
 /// Talks to GitHub, with a cache, and with a token when there is one in
-/// `GITHUB_TOKEN` or in the system keychain.
+/// `GITHUB_TOKEN`.
 pub fn web_hub() -> Hub<Cached<Web>> {
-    let token = choose_token(std::env::var("GITHUB_TOKEN").ok(), stored_token());
+    let token = std::env::var("GITHUB_TOKEN").ok();
+    let token = token
+        .map(|token| token.trim().to_string())
+        .filter(|token| !token.is_empty());
     let cache = ["FLOWAGENT_CACHE", "LOCALAPPDATA", "XDG_CACHE_HOME"]
         .iter()
         .find_map(std::env::var_os)

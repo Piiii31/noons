@@ -54,18 +54,7 @@ export interface Settings {
   councilHelpers: number;
   /** Whether another model that costs nothing more takes over without asking. */
   switchModels: boolean;
-  /** Whether models may work in the apps of this computer, with Noon's own control. */
-  windowsApps: boolean;
-  /** The same through Freefall, when it is installed. */
-  freefall: boolean;
 }
-
-/** What may work in the apps of this computer. */
-export type AppControl = Pick<Settings, "windowsApps" | "freefall">;
-
-/** Whether something works in them. */
-export const worksInApps = (on: AppControl, here: { allowed: boolean; freefall: boolean | null }) =>
-  (here.allowed && on.windowsApps) || (on.freefall && here.freefall === true);
 
 export type ModelCost = "any" | "free" | "paid" | "local";
 
@@ -109,8 +98,6 @@ export const DEFAULTS: Settings = {
   council: true,
   councilHelpers: 3,
   switchModels: true,
-  windowsApps: false,
-  freefall: false,
 };
 
 /** Works in `folder` from now on, or in none, and remembers the ones used. */

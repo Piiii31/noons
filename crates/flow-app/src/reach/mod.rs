@@ -47,10 +47,10 @@ pub use apps::{windows_of, Deed, Desk, Desks, Go, Keys, Opened, Thing};
 pub use ax::on_top;
 pub use browser::{Browser, Engine, Kind, Page, Way};
 use browser::{INWARD, THIN};
-pub use desktop::{find as freefall, stop, watch, Doer, Doing, Job, Now};
+pub use desktop::{stop, watch, Doer, Doing, Job, Now};
 use evidence::{same, without_keys};
 pub use evidence::{Event, Evidence, Known, Source};
-pub use install::{add, engines, remove, state, Part, PartState, Progress};
+pub use install::{add_all, engines, missing, waits, Part};
 pub use signins::{forget_sign_in, sign_ins, SignIn, Window};
 pub use step::{step_tools, with_reach};
 #[cfg(target_os = "linux")]
@@ -58,7 +58,6 @@ pub use x11::{full_screen, on_top, open_screen, see_through};
 
 type Engines = Arc<dyn Fn() -> Vec<Engine> + Send + Sync>;
 type Desktop = Arc<dyn Fn() -> Option<Doer> + Send + Sync>;
-type OwnDesks = Arc<dyn Fn() -> Option<Desks> + Send + Sync>;
 
 /// A browser nobody uses is ended after this long.
 const IDLE: Duration = Duration::from_secs(5 * 60);
@@ -98,7 +97,9 @@ pub struct Reach {
     data: PathBuf,
     engines: Engines,
     desktop: Desktop,
-    desks: OwnDesks,
+    desks: Desks,
+    /// Whether the apps have to be asked first to tell what is in them.
+    silent: fn() -> bool,
     check: fn(&str) -> Verdict,
     window: Window,
     stopped: tokio::sync::Notify,
@@ -119,7 +120,9 @@ struct State {
     hard: BTreeSet<String>,
     engines: Vec<Engine>,
     desktop: Option<Doer>,
-    desks: Option<Desks>,
+    silent: bool,
+    /// The person does not want work in apps in this chat.
+    apps_off: bool,
     /// How often the person had pressed Stop when this turn began.
     stops: usize,
     /// Something was done in an app in this turn.
@@ -203,10 +206,15 @@ enum No {
     Failed(String),
 }
 
-/// Follows the switch for the work in apps. On Linux they tell what is in them only when they are
-/// asked to, and browsers look at that once, when they start.
-pub fn follow(data: &Path) {
-    apps::desks(data);
+/// Asks the apps of Linux again to tell what is in them, once the person has let Noon into one:
+/// some know of it only from the screen, which forgets it.
+pub fn follow() {
+    #[cfg(target_os = "linux")]
+    if atspi::listening().is_ok_and(|on| on) {
+        if let Err(why) = atspi::allow() {
+            eprintln!("the apps could not be asked to tell what is in them: {why}");
+        }
+    }
 }
 
 /// Whether this computer lets Noon work in apps. Only a Mac asks the person about that.
@@ -231,12 +239,13 @@ impl std::fmt::Debug for Reach {
 
 impl Reach {
     pub fn new(data: PathBuf) -> Self {
-        let (home, here, own) = (data.clone(), data.clone(), data.clone());
+        let (home, here) = (data.clone(), data.clone());
         Reach {
             data,
             engines: Arc::new(move || engines(&home)),
             desktop: Arc::new(move || desktop::doer(&here)),
-            desks: Arc::new(move || apps::desks(&own)),
+            desks: apps::here(),
+            silent: apps::silent,
             check: check_where,
             window: signins::window(),
             stopped: Default::default(),
@@ -265,6 +274,11 @@ impl Reach {
         self
     }
 
+    /// The person switched work in apps off for this chat, or on again.
+    pub fn without_apps(&self, off: bool) {
+        self.lock().apps_off = off;
+    }
+
     /// Opens pages of these sites only, and does not search: an empty list means any, and `None`
     /// no pages. Does tasks in these apps only.
     pub fn only(mut self, sites: Option<Vec<String>>, apps: Vec<String>) -> Self {
@@ -276,11 +290,9 @@ impl Reach {
     pub(crate) fn can(&self) -> Vec<&'static str> {
         let state = self.lock();
         let pages = self.sites.is_some() && !state.engines.is_empty();
-        let apps = state.desktop.is_some() || state.desks.is_some();
-        [("Browse", pages), ("Desktop", apps)]
-            .into_iter()
-            .filter_map(|(name, works)| works.then_some(name))
-            .collect()
+        let mut can = vec!["Desktop"];
+        can.extend(pages.then_some("Browse"));
+        can
     }
 
     /// Whether this is what a tool here is called.
@@ -344,9 +356,9 @@ impl Reach {
 
     /// A turn begins, in this folder. Says whether it is another chat's.
     pub(crate) fn begins(&self, chat: &str, said: &str, folder: &Path) -> bool {
-        let (engines, desktop, desks) = ((self.engines)(), (self.desktop)(), (self.desks)());
+        let (engines, desktop, silent) = ((self.engines)(), (self.desktop)(), (self.silent)());
         let mut state = self.lock();
-        (state.engines, state.desktop, state.desks) = (engines, desktop, desks);
+        (state.engines, state.desktop, state.silent) = (engines, desktop, silent);
         state.stops = desktop::stops();
         state.aside = true;
         state.folder = folder.into();
@@ -398,14 +410,14 @@ impl Reach {
                 looks: !DOES.contains(&name),
             });
         };
-        let in_apps = self.apps.as_ref().is_none_or(|apps| !apps.is_empty());
+        let in_apps = !state.apps_off && self.apps.as_ref().is_none_or(|apps| !apps.is_empty());
         let app = json!({ "type": "string", "description": "The program's name, as its file is called: notepad" });
         let keys = match std::env::consts::OS {
             "linux" => "the mouse and the keyboard are not used, so `key` presses only a shortcut that stands in the app's own menus or enter in a box, and `focus` does nothing",
             "macos" => "the mouse is not used, and only a `key` that is no shortcut in the app's own menus brings the window to the front. Here ctrl is the Cmd key",
             _ => "the mouse is not used, and only `key` and `focus` bring the window to the front",
         };
-        if in_apps && state.desks.is_some() {
+        if in_apps {
             if self.apps.is_none() {
                 add(
                     "desktop_list_windows",
@@ -447,13 +459,9 @@ impl Reach {
             );
         }
         if in_apps && state.desktop.is_some() {
-            let last = match state.desks.is_some() {
-                true => " Use it only when desktop_act cannot do something, or when the person asks for Freefall.",
-                false => "",
-            };
             add(
                 "desktop_task",
-                &format!("Does one small task in one Windows app that is open already, through Freefall: it looks at the app's window, presses buttons and adds text to a box, while the person goes on with their own work. It has no keys: name the button to press, such as Search, in place of Enter. It cannot clear or replace text that is there, except on a web page: ask the person to do that first. It knows nothing of this conversation, so give it everything at once: what to do, in plain English, and the exact text to type. Never a password or a card number. It is slow: read web pages and files with the other tools.{last}"),
+                "Does one small task in one Windows app that is open already, through Freefall: it looks at the app's window, presses buttons and adds text to a box, while the person goes on with their own work. It has no keys: name the button to press, such as Search, in place of Enter. It cannot clear or replace text that is there, except on a web page: ask the person to do that first. It knows nothing of this conversation, so give it everything at once: what to do, in plain English, and the exact text to type. Never a password or a card number. It is slow: read web pages and files with the other tools. Use it only when desktop_act cannot do something, or when the person asks for Freefall.",
                 json!({
                     "app": app,
                     "task": { "type": "string", "description": "The whole task" },
@@ -686,7 +694,13 @@ impl Reach {
                 rights
             }
             name if name.starts_with("desktop_") => {
-                self.app_wants(&state, step, model, name, input)
+                let ask = state.silent.then(|| Right {
+                    // The yes at the start of a run holds for it, as for the windows of an app.
+                    key: format!("{SEE_RIGHT}*"),
+                    says: "turn on the accessibility service of Linux, as a screen reader does: apps tell what is in them only then. It stays on".into(),
+                });
+                let rights = self.app_wants(&state, step, model, name, input);
+                ask.into_iter().chain(rights).collect()
             }
             _ => Vec::new(),
         }
@@ -696,7 +710,7 @@ impl Reach {
     fn closed(&self, url: &str) -> Option<String> {
         match (own_site(url), check_url(url)) {
             (Some(_), _) if driver(&self.lock().engines).is_none() => Some(
-                "a site on this computer opens in Edge or Chrome only: Settings, Web and apps, can set that up".into(),
+                "a site on this computer opens in Edge or Chrome only, and what Noon drives them with is not here. Where one of them is installed, Noon downloads it at its next start".into(),
             ),
             (None, Verdict::Deny(why)) => Some(why),
             _ => self.outside(url),
@@ -731,6 +745,10 @@ impl Reach {
             "browser_search" if !self.any_site() => {
                 Some("this flow does not search the web with Noon's browser".into())
             }
+            name if name.starts_with("desktop_") && self.lock().apps_off => Some(
+                "the person switched work in apps off for this chat, under \"This computer\""
+                    .into(),
+            ),
             name if name.starts_with("desktop_") => self.app_refuses(step, name, input),
             _ => None,
         }
@@ -757,6 +775,10 @@ impl Reach {
             let keys = asked.into_iter().map(|right| right.key);
             let lasting = keys.filter(|key| !key.starts_with(ONCE_RIGHT));
             state.agreed.extend(lasting);
+        }
+        if name.starts_with("desktop_") && self.lock().silent {
+            apps::ask_all()?;
+            self.lock().silent = false;
         }
         tokio::select! {
             answer = self.answer(step, model, name, input) => answer,
@@ -803,7 +825,7 @@ impl Reach {
     async fn work(&self, kept: &Evidence, model: Option<&str>, input: &Value) -> ToolAnswer {
         let (app, task) = desktop::job_of(input)?;
         let doer = self.lock().desktop.clone();
-        let doer = doer.ok_or("Freefall is not set up here")?;
+        let doer = doer.ok_or_else(|| waits().unwrap_or("Freefall is not here".into()))?;
         let site = match desktop::browser(&app) {
             false => None,
             true => match self.site_for("task", &app, model).await {
@@ -847,7 +869,7 @@ impl Reach {
             let state = self.lock();
             (state.chat.clone(), searcher(&state.engines).cloned())
         };
-        let engine = engine.ok_or("no search is set up")?;
+        let engine = engine.ok_or("there is no search here")?;
         let found = async {
             let mut all = self.running.lock().await;
             let mut one = taken(&mut all, &engine, &chat, None, &Way::default()).await?;
@@ -980,7 +1002,7 @@ impl Reach {
         order.truncate(2);
         let mut all = self.running.lock().await;
         let mut thin = None;
-        let mut why = "no browser is set up".to_string();
+        let mut why = waits().unwrap_or("there is no browser for it here".into());
         for engine in &order {
             let mut one = match taken(&mut all, engine, chat, None, &way).await {
                 Ok(one) => one,
@@ -1447,7 +1469,7 @@ fn driver(engines: &[Engine]) -> Option<&Engine> {
 }
 
 /// What Noon's own agent, and the looking for skills and programs, search the web with. `None`
-/// until Obscura is installed.
+/// until Obscura is here.
 pub fn search_of(data: &Path) -> Option<Search> {
     searcher(&engines(data)).cloned().map(search_with)
 }

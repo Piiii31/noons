@@ -19,7 +19,6 @@ const base: CheckInput = {
   claude: { state: "ready", version: "2.1.0" },
   folder: "C:\\Users\\me\\FlowAgent",
   folderChosen: true,
-  github: true,
   providers: [],
   connectors: [],
   programs: [],
@@ -30,12 +29,15 @@ const base: CheckInput = {
 const find = (input: CheckInput, id: string) => checkSetup(input).find((c) => c.id === id);
 
 describe("checking the setup", () => {
-  it("offers a browser only to a flow that opens full pages and has none", () => {
+  it("speaks of the browser and of apps only for a flow that needs them", () => {
     expect(find(base, "browser")).toBeUndefined();
     expect(find({ ...base, browser: true }, "browser")).toMatchObject({ tone: "ok" });
-    expect(find({ ...base, browser: false }, "browser")).toMatchObject({ tone: "problem", fix: { kind: "browser" } });
+    // Noon downloads its browser by itself, so there is nothing to press.
+    const waiting = find({ ...base, browser: false }, "browser");
+    expect(waiting).toMatchObject({ tone: "problem", about: expect.stringContaining("by itself") });
+    expect(waiting?.fix).toBeUndefined();
     expect(find(base, "desktop")).toBeUndefined();
-    expect(find({ ...base, desktop: false }, "desktop")).toMatchObject({ tone: "problem", fix: { kind: "browser" } });
+    expect(find({ ...base, desktop: false }, "desktop")).toMatchObject({ tone: "problem", fix: { kind: "apps" } });
   });
 
   it("says everything is fine when it is", () => {
@@ -103,15 +105,6 @@ describe("checking the setup", () => {
   it("says a program is ready once it is there and signed in", () => {
     const codex = status({ id: "codex", reach: "program", installed: true, signedIn: true, needsKey: false });
     expect(find({ ...base, providers: [codex] }, "provider:codex")).toMatchObject({ tone: "ok", title: "Codex is ready" });
-  });
-
-  it("says GitHub is only for publishing", () => {
-    expect(find({ ...base, github: false }, "github")).toMatchObject({
-      tone: "quiet",
-      about: "Only needed to publish a flow as a link. Finding skills and programs needs no account.",
-      fix: { kind: "github", label: "Connect" },
-    });
-    expect(find(base, "github")?.about).toBe("You can publish flows as a link.");
   });
 
   it("looks at each connector the open flow uses", () => {

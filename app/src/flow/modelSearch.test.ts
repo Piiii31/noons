@@ -3,11 +3,14 @@ import {
   aboutWords,
   catalogsToFetch,
   contextWords,
+  factWords,
   featuredModels,
-  firstProvider,
+  fewModels,
   ioWords,
   readsImages,
   makerChoices,
+  modelLists,
+  NO_SEARCH,
   priceWords,
   programModels,
   searchProviders,
@@ -51,39 +54,34 @@ const ids = (list: ModelInfo[]) => list.map((m) => m.id);
 
 describe("searching models", () => {
   it("finds a model by any part of its name or its id, in any case", () => {
-    expect(ids(searchModels(LIST, { query: "GEMINI", price: "any", toolsOnly: false }))).toEqual([
+    expect(ids(searchModels(LIST, { ...NO_SEARCH, query: "GEMINI" }))).toEqual([
       "google/gemini-2.5-flash",
     ]);
-    expect(ids(searchModels(LIST, { query: "qwen3-coder", price: "any", toolsOnly: false }))).toEqual([
+    expect(ids(searchModels(LIST, { ...NO_SEARCH, query: "qwen3-coder" }))).toEqual([
       "qwen/qwen3-coder:free",
     ]);
   });
 
   it("needs every word typed, wherever they are", () => {
-    expect(ids(searchModels(LIST, { query: "llama 70b", price: "any", toolsOnly: false }))).toEqual([
+    expect(ids(searchModels(LIST, { ...NO_SEARCH, query: "llama 70b" }))).toEqual([
       "meta-llama/llama-3.3-70b-instruct:free",
     ]);
-    expect(searchModels(LIST, { query: "llama gemini", price: "any", toolsOnly: false })).toEqual([]);
+    expect(searchModels(LIST, { ...NO_SEARCH, query: "llama gemini" })).toEqual([]);
   });
 
   it("shows everything when nothing is typed, in the order given", () => {
-    expect(ids(searchModels(LIST, { query: "  ", price: "any", toolsOnly: false }))).toEqual(ids(LIST));
+    expect(ids(searchModels(LIST, { ...NO_SEARCH, query: "  " }))).toEqual(ids(LIST));
   });
 
-  it("keeps only the free ones, or only the paid ones", () => {
-    expect(ids(searchModels(LIST, { query: "", price: "free", toolsOnly: false }))).toEqual([
+  it("keeps only the free ones", () => {
+    expect(ids(searchModels(LIST, { ...NO_SEARCH, free: true }))).toEqual([
       "meta-llama/llama-3.3-70b-instruct:free",
       "qwen/qwen3-coder:free",
-    ]);
-    expect(ids(searchModels(LIST, { query: "", price: "paid", toolsOnly: false }))).toEqual([
-      "google/gemini-2.5-flash",
-      "openai/gpt-5",
-      "mystery/model",
     ]);
   });
 
   it("can keep out the models known to take no tools, and keeps those that are not known", () => {
-    expect(ids(searchModels(LIST, { query: "", price: "any", toolsOnly: true }))).toEqual([
+    expect(ids(searchModels(LIST, { ...NO_SEARCH, tools: true }))).toEqual([
       "google/gemini-2.5-flash",
       "qwen/qwen3-coder:free",
       "openai/gpt-5",
@@ -92,14 +90,17 @@ describe("searching models", () => {
   });
 
   it("combines free with tools: the free models that can work on this computer", () => {
-    expect(ids(searchModels(LIST, { query: "", price: "free", toolsOnly: true }))).toEqual([
-      "qwen/qwen3-coder:free",
-    ]);
+    expect(ids(searchModels(LIST, { ...NO_SEARCH, free: true, tools: true }))).toEqual(["qwen/qwen3-coder:free"]);
+  });
+
+  it("keeps only the models known to see pictures", () => {
+    const list = [model("a/sees", { takes: ["text", "image"] }), model("a/blind", { takes: ["text"] }), model("a/unknown")];
+    expect(ids(searchModels(list, { ...NO_SEARCH, sees: true }))).toEqual(["a/sees"]);
   });
 
   it("puts a model whose name starts with the word before one that only holds it", () => {
     const list = [model("a/xgpt-1"), model("a/gpt-2", { name: "GPT 2" }), model("b/other", { name: "GPT other" })];
-    expect(ids(searchModels(list, { query: "gpt", price: "any", toolsOnly: false }))).toEqual([
+    expect(ids(searchModels(list, { ...NO_SEARCH, query: "gpt" }))).toEqual([
       "a/gpt-2",
       "b/other",
       "a/xgpt-1",
@@ -110,15 +111,13 @@ describe("searching models", () => {
 describe("what a model costs, in words", () => {
   it("says free, or the price for a million tokens, or that the price is not known", () => {
     expect(priceWords(LIST[0])).toBe("Free");
-    expect(priceWords(LIST[1])).toBe("$0.30 in, $2.50 out per million tokens");
-    expect(priceWords(LIST[3])).toBe("$1.25 in, $10.00 out per million tokens");
+    expect(priceWords(LIST[1])).toBe("$0.30 in, $2.50 out");
+    expect(priceWords(LIST[3])).toBe("$1.25 in, $10.00 out");
     expect(priceWords(LIST[4])).toBe("Paid, price not listed");
   });
 
   it("keeps a very small price readable", () => {
-    expect(priceWords(model("x", { inputPrice: 0.075, outputPrice: 0.3 }))).toBe(
-      "$0.075 in, $0.30 out per million tokens",
-    );
+    expect(priceWords(model("x", { inputPrice: 0.075, outputPrice: 0.3 }))).toBe("$0.075 in, $0.30 out");
   });
 });
 
@@ -174,16 +173,6 @@ describe("the providers a person can search", () => {
     expect(list[0]).toMatchObject({ id: "openrouter", ready: false, browse: true });
     const other = readyProviders([status("openai")]);
     expect(other[0]).toMatchObject({ id: "openai", ready: false, browse: false });
-  });
-
-  it("starts on OpenRouter when it can be used, else on the first that can, else on the first", () => {
-    const list = readyProviders([status("openai", { hasKey: true }), status("openrouter", { hasKey: true })]);
-    expect(firstProvider(list)).toBe("openrouter");
-    const some = readyProviders([status("openai", { hasKey: true }), status("groq")]);
-    expect(firstProvider(some)).toBe("openai");
-    const none = readyProviders([status("groq"), status("mistral")]);
-    expect(firstProvider(none)).toBe("groq");
-    expect(firstProvider([])).toBeNull();
   });
 });
 
@@ -318,10 +307,9 @@ describe("looking through a long list by who made the models", () => {
   });
 
   it("keeps only one maker's models when one is chosen, with the other filters as before", () => {
-    const base = { query: "", price: "any", toolsOnly: false } as const;
-    expect(searchModels(list, { ...base, maker: "google" }).map((one) => one.id)).toEqual(["google/g1", "google/g2"]);
-    expect(searchModels(list, { ...base, maker: "google", query: "g2" }).map((one) => one.id)).toEqual(["google/g2"]);
-    expect(searchModels(list, { ...base, maker: null })).toHaveLength(7);
+    expect(searchModels(list, { ...NO_SEARCH, maker: "google" }).map((one) => one.id)).toEqual(["google/g1", "google/g2"]);
+    expect(searchModels(list, { ...NO_SEARCH, maker: "google", query: "g2" }).map((one) => one.id)).toEqual(["google/g2"]);
+    expect(searchModels(list, { ...NO_SEARCH, maker: null })).toHaveLength(7);
   });
 });
 
@@ -394,20 +382,20 @@ describe("what a model reads and writes", () => {
 
   it("is said with only what can be given to it here", () => {
     // Noon's own agent sends words and pictures, so a file or a sound is not claimed.
-    expect(ioWords("openrouter", sees)).toBe("Reads text and images · Writes text");
-    expect(ioWords("ollama", { takes: ["text"], gives: ["text"] })).toBe("Reads text only · Writes text");
+    expect(ioWords("openrouter", sees)).toBe("Reads text and images");
+    expect(ioWords("ollama", { takes: ["text"], gives: ["text"] })).toBe("Reads text only");
     // Gemini CLI reads files itself.
     expect(ioWords("gemini", { takes: ["text", "image", "pdf", "audio", "video"], gives: ["text"] })).toBe(
-      "Reads text, images, PDFs, audio and video · Writes text",
+      "Reads text, images, PDFs, audio and video",
     );
   });
 
   it("says when it makes something that cannot be shown", () => {
     expect(ioWords("openrouter", { takes: ["text"], gives: ["image"] })).toBe(
-      "Reads text only · Makes images, which Noon cannot show",
+      "Reads text only. Makes images, which Noon cannot show",
     );
     expect(ioWords("openrouter", { takes: ["text", "image"], gives: ["text", "image"] })).toBe(
-      "Reads text and images · Writes text (Noon cannot show its images)",
+      "Reads text and images. Noon cannot show its images",
     );
   });
 
@@ -422,5 +410,68 @@ describe("what a model reads and writes", () => {
     expect(readsImages("openrouter:a/blind", catalogs)).toBe(false);
     expect(readsImages("openrouter:a/unknown", catalogs)).toBeNull();
     expect(readsImages("gemini:", catalogs)).toBeNull();
+  });
+});
+
+describe("everything a step can be given", () => {
+  const FOUND = { openai: ["gpt-5", "gpt-5-mini"], gemini: [""] };
+  const provider = (lists: ReturnType<typeof modelLists>, id: string) => lists.find((list) => list.provider === id)!;
+
+  it("has Claude's models first, then each provider's that were looked up or saved", () => {
+    const lists = modelLists(undefined, FOUND, { ollama: [model("llava", { free: true })] });
+    expect(lists.map((list) => list.provider)).toEqual(["claude", "gemini", "ollama", "openai"]);
+    expect(provider(lists, "claude").models.find((one) => one.id === "sonnet")).toMatchObject({
+      name: "Sonnet",
+      about: "Always the newest Sonnet. For everyday work",
+      tools: true,
+    });
+    expect(ids(provider(lists, "openai").models)).toEqual(["gpt-5", "gpt-5-mini"]);
+  });
+
+  it("offers a program's own choice of model by its name, before its models", () => {
+    const { models } = provider(modelLists(undefined, FOUND, { gemini: [model("gemini-3.8-flash")] }), "gemini");
+    expect(models.map((one) => one.name)).toEqual(["Gemini's own default", "gemini-3.8-flash"]);
+    expect(models[0].about).toBe("Whatever Gemini uses");
+  });
+
+  it("keeps a model that is in a flow but in no list, so it is not lost", () => {
+    expect(ids(provider(modelLists("groq:gone", {}, {}), "groq").models)).toEqual(["gone"]);
+    expect(ids(provider(modelLists("claude-old-1", {}, {}), "claude").models)).toContain("claude-old-1");
+    // No model chosen is not a model of Claude's.
+    expect(ids(provider(modelLists("", {}, {}), "claude").models)).not.toContain("");
+  });
+
+  it("says what a saved name costs, so a paid one is not chosen by mistake", () => {
+    const lists = modelLists(undefined, { ollama: ["a"], openai: ["b"] }, {});
+    expect(priceWords(provider(lists, "ollama").models[0])).toBe("Free");
+    expect(priceWords(provider(lists, "openai").models[0])).toBe("Paid by the token");
+  });
+
+  it("shows a few beside other providers: the chosen and the saved ones, then the good ones", () => {
+    const many = [
+      ...Array.from({ length: 40 }, (_, at) => model(`qwen/free-${at}`, { free: true, tools: true })),
+      model("meta-llama/llama-3-8b"),
+    ];
+    const chosen = "openrouter:meta-llama/llama-3-8b";
+    const list = provider(modelLists(chosen, {}, { openrouter: many }), "openrouter");
+    const few = ids(fewModels(list, chosen, { openrouter: ["qwen/free-7"] }, 6));
+    expect(few.slice(0, 2)).toEqual(["meta-llama/llama-3-8b", "qwen/free-7"]);
+    expect(few).toHaveLength(6);
+  });
+
+  it("shows of Claude's the names that move to new versions, and a fixed one only when it is chosen", () => {
+    const few = (value?: string) => ids(fewModels(provider(modelLists(value, {}, {}), "claude"), value, {}, 6));
+    expect(few()).toEqual(["fable", "opus", "sonnet", "haiku"]);
+    expect(few("claude-opus-4-6")).toContain("claude-opus-4-6");
+  });
+});
+
+describe("all that is known of a model, in words", () => {
+  it("is said in short sentences, and leaves out what its list does not say", () => {
+    const free = model("a/b", { free: true, tools: false, context: 131_072, takes: ["text"] });
+    expect(factWords("openrouter", free)).toBe("Free. Reads text only. Up to 131k tokens at once. No tools.");
+    expect(factWords("openrouter", model("a/b", { inputPrice: 1.25, outputPrice: 10 }))).toBe(
+      "$1.25 in, $10.00 out for a million tokens.",
+    );
   });
 });

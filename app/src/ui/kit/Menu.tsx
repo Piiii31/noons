@@ -1,6 +1,6 @@
 import { Menu as Base } from "@base-ui/react/menu";
 import type { ReactElement, ReactNode } from "react";
-import { ChevronRight } from "../icons";
+import { Check, ChevronRight } from "../icons";
 import { useLayer } from "./layer";
 
 export interface MenuEntry {
@@ -12,6 +12,8 @@ export interface MenuEntry {
   hint?: string;
   /** Tells apart two entries with one name. */
   id?: string;
+  /** This one of several is chosen now. */
+  checked?: boolean;
   disabled?: boolean;
   /** A line that says something and cannot be pressed: read like the rest. */
   head?: boolean;
@@ -69,6 +71,7 @@ function MenuLines({ entries }: Pick<Props, "entries">) {
               entry.label
             )}
             {entry.keys && <kbd>{entry.keys}</kbd>}
+            {entry.checked && <Check size={16} className="menu-check" role="img" aria-label="Chosen" />}
           </Base.Item>
         ) : (
           <Base.Separator key={`line-${at}`} className="menu-line" />

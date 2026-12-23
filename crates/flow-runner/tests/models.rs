@@ -74,6 +74,9 @@ async fn claude_is_asked_for_its_list_and_nothing_else_is_kept() {
     let values: Vec<&str> = list.iter().map(|m| m.value.as_str()).collect();
     assert_eq!(values, ["default", "sonnet", "haiku"]);
     assert_eq!(list[2].resolved_model.as_deref(), Some("claude-haiku-5-5"));
+    assert_eq!(list[2].supported_effort_levels, ["low", "max"]);
+    assert_eq!(list[2].supports_thinking_off, Some(false));
+    assert_eq!(list[1].supports_thinking_off, None, "it did not say");
     // The reply also says who is signed in; none of that comes through.
     let kept = serde_json::to_string(&list).unwrap();
     assert!(!kept.contains("example.com"), "{kept}");

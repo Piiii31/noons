@@ -1,6 +1,5 @@
 import { useViewport, useViewportStore } from "@xyflow/react";
 import {
-  Check,
   CheckCheck,
   ChevronDown,
   Hand,
@@ -136,12 +135,12 @@ export function Toolbar(props: Props) {
                 null,
                 {
                   label: props.grid ? "Hide the dots" : "Show dots",
-                  icon: props.grid ? <Check size={16} /> : null,
+                  checked: props.grid,
                   run: () => props.onGrid(!props.grid),
                 },
                 {
                   label: props.cards ? "Hide the model and connector cards" : "Show the model and connector cards",
-                  icon: props.cards ? <Check size={16} /> : null,
+                  checked: props.cards,
                   run: () => props.onCards(!props.cards),
                 },
               ]}

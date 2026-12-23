@@ -243,9 +243,9 @@ pub enum PreflightError {
     NoToolHost(String),
     #[error("node `{0}` starts flows of its own, which this program cannot do. Open the flow in the Noon app or command line")]
     NoManager(String),
-    #[error("this flow opens web pages with Noon's own browser, which is not set up here. Add it in the Noon app: Settings, Web and apps")]
+    #[error("this flow opens web pages with Noon's own browser, which is not here yet. The Noon app downloads it by itself once it has started")]
     NoBrowser,
-    #[error("this flow works in an app on this computer, and that is not switched on here. Turn it on in the Noon app: Settings, Web and apps")]
+    #[error("this flow works in an app on this computer, which this program cannot do. Open the flow in the Noon app or command line")]
     NoDesktop,
     #[error("node `{node}` uses the tool `{tool}`, which is not installed here yet. Add it in the Noon app, or with `flowagent tools install <file>`")]
     ToolMissing { node: String, tool: String },

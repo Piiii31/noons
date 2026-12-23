@@ -4,12 +4,9 @@ import { PROVIDERS } from "../flow/providers";
 
 export const SECTIONS = [
   { id: "appearance", name: "Appearance" },
-  { id: "defaults", name: "Folders and defaults" },
   { id: "providers", name: "Other models" },
-  { id: "web", name: "Web and apps" },
   { id: "accounts", name: "Accounts" },
   { id: "spending", name: "Spending" },
-  { id: "github", name: "GitHub" },
   { id: "notifications", name: "Notifications" },
   { id: "advanced", name: "Advanced and data" },
 ] as const;
@@ -25,7 +22,7 @@ export interface Findable {
   section: SectionId;
   /** Other words a person may type for it. */
   also?: string;
-  /** What to point at, for a setting that shows only once something else is opened. */
+  /** What to point at, for a setting that shows only once something else is opened or switched on. */
   under?: string;
 }
 
@@ -36,11 +33,6 @@ export const FINDABLE: Findable[] = [
   { name: "Motion", section: "appearance", also: "animation reduce" },
   { name: "Dot grid behind the canvas", section: "appearance", also: "background dots" },
   { name: "Model and connector cards under steps", section: "appearance", also: "canvas tool" },
-  { name: "Working folder", section: "defaults", also: "directory path files workspace" },
-  { name: "Model for new steps", section: "defaults", also: "default" },
-  { name: "Model for searching skills", section: "defaults", also: "reading github" },
-  { name: "Which models steps may use", section: "defaults", also: "free paid local offline cost" },
-  { name: "Weigh big jobs with several models", section: "defaults", also: "council planning discovery helpers" },
   ...PROVIDERS.map(({ id, label }): Findable => ({
     name: id === "claude" ? "Claude Code" : label,
     section: "providers",
@@ -48,11 +40,6 @@ export const FINDABLE: Findable[] = [
   })),
   { name: "Add a service", section: "providers", also: "gateway custom address provider" },
   { name: "Token saver", section: "providers", also: "tokens economizer fewer cheaper", under: "Claude Code" },
-  { name: "Obscura", section: "web", also: "browser internet pages read research sources" },
-  { name: "Sites you signed in to for Noon", section: "web", also: "login account forget sign out website cookies" },
-  { name: "Searching the web", section: "web", also: "internet keenable free" },
-  { name: "Apps on this computer", section: "web", also: "desktop windows linux mac control automation notepad press type" },
-  { name: "Freefall (preview)", section: "web", also: "desktop windows apps control computer automation" },
   { name: "Claude Code", section: "accounts", also: "account switch identity work personal" },
   { name: "Other companies", section: "accounts", also: "account key switch work personal" },
   { name: "Move to another model by itself", section: "accounts", also: "limit switch automatic fallback" },
@@ -60,9 +47,10 @@ export const FINDABLE: Findable[] = [
   { name: "Spending limit for new flows", section: "spending", also: "budget money cost dollars" },
   { name: "Most to spend in a day", section: "spending", also: "daily budget money cost limit" },
   { name: "Most to spend in a month", section: "spending", also: "monthly budget money cost limit" },
-  { name: "GitHub", section: "github", also: "token publish gist share link connect" },
   { name: "Tell me when something ends or needs me", section: "notifications", also: "message sound alert run chat card" },
   { name: "Developer mode", section: "advanced", also: "technical turns timeout" },
+  { name: "Which models steps may use", section: "advanced", also: "free paid local offline cost", under: "Developer mode" },
+  { name: "Weigh big jobs with several models", section: "advanced", also: "council planning discovery helpers", under: "Developer mode" },
   { name: "Data folder", section: "advanced", also: "files where kept" },
   { name: "Clear run history", section: "advanced", also: "delete runs" },
   { name: "Reset settings", section: "advanced", also: "defaults start over" },

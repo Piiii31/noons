@@ -540,6 +540,19 @@ async fn without_a_browser_there_is_nothing_to_call() {
     assert!(named(&tools, "browser_navigate") && !named(&tools, "browser_search"));
 }
 
+/// Into a folder of its own: `NOON_REACH=<folder> cargo test -p flow-app --test reach
+/// what_is_missing -- --ignored --nocapture`.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "downloads about 125 MB"]
+async fn what_is_missing_is_downloaded() {
+    let data = std::path::PathBuf::from(std::env::var("NOON_REACH").unwrap());
+    let missing = flow_app::reach::missing(&data).await;
+    println!("missing: {missing:?}");
+    flow_app::reach::add_all(&data, missing).await;
+    assert_eq!(flow_app::reach::waits(), None);
+    assert_eq!(flow_app::reach::missing(&data).await, []);
+}
+
 /// Opens real pages with the browsers installed in the data folder `NOON_REACH` names:
 /// `cargo test -p flow-app --test reach -- --ignored --nocapture`.
 #[tokio::test(flavor = "multi_thread")]
@@ -829,7 +842,10 @@ fn a_flow_that_browses_needs_a_browser_and_its_pages_go_with_the_run() {
     };
     let options = with_reach(data.path(), &flow, "run-1", None, options);
     let refused = flow_runner::preflight(&flow, &options).unwrap_err();
-    assert!(refused.to_string().contains("Web and apps"), "{refused}");
+    assert!(
+        refused.to_string().contains("downloads it by itself"),
+        "{refused}"
+    );
 
     let history = flow_app::History::new(data.path());
     let run = history
@@ -984,19 +1000,11 @@ async fn a_step_works_only_in_the_apps_its_flow_names() {
     let out = ran(&bench, file, steps(), &[], Some(ask)).await;
     assert!(out["look"].ends_with("done."), "{}", out["look"]);
 
-    // Where nothing works in apps, the flow is refused before it starts.
+    // A flow that only works in apps needs no browser, and nothing to switch on.
     let data = tempfile::tempdir().unwrap();
-    let only = file.replace("Browse, ", "");
-    let flow = flow_core::parse(&only).unwrap();
-    let options = RunOptions {
-        inputs: [("shop".to_string(), "shop.example".to_string())].into(),
-        workdir: data.path().into(),
-        serve: Some(flow_app::bridged()),
-        ..RunOptions::default()
-    };
-    let options = with_reach(data.path(), &flow, "run-1", None, options);
-    let refused = flow_runner::preflight(&flow, &options).unwrap_err();
-    assert!(refused.to_string().contains("switched on"), "{refused}");
+    let only = flow_core::parse(&file.replace("Browse, ", "")).unwrap();
+    let options = with_reach(data.path(), &only, "run-1", None, RunOptions::default());
+    assert_eq!(options.own.unwrap().can, ["Desktop"]);
 }
 
 /// Stop is for all work in apps on a computer, so tests of that take turns.
@@ -1808,8 +1816,6 @@ async fn little(at: &Path) -> tokio::process::Child {
 async fn a_real_window_is_worked_in_and_its_app_hears_of_it() {
     let _alone = APPS.lock().await;
     let bench = bench(&[]).await;
-    let settings = bench.data.path().join("settings.json");
-    std::fs::write(settings, r#"{"windowsApps":true}"#).unwrap();
     let _little = little(bench.data.path()).await;
 
     let tools = bench.says("real", "", true);

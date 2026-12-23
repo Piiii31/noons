@@ -74,8 +74,6 @@ const FIX: Record<Exclude<Fix, "retry">, string> = {
   limit: "Change the limit",
   provider: "Set up the model",
   program: "Set up the program",
-  browser: "Add a browser",
-  apps: "Turn on work in apps",
 };
 
 interface Props {

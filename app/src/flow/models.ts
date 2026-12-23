@@ -37,6 +37,10 @@ export interface ClaudeModel {
   description: string;
   disabled: boolean;
   supportsEffort: boolean;
+  /** What older versions of Claude Code do not say. */
+  supportedEffortLevels?: string[];
+  supportsThinkingOff?: boolean | null;
+  supportsAutoMode?: boolean | null;
 }
 
 /** Thinking cannot be turned off. */
@@ -62,11 +66,13 @@ export const MODELS: ModelChoice[] = [
   model("claude-fable-5-2", "Fable 5.2", "fixed", ALWAYS),
   model("claude-fable-5-1", "Fable 5.1", "fixed", ALWAYS),
   model("claude-fable-5", "Fable 5", "fixed", ALWAYS),
+  model("claude-opus-5-6", "Opus 5.6", "fixed", ALWAYS),
   model("claude-opus-5-5", "Opus 5.5", "fixed", ALWAYS),
   model("claude-opus-5", "Opus 5", "fixed", OPTIONAL),
   model("claude-opus-4-8", "Opus 4.8", "fixed", OPTIONAL),
   model("claude-opus-4-7", "Opus 4.7", "fixed", OPTIONAL),
   model("claude-opus-4-6", "Opus 4.6", "fixed", NO_XHIGH),
+  model("claude-sonnet-5-6", "Sonnet 5.6", "fixed", ALWAYS),
   model("claude-sonnet-5-5", "Sonnet 5.5", "fixed", ALWAYS),
   model("claude-sonnet-5", "Sonnet 5", "fixed", OPTIONAL),
   model("claude-sonnet-4-6", "Sonnet 4.6", "fixed", NO_XHIGH),
@@ -91,14 +97,22 @@ function versionName(id: string): string {
 export function hearClaudeModels(list: ClaudeModel[]): void {
   // "default" is another name for one that is listed by itself.
   const offered = list.filter((each) => !each.disabled && each.value.trim() && each.value !== "default");
-  const efforts = (id: string, takes: boolean) => typed(id)?.efforts ?? (takes ? ALWAYS : NO_LEVELS);
+  const efforts = (id: string, each: ClaudeModel): Effort[] => {
+    const levels = (each.supportedEffortLevels ?? []).filter((level): level is Effort => level in EFFORT_NAMES);
+    if (levels.length || each.supportsThinkingOff) return each.supportsThinkingOff ? ["off", ...levels] : levels;
+    return typed(id)?.efforts ?? (each.supportsEffort ? ALWAYS : NO_LEVELS);
+  };
+  // It says so only of the models that can. When it says so of none, it is one that does not tell.
+  const tellsAuto = offered.some((each) => each.supportsAutoMode);
+  const auto = (id: string, each: ClaudeModel) =>
+    tellsAuto ? each.supportsAutoMode === true : (typed(id)?.auto ?? true);
   const named = offered.map(
     (each): ModelChoice => ({
       id: each.value,
       name: each.displayName || typed(each.value)?.name || versionName(each.value),
       group: each.value.startsWith("claude-") ? "fixed" : "newest",
-      efforts: efforts(each.value, each.supportsEffort),
-      auto: typed(each.value)?.auto ?? true,
+      efforts: efforts(each.value, each),
+      auto: auto(each.value, each),
       about: each.description || undefined,
     }),
   );
@@ -106,11 +120,12 @@ export function hearClaudeModels(list: ClaudeModel[]): void {
     const id = each.resolvedModel;
     if (!id?.startsWith("claude-") || id === each.value) return [];
     const name = typed(id)?.name ?? versionName(id);
-    return [{ id, name, group: "fixed", efforts: efforts(id, each.supportsEffort), auto: typed(id)?.auto ?? true }];
+    return [{ id, name, group: "fixed", efforts: efforts(id, each), auto: auto(id, each) }];
   });
-  const byId = new Map(named.map(choice => [choice.id, choice]));
-  for (const choice of versions) if (!byId.has(choice.id)) byId.set(choice.id, choice);
-  heard = [...byId.values()];
+  const fixed = named.filter((choice) => choice.group === "fixed");
+  const newest = named.filter((choice) => choice.group === "newest");
+  // One that is in both keeps the earlier place and what Claude Code says of it.
+  heard = [...new Map([...newest, ...versions, ...fixed].map((choice) => [choice.id, choice])).values()];
 }
 
 export const liveClaudeModels = () => heard;
@@ -146,7 +161,11 @@ export function modelAbout(id: string | undefined): string {
   if (provider !== "claude") return providerInfo(provider).about;
   const choice = known(id);
   if (!choice) return ABOUT.other;
-  return choice.group === "fixed" ? "Stays on this version" : (choice.about ?? ABOUT[family(id)]);
+  if (choice.group === "fixed") return "Stays on this version";
+  const kind = family(id);
+  const about = choice.about ?? ABOUT[kind];
+  // Its version is in the list a second time, by the name that stays on it.
+  return id === kind ? `Always the newest ${versionName(id)}. ${about}` : about;
 }
 
 export function modelName(id: string | undefined): string {

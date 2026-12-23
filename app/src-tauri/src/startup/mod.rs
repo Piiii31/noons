@@ -20,6 +20,8 @@ use serde::Serialize;
 pub enum Outcome {
     Ok,
     Info(String),
+    /// A program that Noon works with has a newer version.
+    Update(String),
     /// Noon works, with something the person should know.
     Warn(String),
     /// Something Noon needs is not there.
@@ -45,7 +47,7 @@ pub trait Check: Send + Sync + 'static {
 pub struct Report {
     pub id: &'static str,
     pub title: &'static str,
-    /// `checking`, `ok`, `warn` or `fail`.
+    /// `checking`, `ok`, `info`, `update`, `warn` or `fail`.
     pub state: &'static str,
     pub words: String,
 }
@@ -63,6 +65,7 @@ impl Report {
     fn settle(&mut self, outcome: Outcome) {
         (self.state, self.words) = match outcome {
             Outcome::Info(words) => ("info", words),
+            Outcome::Update(words) => ("update", words),
             Outcome::Ok => ("ok", String::new()),
             Outcome::Warn(words) => ("warn", words),
             Outcome::Fail(words) => ("fail", words),

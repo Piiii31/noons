@@ -34,6 +34,23 @@ export async function tellAway(
   }
 }
 
+const TOLD = "flowagent.hidden";
+
+/** Where Noon's icon is on this system, and how to end Noon there. */
+export const iconPlace = (agent: string) =>
+  agent.includes("Windows")
+    ? "Its icon is beside the clock: right-click it to quit."
+    : agent.includes("Mac")
+      ? "Its icon is at the top of the screen: right-click it to quit."
+      : "Its icon is in the panel: press it to open Noon or to quit.";
+
+/** Says where Noon went, the first time its window is closed. */
+export function tellHidden() {
+  if (localStorage.getItem(TOLD)) return;
+  localStorage.setItem(TOLD, "true");
+  void tellAway(true, { title: "Noon is still running", text: iconPlace(navigator.userAgent) }, () => {});
+}
+
 /** Goes where the card was about when it is pressed. Once in the app. */
 export function useCard() {
   useEffect(() => {

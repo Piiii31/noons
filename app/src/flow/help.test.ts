@@ -21,7 +21,7 @@ test("the help sends people only to places the app has", () => {
   const said = [...TOPICS.flatMap(({ items }) => items.map(({ answer }) => answer)), ...GUIDE_STEPS.map(({ say }) => say)].join("\n");
   expect(said).not.toMatch(/Agent (tab|panel)|New page|sidebar|under Recent|(under|on) Results/);
   const sections = [...said.matchAll(/Settings, under (.+?)(?=[,.]| and (?:paste|press))/g)].map(([, name]) => name);
-  expect(sections.length).toBeGreaterThan(10);
+  expect(sections.length).toBeGreaterThan(5);
   for (const name of sections) expect(SECTIONS.map((section) => section.name)).toContain(name);
 });
 

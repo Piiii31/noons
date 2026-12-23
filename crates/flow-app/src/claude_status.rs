@@ -85,8 +85,8 @@ pub fn parse_auth_status(json: &str) -> Option<bool> {
         .as_bool()
 }
 
-/// What `claude` printed, or `None` if it did not answer in time.
-fn ask(program: &Path, args: &[&str], config_dir: Option<&Path>) -> Option<String> {
+/// What a program printed, or `None` if it did not answer in time.
+pub(crate) fn ask(program: &Path, args: &[&str], config_dir: Option<&Path>) -> Option<String> {
     let mut command = Command::new(program);
     if let Some(dir) = config_dir {
         command.env("CLAUDE_CONFIG_DIR", dir);

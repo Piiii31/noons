@@ -1,4 +1,4 @@
-import { Fragment, useContext, useEffect, useRef, useState } from "react";
+import { Fragment, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { api, type Entry } from "../../api";
 import {
   commandsMatching,
@@ -17,8 +17,7 @@ import {
 import type { ChatMode } from "../../flow/chat";
 import { autoHint, chatAuto, chatModel, chatModelGroups } from "../../flow/chatModel";
 import { EFFORT_NAMES, effortsFor, modelName, validEffort } from "../../flow/models";
-import { readsImages, shortName } from "../../flow/modelSearch";
-import { splitModel } from "../../flow/providers";
+import { nameIn, readsImages } from "../../flow/modelSearch";
 import type { Talk } from "../../useChat";
 import {
   ArrowUp,
@@ -48,28 +47,34 @@ import { ModelChooser } from "../pickers";
 import { ModelCatalog, ModelFavorites, ProviderModels } from "../providerModels";
 import type { SkillChoice } from "../Extras";
 import type { CanvasHand } from "./AgentPanel";
-import { ThisComputer, type Place } from "./ThisComputer";
+import { ThisComputer } from "./ThisComputer";
 
-export const MODES: { id: ChatMode; name: string; hint: string; icon: typeof Hand }[] = [
+/** `line` is what a mode does in a few words; `hint` is all of it. Green asks, and rose goes furthest by itself. */
+const MODES: { id: ChatMode; name: string; line: string; hint: string; icon: typeof Hand; tone?: "lime" | "amber" | "rose" }[] = [
   {
     id: "ask",
     name: "Ask me first",
+    line: "Asks before it changes a file",
+    tone: "lime",
     hint: "Reads this folder on its own. Asks before it changes anything or looks outside it.",
     icon: Hand,
   },
   {
     id: "edits",
     name: "Accept edits",
+    line: "Changes files without asking",
+    tone: "amber",
     hint: "Changes and deletes files in this folder without asking. Other things still ask.",
     icon: FilePen,
   },
   {
     id: "plan",
     name: "Plan first",
+    line: "Shows a plan and changes nothing",
     hint: "Looks around and proposes a plan. Changes nothing until you approve it.",
     icon: ListTodo,
   },
-  { id: "auto", name: "Approve for me", hint: "", icon: Zap },
+  { id: "auto", name: "Approve for me", line: "", hint: "", icon: Zap, tone: "rose" },
 ];
 
 /** A line of the "/" or "@" list. */
@@ -86,7 +91,8 @@ interface Props {
   defaultModel: string;
   canvas?: CanvasHand;
   skills: SkillChoice[];
-  place: Place;
+  /** The menu of the working folder, where the top of the window does not show it already. */
+  folderMenu?: ReactNode;
   /** Turns Remote Control on (after asking) or off. */
   onRemote: () => void;
   onNew: () => void;
@@ -123,7 +129,7 @@ const appended = (text: string, addition: string) =>
   text && !/\s$/.test(text) ? `${text} ${addition}` : `${text}${addition}`;
 
 /** The box to write in, and what goes with the message. */
-export function Composer({ talk, folder, defaultModel, canvas, skills, place, onRemote, onNew }: Props) {
+export function Composer({ talk, folder, defaultModel, canvas, skills, folderMenu, onRemote, onNew }: Props) {
   const { chat, options, draft } = talk;
   const box = useRef<HTMLTextAreaElement>(null);
   const [caret, setCaret] = useState(0);
@@ -147,17 +153,10 @@ export function Composer({ talk, folder, defaultModel, canvas, skills, place, on
   const current = MODES.find((each) => each.id === mode)!;
   const levels = effortsFor(model);
   const effort = validEffort(model, options.effort);
-  /** A provider's own name for a model, where its list was fetched, is shorter than the id. */
-  const nameOf = (id: string) => {
-    const { provider, model: name } = splitModel(id);
-    const one = catalogs[provider]?.find((each) => each.id === name);
-    return one ? shortName(one) : modelName(id);
-  };
+  const nameOf = (id: string) => nameIn(id, catalogs);
   const voice = voiceTypingHere(navigator.userAgent);
   /** Pictures in the message that the chosen model is known not to see. */
   const unseen = readsImages(model, catalogs) === false ? picturesIn(draft) : [];
-  /** What a mode means for this model: Auto is Claude Code's check or Noon's own. */
-  const hintOf = (each: (typeof MODES)[number]) => (each.id === "auto" ? autoHint(model) : each.hint);
 
   const trigger = dismissed === draft ? null : triggerAt(draft, caret);
   const kind = opened ? "command" : trigger?.kind;
@@ -197,7 +196,7 @@ export function Composer({ talk, folder, defaultModel, canvas, skills, place, on
     { id: "mention", section: "Context", label: "Mention a file", words: "@", run: (rest) => write(appended(rest, "@")) },
     { id: "attach", section: "Context", label: "Attach a file…", run: attach },
     // Other providers' models are found by typing a few letters of one; the one chosen is always shown.
-    ...chatModelGroups(options.model, defaultModel, found, undefined, catalogs).flatMap((group, at) =>
+    ...chatModelGroups(model, found, undefined, catalogs).flatMap((group, at) =>
       group.models
         .filter((each) => at === 0 || query.trim() !== "" || each.checked)
         .map(
@@ -458,12 +457,13 @@ export function Composer({ talk, folder, defaultModel, canvas, skills, place, on
       <div>
         <div className="agent-strip" role="group" aria-label="What the chat works with">
           <ThisComputer
-            place={place}
             chat={chat.chat}
+            appsOff={options.appsOff}
+            onAppsOff={(appsOff) => talk.change({ appsOff })}
             chrome={who.byClaude ? options.browser : null}
             onChrome={(browser) => talk.change({ browser })}
           />
-          {!canvas && place.folderMenu}
+          {folderMenu}
           {canvas &&
             (withFlow ? (
               <span
@@ -537,20 +537,32 @@ export function Composer({ talk, folder, defaultModel, canvas, skills, place, on
                 <button
                   type="button"
                   className="foot-mode"
+                  data-tone={current.tone}
                   aria-label={`Mode: ${current.name}`}
-                  title={`${hintOf(current)} Shift+Tab changes it.`}
+                  title={mode === "auto" ? autoHint(model) : current.hint}
                 >
+                  <current.icon size={16} aria-hidden="true" />
                   <span>{current.name}</span>
                   <ChevronDown size={13} aria-hidden="true" />
                 </button>
               }
-              entries={MODES.map((each) => ({
-                label: each.name,
-                hint: hintOf(each),
-                icon: each.id === mode ? <Check size={16} /> : <each.icon size={16} />,
-                disabled: each.id === "auto" && !auto,
-                run: () => talk.change({ mode: each.id }),
-              }))}
+              entries={[
+                ...MODES.map((each) => ({
+                  label: each.name,
+                  // Claude Code has its own check of what is safe; for every other model it is Noon's.
+                  hint: each.line || `${who.byClaude ? "Claude" : "Noon"} checks each step itself`,
+                  icon: (
+                    <span className="badge" data-tone={each.tone}>
+                      <each.icon size={17} />
+                    </span>
+                  ),
+                  checked: each.id === mode,
+                  disabled: each.id === "auto" && !auto,
+                  run: () => talk.change({ mode: each.id }),
+                })),
+                null,
+                { id: "keys", label: "Shift + Tab goes to the next one", head: true, run: () => {} },
+              ]}
             />
             <span className="grow" />
             {who.byClaude && options.browser && (
@@ -580,7 +592,7 @@ export function Composer({ talk, folder, defaultModel, canvas, skills, place, on
                       ...[undefined, ...levels].map((level) => ({
                         id: `effort:${level ?? ""}`,
                         label: level ? EFFORT_NAMES[level] : "Default",
-                        icon: effort === level ? <Check size={16} /> : undefined,
+                        checked: effort === level,
                         run: () => talk.change({ effort: level ?? "" }),
                       })),
                       null,
@@ -590,7 +602,8 @@ export function Composer({ talk, folder, defaultModel, canvas, skills, place, on
                 ...[...new Set([model, ...favorites])].slice(0, MOST_FAVORITES).map((each) => ({
                   id: each,
                   label: nameOf(each),
-                  icon: each === model ? <Check size={16} /> : <ModelMark model={each} />,
+                  icon: <ModelMark model={each} />,
+                  checked: each === model,
                   run: () => talk.change({ model: each }),
                 })),
                 { label: "All models…", icon: <Cpu size={16} />, run: () => setChoosing(true) },
@@ -626,10 +639,9 @@ export function Composer({ talk, folder, defaultModel, canvas, skills, place, on
       </div>
       {choosing && (
         <ModelChooser
-          label="Model"
-          value={options.model}
-          unset={`As in Settings (${modelName(defaultModel)})`}
-          standsFor={defaultModel}
+          label="Model of this chat"
+          value={model}
+          unset={null}
           reads
           onChange={(next) => talk.change({ model: next })}
           onClose={() => setChoosing(false)}

@@ -8,6 +8,7 @@ import { FIT } from "./canvas/view";
 import { addConnector } from "./flow/connectors";
 import { asksClaude, flowUses } from "./flow/cards";
 import { modelName } from "./flow/models";
+import { nameIn } from "./flow/modelSearch";
 import { providerOf } from "./flow/providers";
 import { standInModel } from "./flow/standIn";
 import { connectorProblems, withConnector } from "./flow/connectorStatus";
@@ -52,6 +53,7 @@ import {
   CircleAlert,
   ClipboardPaste,
   Copy,
+  Cpu,
   Download,
   FilePlus,
   FolderOpen,
@@ -60,7 +62,6 @@ import {
   Plug,
   Save,
   SaveAll,
-  Share2,
   Sparkles,
   Star,
   Trash2,
@@ -79,8 +80,16 @@ import { StepList } from "./ui/StepList";
 import { ClaudeBanner } from "./ui/ClaudeBanner";
 import { usesOfProviders, withPrograms, type ProviderUse } from "./flow/providerState";
 import { Developer } from "./ui/developer";
-import { DefaultModel, ModelCatalog, ModelFavorites, OtherModelsLink, ProviderModels, SkillReader } from "./ui/providerModels";
-import { useCatalogs } from "./ui/useCatalogs";
+import {
+  DefaultModel,
+  ModelCatalog,
+  ModelFavorites,
+  OtherModelsLink,
+  ProviderModels,
+  ProviderStatuses,
+  SkillReader,
+} from "./ui/providerModels";
+import { useCatalogs, useModelRounds } from "./ui/useCatalogs";
 import { Workdir } from "./ui/workdir";
 import { ConnectorDialog } from "./ui/ConnectorDialog";
 import { NeedsStrip } from "./ui/NeedsStrip";
@@ -112,7 +121,7 @@ import { useDocument } from "./useDocument";
 import { diffFlows } from "./flow/diff";
 import type { CanvasHand } from "./ui/agent/AgentPanel";
 import { useNarrow } from "./useNarrow";
-import { useCard, useChatNotice, useDoneNotice } from "./useDoneNotice";
+import { tellHidden, useCard, useChatNotice, useDoneNotice } from "./useDoneNotice";
 import { FolderMenu, TopBar } from "./ui/TopBar";
 import { useRecovery } from "./useRecovery";
 import { lastAsk, sameFlow, skillRequest, type SkillNeed } from "./flow/agent";
@@ -136,7 +145,6 @@ import {
   Canvas,
   CallDialog,
   CanvasProvider,
-  ConnectDialog,
   CreateDialog,
   FlowPicker,
   FlowSettings,
@@ -146,10 +154,10 @@ import {
   ImportDialog,
   InstallDialog,
   LimitDialog,
+  ModelChooser,
   N8nDialog,
   NodeSettings,
   PackDialog,
-  PublishDialog,
   RunDialog,
   RunPanel,
   Schedules,
@@ -158,10 +166,11 @@ import {
   ShareChat,
   Skills,
   Toolbar,
+  Updates,
   warmUp,
 } from "./lazy";
 import { useLaunchScreen } from "./splash";
-import { withFolder, worksInApps } from "./flow/settings";
+import { withFolder } from "./flow/settings";
 
 /** Where a message is written. */
 const BOX = ".agent-box textarea";
@@ -205,7 +214,9 @@ type Ask =
   | { kind: "allow"; preset: Preset; spot?: Spot }
   /** Step cards a flow brought that the person does not keep yet. */
   | { kind: "cards"; cards: [string, StepStyle][] }
-  | { kind: "paste" | "schedule" | "new" | "quit" | "connect" | "publish" | "check" }
+  | { kind: "paste" | "schedule" | "new" | "quit" | "check" }
+  /** The model of steps that have none of their own. */
+  | { kind: "model" }
   /** A flow about to be shared as one file. */
   | { kind: "pack"; from: PackFrom }
   | { kind: "shareChat"; chat: string; folder: string }
@@ -221,6 +232,8 @@ type Ask =
   | { kind: "tool"; name: string }
   /** Putting a program on this computer for the person. */
   | { kind: "install"; install: InstallKind }
+  /** The programs here by version, to bring one to another. */
+  | { kind: "updates" }
   | null;
 
 export function App() {
@@ -246,14 +259,12 @@ export function App() {
   /** Whether each provider of models can be used, looked at again whenever the page changes. */
   const [providers, setProviders] = useState<Record<string, ProviderUse>>({});
   const [providerStatuses, setProviderStatuses] = useState<ProviderStatus[]>([]);
+  const seeProviders = (found: ProviderStatus[]) => {
+    setProviders(usesOfProviders(found));
+    setProviderStatuses(found);
+  };
   useEffect(() => {
-    api.providerStatus().then(
-      (found) => {
-        setProviders(usesOfProviders(found));
-        setProviderStatuses(found);
-      },
-      () => {},
-    );
+    api.providerStatus().then(seeProviders, () => {});
   }, [view]);
   const [shown, setShown] = useState<Shown>("canvas");
   /** Beside a flow the menu gives up its words, unless it was opened by hand. */
@@ -326,20 +337,27 @@ export function App() {
       favoriteModels: starred.includes(id) ? starred.filter((one) => one !== id) : [...starred, id],
     });
   };
-  useLaunchScreen(loaded, openOtherModels);
+  useLaunchScreen(loaded, openOtherModels, () => setAsk({ kind: "updates" }), () => {
+    api.reachGet().then(
+      (some) =>
+        some &&
+        showToast({ kind: "info", text: "Noon is downloading its tools for web pages and apps. You can go on working." }),
+      () => {},
+    );
+  });
   // While the first screen is up, the rest is fetched.
   useEffect(() => {
     if (loaded) warmUp();
   }, [loaded]);
   const favorites = useFavorites(say);
-  const claude = useClaude(loaded ? settings.claudePath : undefined);
+  const [modelRound, askForModels] = useModelRounds(view);
+  const claude = useClaude(loaded ? settings.claudePath : undefined, modelRound);
   const talk = useChat();
-  /** The models each provider with a key offers, and those of a model in use, fetched once, for the pickers. */
-  const [catalogRefresh, refreshCatalogs] = useState(0);
+  /** The models each provider with a key offers, and those of a model in use, for the pickers. */
   const modelCatalogs = useCatalogs(providerStatuses, [
     providerOf(settings.defaultModel ?? undefined),
     providerOf(talk.options.model || undefined),
-  ], catalogRefresh);
+  ], modelRound);
   // Without Claude Code, a connected model takes Claude's place, so that a key is all it takes.
   const noClaude = claude.status?.state === "notFound";
   const claudeIsDefault = providerOf(settings.defaultModel ?? undefined) === "claude";
@@ -354,7 +372,7 @@ export function App() {
     if (talk.options.model && providerOf(talk.options.model) === "claude") talk.change({ model: "" });
     showToast({
       kind: "info",
-      text: `Claude Code is not installed, so Noon now uses ${modelName(model)}. You can change it in Settings.`,
+      text: `Claude Code is not installed, so Noon now uses ${modelName(model)}. You can choose another in the chat, and at the top of the Playground.`,
     });
     // Looked at again when what is connected changes, not each time the chat does.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -384,19 +402,6 @@ export function App() {
     if (!(view === "canvas" && chatShown)) setView("home");
   });
   useCard();
-  /** Whether there is a GitHub token, so that Publish can be offered. `null` until known. */
-  const [githubReady, setGithubReady] = useState<boolean | null>(null);
-  const refreshGithub = () =>
-    api.githubToken().then(
-      (token) => setGithubReady(token.stored || token.environment),
-      () => setGithubReady(false),
-    );
-  useEffect(() => void refreshGithub(), []);
-  const pressGithub = () => {
-    if (!githubReady) return setAsk({ kind: "connect" });
-    if (empty) return showToast({ kind: "info", text: "Add a step first. Then there is a flow to publish." });
-    setAsk({ kind: "publish" });
-  };
   /** Where steps work. Empty until the settings have been read. */
   const folder = loaded ? (settings.defaultFolder ?? fallback) : "";
   const blankFlow = () => emptyFlow(settings.newFlowBudgetUsd);
@@ -490,11 +495,19 @@ export function App() {
   const inApps = appsOf(flow.meta.permissions ?? []).length > 0;
   const [reach, setReach] = useState<ReachState | null>(null);
   useEffect(() => {
-    // Asked again on the way back from Settings, where they are set up.
-    if (browses || inApps) api.reachState().then(setReach, () => {});
-  }, [browses, inApps, view]);
-  const browser = browses && reach ? reach.parts.some((part) => part.ready) : null;
-  const desktop = inApps && reach ? worksInApps(settings, reach) : null;
+    if (!browses && !inApps) return;
+    const look = () => void api.reachState().then(setReach, () => {});
+    look();
+    // A Mac is asked again on the way back from its settings.
+    window.addEventListener("focus", look);
+    const listening = api.onReach(look);
+    return () => {
+      window.removeEventListener("focus", look);
+      void listening.then((stop) => stop());
+    };
+  }, [browses, inApps]);
+  const browser = browses && reach ? reach.browsers.length > 0 : null;
+  const desktop = inApps && reach ? reach.allowed : null;
   const plugged = useMemo(() => {
     const found = connectorProblems(flow, connectors.states);
     const lacks = [...(browser === false ? [NO_BROWSER] : []), ...(desktop === false ? [NO_DESKTOP] : [])];
@@ -550,16 +563,11 @@ export function App() {
     return () => clearTimeout(timer);
   }, [flow, folder, empty, installs]);
 
-  // Closing the window must not lose a flow without asking.
-  const dirty = useRef(false);
-  dirty.current = doc.dirty;
+  // Quitting must not lose a flow without asking. Closing the window only hides it.
+  useEffect(() => void api.unsaved(doc.dirty).catch(say), [doc.dirty]);
   useEffect(() => {
-    const listening = getCurrentWindow().onCloseRequested((event) => {
-      if (!dirty.current) return;
-      event.preventDefault();
-      setAsk({ kind: "quit" });
-    });
-    return () => void listening.then((stop) => stop());
+    const listening = [api.onQuit(() => setAsk({ kind: "quit" })), api.onHidden(tellHidden)];
+    return () => listening.forEach((one) => void one.then((stop) => stop()));
   }, []);
 
   /** What the flow that is open needs connectors for: set when it comes from n8n. */
@@ -736,6 +744,12 @@ export function App() {
   const chooseClaude = () => {
     api.pickProgram().then((claudePath) => (claudePath ? updateSettings({ claudePath }) : undefined), say);
   };
+  /** A program was installed or changed, so it is looked at again. */
+  const programsChanged = () => {
+    claude.check();
+    askForModels();
+    api.providerStatus().then(seeProviders, () => {});
+  };
   const signInToClaude = () => {
     api.accountSignIn("own").then(
       () => showToast({ kind: "info", text: "Your browser opens to sign in. When you are done, press Check again." }),
@@ -879,12 +893,14 @@ export function App() {
       const lacking = found.find((one) => !one.installed) ?? found[0];
       return lacking ? setAsk({ kind: "tool", name: lacking.name }) : setView("settings");
     }
-    if (fix === "browser" || fix === "apps") return openSettings("web");
     // Claude Code, its sign-in and every other model are set up in one place.
     if (fix !== "limit") return openOtherModels();
     openFlowSettings();
     focusField("Spending limit per run, in dollars");
   };
+
+  /** Opens the page of a Mac's settings that lets Noon work in apps. */
+  const letIntoApps = () => void api.reachAskToAllow().catch(say);
 
   /** The connectors and programs of the open flow, with how each one stands. */
   const usedTools = {
@@ -895,10 +911,9 @@ export function App() {
   };
   const fixSetup = (fix: CheckFix) => {
     if (fix.kind === "settings") openOtherModels();
-    else if (fix.kind === "browser") openSettings("web");
+    else if (fix.kind === "apps") letIntoApps();
     else if (fix.kind === "claude") fixClaude();
     else if (fix.kind === "folder") pickFolder();
-    else if (fix.kind === "github") setAsk({ kind: "connect" });
     else if (fix.kind === "connector" && fix.name) setAsk({ kind: "connector-keys", name: fix.name });
     else if (fix.kind === "program" && fix.name) setAsk({ kind: "tool", name: fix.name });
   };
@@ -1540,6 +1555,7 @@ export function App() {
     },
     null,
     { label: "Settings", keys: "Ctrl+,", run: () => setView("settings") },
+    { label: "Quit Noon", hint: "Closing the window keeps it running", run: () => void api.quit().catch(say) },
   ];
   const latestKeys = useRef<(event: KeyboardEvent) => void>(() => {});
   latestKeys.current = (event) => {
@@ -1588,11 +1604,6 @@ export function App() {
       icon: <Download size={16} />,
       disabled: empty,
       run: () => setAsk({ kind: "pack", from: { flow, path: doc.path, folder } }),
-    },
-    {
-      label: githubReady ? "Publish to GitHub…" : "Connect GitHub…",
-      icon: <Share2 size={16} />,
-      run: pressGithub,
     },
   ];
 
@@ -1746,7 +1757,6 @@ export function App() {
             flow={flow}
             path={doc.path}
             folder={folder}
-            apps={settings.windowsApps || settings.freefall}
             onChange={(next) => change(next, "flow settings")}
           />
         )}
@@ -1758,10 +1768,24 @@ export function App() {
   const folderMenu = (
     <FolderMenu folder={folder} recent={settings.recentFolders} onChoose={workIn} onPick={pickFolder} />
   );
-  const chatPlace = { control: settings, onSetUp: () => openSettings("web") };
+  const stepsModel = (
+    <button
+      type="button"
+      className="btn btn-quiet bar-btn"
+      title="The model of steps that have none of their own, also when a flow runs on a schedule"
+      aria-haspopup="dialog"
+      onClick={() => setAsk({ kind: "model" })}
+    >
+      <Cpu size={16} aria-hidden="true" />
+      <span className="sr-only">Model of the steps: </span>
+      <span className="folder-name">{nameIn(settings.defaultModel ?? "sonnet", modelCatalogs)}</span>
+      <ChevronDown size={14} aria-hidden="true" />
+    </button>
+  );
 
   return (
     <Developer.Provider value={settings.developerMode}>
+      <ProviderStatuses.Provider value={providerStatuses}>
       <ProviderModels.Provider value={withPrograms(settings.providerModels, providerStatuses)}>
       <ModelCatalog.Provider value={modelCatalogs}>
       <ModelFavorites.Provider value={{ list: settings.favoriteModels, toggle: toggleFavoriteModel }}>
@@ -1808,6 +1832,7 @@ export function App() {
               path={doc.path}
               savedAt={doc.savedAt}
               folder={folderMenu}
+              model={stepsModel}
               share={shareMenu}
               canShare={!empty}
               canRun={canRun}
@@ -1859,9 +1884,8 @@ export function App() {
             settings={settings}
             onChangeSettings={updateSettings}
             onProviders={(found) => {
-              refreshCatalogs(n => n + 1);
-              setProviders(usesOfProviders(found));
-              setProviderStatuses(found);
+              askForModels();
+              seeProviders(found);
             }}
           >
             {(home, onSend) => (
@@ -1870,7 +1894,7 @@ export function App() {
                 home={home}
                 folder={folder}
                 defaultModel={settings.defaultModel ?? "sonnet"}
-                place={{ ...chatPlace, folderMenu }}
+                folderMenu={folderMenu}
                 free={freeAsks}
                 onOpenFlow={openJob}
                 onKeep={keepAsFlow}
@@ -1901,7 +1925,6 @@ export function App() {
                     talk={talk}
                     folder={folder}
                     defaultModel={settings.defaultModel ?? "sonnet"}
-                    place={chatPlace}
                     canvas={hand}
                     onOpenFlow={openJob}
                     onKeep={keepAsFlow}
@@ -2075,8 +2098,8 @@ export function App() {
                             <button type="button" className="problem" onClick={() => goTo(id)}>
                               {problem}
                             </button>
-                          ) : problem === NO_BROWSER || problem === NO_DESKTOP ? (
-                            <button type="button" className="problem" onClick={() => openSettings("web")}>
+                          ) : problem === NO_DESKTOP ? (
+                            <button type="button" className="problem" onClick={letIntoApps}>
                               {problem}
                             </button>
                           ) : (
@@ -2157,16 +2180,13 @@ export function App() {
         ) : (
           <Settings
             settings={settings}
-            folder={folder}
             onChange={updateSettings}
-            onPickFolder={pickFolder}
             claude={claudeBanner}
             claudeState={claude.status}
             onCheckClaude={claude.check}
             onProviders={(found) => {
-              refreshCatalogs(n => n + 1);
-              setProviders(usesOfProviders(found));
-              setProviderStatuses(found);
+              askForModels();
+              seeProviders(found);
             }}
             at={settingsAt}
             onArrived={() => setSettingsAt(undefined)}
@@ -2343,7 +2363,7 @@ export function App() {
                   setAsk(null);
                 }}
               >
-                {ask.kind === "quit" ? "Discard and close" : "Discard and start new"}
+                {ask.kind === "quit" ? "Discard and quit" : "Discard and start new"}
               </button>
             </>
           }
@@ -2547,7 +2567,6 @@ export function App() {
           claude={claude.status}
           folder={folder}
           folderChosen={settings.defaultFolder != null}
-          github={githubReady}
           {...usedTools}
           onRecheck={() => {
             claude.check();
@@ -2562,16 +2581,11 @@ export function App() {
           key={ask.install}
           kind={ask.install}
           claude={claude.status}
-          onChanged={() => {
-            claude.check();
-            api.providerStatus().then((found) => {
-              setProviders(usesOfProviders(found));
-              setProviderStatuses(found);
-            }, () => {});
-          }}
+          onChanged={programsChanged}
           onClose={() => setAsk(null)}
         />
       )}
+      {ask?.kind === "updates" && <Updates onChanged={programsChanged} onClose={() => setAsk(null)} />}
       {ask?.kind === "tool" && (
         <ToolDialog
           flow={flow}
@@ -2604,8 +2618,15 @@ export function App() {
           onUseAccount={(provider, id) => api.providerAccountUse(provider, id)}
         />
       )}
-      {ask?.kind === "connect" && (
-        <ConnectDialog onClose={() => setAsk(null)} onChange={() => void refreshGithub()} />
+      {ask?.kind === "model" && (
+        <ModelChooser
+          label="Model of the steps"
+          value={settings.defaultModel ?? "sonnet"}
+          unset={null}
+          reads
+          onChange={(defaultModel) => updateSettings({ defaultModel })}
+          onClose={() => setAsk(null)}
+        />
       )}
       {ask?.kind === "pack" && <PackDialog from={ask.from} onClose={() => setAsk(null)} />}
       {ask?.kind === "shareChat" && (
@@ -2637,14 +2658,6 @@ export function App() {
           }
         />
       )}
-      {ask?.kind === "publish" && (
-        <PublishDialog
-          flow={flow}
-          folder={folder}
-          onClose={() => setAsk(null)}
-          onReconnect={() => setAsk({ kind: "connect" })}
-        />
-      )}
       </Suspense>
     </div>
       </OtherModelsLink.Provider>
@@ -2654,6 +2667,7 @@ export function App() {
       </ModelFavorites.Provider>
       </ModelCatalog.Provider>
       </ProviderModels.Provider>
+      </ProviderStatuses.Provider>
     </Developer.Provider>
   );
 }

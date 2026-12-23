@@ -35,48 +35,48 @@ describe("the models a chat can be switched to", () => {
     gemini: [],
   };
 
-  it("puts Claude first, with the way back to Settings", () => {
-    const [first] = chatModelGroups("", "haiku", found);
+  it("puts Claude first, with the chosen model marked", () => {
+    const [first] = chatModelGroups("haiku", found);
     expect(first.name).toBe("Claude");
-    expect(first.models[0]).toEqual({ id: "", label: "As in Settings (Haiku)", checked: true });
+    expect(first.models.filter((m) => m.checked)).toMatchObject([{ id: "haiku", label: "Haiku" }]);
     expect(first.models.map((m) => m.id)).toEqual(expect.arrayContaining(["fable", "opus", "sonnet", "haiku"]));
     // The fixed versions are for the search, not for this short list.
     expect(first.models.some((m) => m.id.startsWith("claude-"))).toBe(false);
   });
 
   it("lists the models found on each provider under its name, and none from one with none", () => {
-    const groups = chatModelGroups("", "sonnet", found);
+    const groups = chatModelGroups("sonnet", found);
     expect(groups.map((g) => g.name)).toEqual(["Claude", "Ollama", "OpenRouter"]);
     // Each group says whose it is, for the logo beside its name.
     expect(groups.map((g) => g.provider)).toEqual(["claude", "ollama", "openrouter"]);
     expect(groups[1].models.map((m) => m.id)).toEqual(["ollama:llama3.1:8b", "ollama:qwen3:4b"]);
-    expect(groups[2].models[0]).toEqual({ id: "openrouter:a/one:free", label: "a/one:free", checked: false });
+    expect(groups[2].models[0]).toMatchObject({ id: "openrouter:a/one:free", label: "a/one:free", checked: false });
   });
 
   it("marks the model that is chosen, and only that one", () => {
-    const groups = chatModelGroups("ollama:qwen3:4b", "sonnet", found);
+    const groups = chatModelGroups("ollama:qwen3:4b", found);
     const checked = groups.flatMap((g) => g.models.filter((m) => m.checked).map((m) => m.id));
     expect(checked).toEqual(["ollama:qwen3:4b"]);
   });
 
-  it("keeps a short list: the first few of a long one, and the chosen one besides", () => {
+  it("keeps a short list: the chosen one and the first few of a long one", () => {
     const many = { openrouter: Array.from({ length: 30 }, (_, i) => `v/m${i}`) };
-    const plain = chatModelGroups("", "sonnet", many, 5).find((g) => g.name === "OpenRouter")!;
+    const plain = chatModelGroups("sonnet", many, 5).find((g) => g.name === "OpenRouter")!;
     expect(plain.models).toHaveLength(5);
-    const chosen = chatModelGroups("openrouter:v/m25", "sonnet", many, 5).find((g) => g.name === "OpenRouter")!;
-    expect(chosen.models).toHaveLength(6);
-    expect(chosen.models.at(-1)).toEqual({ id: "openrouter:v/m25", label: "v/m25", checked: true });
+    const chosen = chatModelGroups("openrouter:v/m25", many, 5).find((g) => g.name === "OpenRouter")!;
+    expect(chosen.models).toHaveLength(5);
+    expect(chosen.models[0]).toMatchObject({ id: "openrouter:v/m25", label: "v/m25", checked: true });
   });
 
   it("still shows a model that no list holds, such as one found by searching", () => {
-    const groups = chatModelGroups("groq:llama-3.3-70b", "sonnet", {});
+    const groups = chatModelGroups("groq:llama-3.3-70b", {});
     expect(groups.map((g) => g.name)).toEqual(["Claude", "Groq"]);
-    expect(groups[1].models).toEqual([{ id: "groq:llama-3.3-70b", label: "llama-3.3-70b", checked: true }]);
+    expect(groups[1].models).toMatchObject([{ id: "groq:llama-3.3-70b", label: "llama-3.3-70b", checked: true }]);
   });
 
   it("shows a fixed Claude version when that is what is chosen", () => {
-    const [claude] = chatModelGroups("claude-opus-4-6", "sonnet", {});
-    expect(claude.models.find((m) => m.id === "claude-opus-4-6")).toEqual({
+    const [claude] = chatModelGroups("claude-opus-4-6", {});
+    expect(claude.models.find((m) => m.id === "claude-opus-4-6")).toMatchObject({
       id: "claude-opus-4-6",
       label: "Opus 4.6",
       checked: true,
@@ -85,7 +85,7 @@ describe("the models a chat can be switched to", () => {
 });
 
 describe("how a chat is started for a model", () => {
-  const options = { effort: "high", mode: "auto", userSettings: true, browser: true } as const;
+  const options = { effort: "high", mode: "auto", userSettings: true, browser: true, appsOff: false } as const;
 
   it("keeps what is asked for a Claude model that has it", () => {
     expect(chatSettings("sonnet", options)).toEqual({
@@ -93,6 +93,7 @@ describe("how a chat is started for a model", () => {
       mode: "auto",
       userSettings: true,
       browser: true,
+      appsOff: false,
     });
   });
 
@@ -104,6 +105,11 @@ describe("how a chat is started for a model", () => {
     expect(settings.userSettings).toBe(false);
     // Thinking levels are Claude's and Codex's.
     expect(settings.effort).toBeNull();
+  });
+
+  it("keeps apps switched off for every model, as any of them can work in apps", () => {
+    expect(chatSettings("sonnet", { ...options, appsOff: true }).appsOff).toBe(true);
+    expect(chatSettings("ollama:llama3.1", { ...options, appsOff: true }).appsOff).toBe(true);
   });
 
   it("keeps the other modes for another model, and Codex's levels", () => {
@@ -159,7 +165,7 @@ describe("the chat's model list when a provider's models have been fetched", () 
     ],
   };
   const group = (found: Record<string, string[]>, chosen = "") =>
-    chatModelGroups(chosen, "sonnet", found, 8, catalogs).find((one) => one.name === "OpenRouter")!;
+    chatModelGroups(chosen, found, 8, catalogs).find((one) => one.name === "OpenRouter")!;
 
   it("offers the fetched models, by short name, with price, tools and size", () => {
     const models = group({}).models;
@@ -181,8 +187,8 @@ describe("the chat's model list when a provider's models have been fetched", () 
   });
 
   it("is the same as before for a provider with no fetched list", () => {
-    const plain = chatModelGroups("", "sonnet", { openrouter: ["a/b"] }).find((one) => one.name === "OpenRouter")!;
-    expect(plain.models).toEqual([{ id: "openrouter:a/b", label: "a/b", checked: false }]);
+    const plain = chatModelGroups("sonnet", { openrouter: ["a/b"] }).find((one) => one.name === "OpenRouter")!;
+    expect(plain.models).toMatchObject([{ id: "openrouter:a/b", label: "a/b", checked: false }]);
   });
 });
 
@@ -203,7 +209,7 @@ describe("a program's models in the chat's list", () => {
       info("gpt-6.3-astra", { note: "ChatGPT Plus or an API key" }),
       info("gpt-6-luna", { free: true, note: "Free ChatGPT plan, with limits" }),
     ];
-    const codex = chatModelGroups("", "sonnet", { codex: [""] }, undefined, { codex: list }).find((g) => g.provider === "codex")!;
+    const codex = chatModelGroups("sonnet", { codex: [""] }, undefined, { codex: list }).find((g) => g.provider === "codex")!;
     expect(codex.models.map((m) => m.id)).toEqual(["codex:", "codex:gpt-6-luna", "codex:gpt-6.3-astra"]);
     expect(codex.models[0].label).toBe("Codex's own default");
     expect(codex.models[1].about).toContain("Free ChatGPT plan");

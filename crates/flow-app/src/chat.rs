@@ -170,6 +170,8 @@ pub struct ChatMessage {
     /// Load the person's own Claude Code settings and CLAUDE.md files.
     pub user_settings: bool,
     pub browser: bool,
+    /// Offer no work in the apps of this computer. The app switches it off.
+    pub apps_off: bool,
     /// Forget the conversation and begin another.
     pub restart: bool,
     /// The flow open on the canvas, so that Claude can talk about and change it.

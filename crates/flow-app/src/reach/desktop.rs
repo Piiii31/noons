@@ -1,5 +1,5 @@
-//! One small task in one Windows app that is open already, done by Freefall, a program the person
-//! installs and switches on themselves. It looks at the app's window, asks a model what to do, and
+//! One small task in one Windows app that is open already, done by Freefall, a program that others
+//! make and Noon downloads. It looks at the app's window, asks a model what to do, and
 //! types and presses. The model is lent by Noon over a door of its own on this computer (see
 //! `conductor_http`), so Freefall gets no key and works with whatever model the chat or step has.
 //!
@@ -25,6 +25,7 @@ use flow_runner::{
 use serde_json::{json, Value};
 
 use super::apps::{self, Deed, Desks, Step};
+use super::install::own_freefall;
 use super::{act, marked, one_line, words_of};
 use crate::chooser::stays_here;
 use crate::conductor_http::{Behind, Door};
@@ -285,20 +286,17 @@ fn places(prompt: &str, answer: &str) -> Option<Now> {
     })
 }
 
-/// Where Freefall is, when it is installed. It runs on Windows only.
-pub fn find() -> Option<PathBuf> {
+/// Where Freefall is: Noon's own copy, else one the person installed. It runs on Windows only.
+pub(super) fn find(data: &Path) -> Option<PathBuf> {
+    let theirs = || resolve_cli(PROGRAM, None).ok().map(|found| found.path);
     cfg!(windows)
-        .then(|| resolve_cli(PROGRAM, None).ok())
+        .then(|| own_freefall(data).or_else(theirs))
         .flatten()
-        .map(|found| found.path)
 }
 
-/// What does the tasks here: nothing unless the person switched it on.
+/// What does the tasks here.
 pub(super) fn doer(data: &Path) -> Option<Doer> {
-    if !Settings::load(data).freefall {
-        return None;
-    }
-    let (program, data) = (find()?, data.to_path_buf());
+    let (program, data) = (find(data)?, data.to_path_buf());
     Some(Arc::new(move |job| {
         let (program, data) = (program.clone(), data.clone());
         Box::pin(async move { work(&program, &data, job).await })

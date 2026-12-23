@@ -35,7 +35,7 @@ describe("the launch window", () => {
       { id: "model", title: "An AI model", state: "warn", words: "Not ready" },
       { id: "agy", state: "ok" },
       { id: "codex", title: "Codex", state: "info", words: "1.2.0 · Up to date" },
-      { id: "claude", state: "warn", words: "Claude Code update available · 1.1.0 → 1.2.0" },
+      { id: "claude", title: "Claude Code", state: "update", words: "Claude Code update available · 1.1.0 → 1.2.0" },
       { id: "gemini", state: "checking" },
     ]);
     expect(lines.map(line => line.textContent)).toEqual([

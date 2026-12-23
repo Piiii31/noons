@@ -18,11 +18,13 @@ import { showToast } from "./ui/kit/toasts";
 import { keptModel } from "./flow/providers";
 
 export interface ChatOptions {
-  /** Empty means the model chosen in Settings. */
+  /** Empty, until one is chosen here, means the model of the steps. */
   model: string;
   effort: string;
   mode: ChatMode;
   browser: boolean;
+  /** The apps of this computer are left alone. */
+  appsOff: boolean;
   userSettings: boolean;
 }
 
@@ -37,7 +39,7 @@ const KEY = "flowagent.chat";
 const PAST = "flowagent.history";
 
 /** What is remembered between starts. The mode and the browser are not: each
-    start asks before it acts. */
+    start asks before it acts. What was switched off stays off. */
 function firstOptions(): ChatOptions {
   let saved: Partial<ChatOptions> = {};
   try {
@@ -49,6 +51,7 @@ function firstOptions(): ChatOptions {
     model: keptModel(saved.model),
     effort: typeof saved.effort === "string" ? saved.effort : "",
     userSettings: saved.userSettings === true,
+    appsOff: saved.appsOff === true,
     mode: "ask",
     browser: false,
   };
@@ -121,8 +124,8 @@ export function useChat() {
     if (patch.model !== undefined) dispatch({ type: "picked" });
     setOptions((before) => {
       const next = { ...before, ...patch };
-      const { model, effort, userSettings } = next;
-      localStorage.setItem(KEY, JSON.stringify({ model, effort, userSettings }));
+      const { model, effort, userSettings, appsOff } = next;
+      localStorage.setItem(KEY, JSON.stringify({ model, effort, userSettings, appsOff }));
       return next;
     });
   };

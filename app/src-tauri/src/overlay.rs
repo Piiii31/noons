@@ -17,7 +17,7 @@ use tauri::{
     PhysicalSize, Position, Size, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
 };
 
-use crate::launch::MAIN;
+use crate::launch::{front, MAIN};
 
 pub const GLOW: &str = "glow";
 pub const CARD: &str = "card";
@@ -436,11 +436,7 @@ pub fn card_press(app: AppHandle, press: Press) -> tauri::Result<()> {
         Press::Close => seen(&app),
         Press::Open => {
             seen(&app);
-            if let Some(main) = app.get_webview_window(MAIN) {
-                main.unminimize()?;
-                main.show()?;
-                main.set_focus()?;
-            }
+            front(&app);
             app.emit_to(MAIN, "card", ())?;
         }
     }

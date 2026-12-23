@@ -44,6 +44,7 @@ const TABLE: &[(Provider, &str, Price)] = &[
     (Provider::Anthropic, "claude-fable-5-2", p(8.0, 40.0)),
     (Provider::Anthropic, "claude-fable-5", p(10.0, 50.0)),
     (Provider::Anthropic, "claude-opus-5-5", p(4.0, 20.0)),
+    (Provider::Anthropic, "claude-opus-5-6", p(4.0, 20.0)),
     (Provider::Anthropic, "claude-opus", p(5.0, 25.0)),
     (Provider::Anthropic, "claude-sonnet-5", p(2.0, 10.0)),
     (Provider::Anthropic, "claude-sonnet", p(3.0, 15.0)),

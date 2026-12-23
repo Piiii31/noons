@@ -336,6 +336,8 @@ export interface ChatMessage {
   mode: ChatMode;
   userSettings: boolean;
   browser: boolean;
+  /** Leave the apps of this computer alone. */
+  appsOff: boolean;
   /** Forget the conversation and begin another. */
   restart: boolean;
   /** The flow open on the canvas, so that Claude can talk about and change it. */
@@ -396,6 +398,28 @@ export type { ModelInfo };
 
 /** A program Noon can put on this computer for the person. */
 export type InstallKind = "claude" | "node" | "gemini" | "codex" | "hermes" | "agy" | "ollama";
+
+/** A command line program on this computer, and the newest version its maker has. */
+export interface ProgramVersion {
+  kind: InstallKind;
+  name: string;
+  /** `null` when the program does not say. */
+  current: string | null;
+  /** `null` when its maker did not answer. */
+  latest: string | null;
+  /** Whether the newest is newer than the one here. */
+  newer: boolean;
+  /** What bringing it to the newest version runs. `null` when that cannot be done from here. */
+  command: string | null;
+  /** Whether its older versions can be had too. */
+  others: boolean;
+}
+
+/** One version of a program, and what changing to it runs. */
+export interface ProgramRelease {
+  version: string;
+  command: string;
+}
 
 /** What installing one would do, shown before it is done. */
 export interface InstallPlan {
@@ -465,12 +489,6 @@ export interface Entry {
 const invoke = <T>(command: string, args?: InvokeArgs): Promise<T> =>
   tauri<T>(command, args).catch((error) => Promise.reject(readable(String(error))));
 
-/** Whether there is a GitHub token. The window never gets the token itself. */
-export interface TokenState {
-  stored: boolean;
-  environment: boolean;
-}
-
 /** A flow the person starred. It is kept inside the app. */
 export interface Favorite {
   id: string;
@@ -495,13 +513,6 @@ export interface SavedFlow {
   offline?: boolean;
 }
 
-/** Whose token it is. `can_publish` is `null` when GitHub does not say. */
-export interface GithubAccount {
-  login: string;
-  can_publish: boolean | null;
-}
-
-/** A Gist that was made. */
 /** A file a flow brings, or could bring. `left_out` says why it cannot go along. */
 export interface BuiltFile {
   path: string;
@@ -530,7 +541,8 @@ export interface Pack {
 export interface StartReport {
   id: string;
   title: string;
-  state: "checking" | "ok" | "info" | "warn" | "fail";
+  /** `update` is a program with a newer version. */
+  state: "checking" | "ok" | "info" | "update" | "warn" | "fail";
   words: string;
 }
 
@@ -549,12 +561,6 @@ export interface Received {
   folder: string;
   flow: string;
   files: string[];
-}
-
-export interface Published {
-  url: string;
-  id: string;
-  public: boolean;
 }
 
 /** What reads skills right now. */
@@ -586,12 +592,11 @@ export interface Assignment {
 }
 export interface FlowReview { flow: Flow; assignments: Assignment[] }
 
-export type ReachPart = "obscura" | "driver";
-
 export interface ReachState {
-  parts: { part: ReachPart; name: string; ready: boolean; /** What has to be there first. */ needs: string | null }[];
-  /** Whether Freefall is installed. `null` where Noon does not work with it: anywhere but on Windows. */
-  freefall: boolean | null;
+  /** The browsers Noon reads web pages with, by name, the first choice first. */
+  browsers: string[];
+  /** Why something Noon downloads by itself is not here yet, while that is so. */
+  waits: string | null;
   /** Whether this computer lets Noon work in its apps. Only a Mac asks the person about that. */
   allowed: boolean;
 }
@@ -633,15 +638,14 @@ export const api = {
   saverPrepare: () => invoke<void>("saver_prepare"),
   /** Deletes the token saver and what it learned. */
   saverRemove: () => invoke<void>("saver_remove"),
-  /** The browsers Noon reads the web with. */
+  /** What Noon reads the web and works in apps with. */
   reachState: () => invoke<ReachState>("reach_state"),
+  /** Begins to download what is missing of it, and says whether something is. */
+  reachGet: () => invoke<boolean>("reach_get"),
+  /** That is over, well or not. */
+  onReach: (handle: () => void) => listen("reach", handle),
   /** Opens the page of a Mac's settings where the person lets Noon work in apps. */
   reachAskToAllow: () => invoke<void>("reach_ask_to_allow"),
-  /** Adds one of them; `installStop` stops it. */
-  reachAdd: (part: ReachPart) => invoke<void>("reach_add", { part }),
-  reachRemove: (part: ReachPart) => invoke<void>("reach_remove", { part }),
-  /** How much is downloaded, in percent. */
-  onReachProgress: (handle: (percent: number) => void) => listen<number>("reach", (event) => handle(event.payload)),
   /** The pages read and found in a chat. */
   chatSources: (chat: string) => invoke<Known[]>("chat_sources", { chat }),
   /** What a chat may do without asking again. */
@@ -732,12 +736,6 @@ export const api = {
   /** Takes a flow off that list. Its file stays where it is. */
   libraryForget: (path: string) => invoke<void>("library_forget", { path }),
 
-  githubToken: () => invoke<TokenState>("github_token_state"),
-  saveGithubToken: (token: string | null) => invoke<void>("save_github_token", { token }),
-  githubAccount: () => invoke<GithubAccount | null>("github_account"),
-  publishFlow: (flow: Flow, folder: string, isPublic: boolean) =>
-    invoke<Published>("github_publish", { flow, folder, public: isPublic }),
-  openTokenPage: () => invoke<void>("open_token_page"),
   /** Saves the flow of an approved plan that no card asked about. */
   chatApprovePlan: (folder: string, file: string) => invoke<string>("chat_approve_plan", { folder, file }),
   openGithubLink: (url: string) => invoke<void>("open_github_link", { url }),
@@ -817,6 +815,14 @@ export const api = {
   /** Installs it. What it prints arrives through `onInstallLine`. */
   installRun: (kind: InstallKind) => invoke<void>("install_run", { kind }),
   installStop: () => invoke<boolean>("install_stop"),
+  /** The command line programs that are here, each with its version and the newest one. */
+  programVersions: () => invoke<ProgramVersion[]>("program_versions"),
+  /** The last versions of one of them, the newest first. */
+  programReleases: (kind: InstallKind) => invoke<ProgramRelease[]>("program_releases", { kind }),
+  /** Brings it to a version, or to the newest, and answers with the one it is now. What it
+   *  prints arrives through `onInstallLine`; `installStop` stops it. */
+  programUpdate: (kind: InstallKind, version: string | null) =>
+    invoke<string>("program_update", { kind, version }),
   /** Opens the program's own download page, for one that cannot be installed from here. */
   installPage: (kind: InstallKind) => invoke<void>("install_page", { kind }),
   /** Opens a terminal with Gemini CLI or Codex CLI in it, to sign in once. */
@@ -892,6 +898,14 @@ export const api = {
     invoke<boolean>("card_show", { notice: { title: notice.title, text: notice.text } }),
   /** The card was pressed, to see what it was about. */
   onCard: (handle: () => void) => listen("card", handle),
+  /** Says whether there is something to lose when Noon is quit. */
+  unsaved: (now: boolean) => invoke<void>("unsaved", { now }),
+  /** Ends Noon, or has the window ask first. */
+  quit: () => invoke<void>("quit_noon"),
+  /** Noon is to be quit, and the window holds something that is not saved. */
+  onQuit: (handle: () => void) => listen("quit", handle),
+  /** The window was closed, and Noon goes on behind its icon. */
+  onHidden: (handle: () => void) => listen("hidden", handle),
   /** Forgets what Noon kept of chats the person removed. */
   chatForget: (chats: string[]) => invoke<void>("chat_forget", { chats }),
   /** The flows a chat wrote or ran that there is to share. */

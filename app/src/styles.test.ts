@@ -93,10 +93,25 @@ describe("the colours", () => {
   }
 });
 
-describe("the chat's scrolling box", () => {
-  it("holds its screen reader words, which would otherwise stretch the whole window", () => {
-    // Text that is only read out is placed absolutely: without this it is placed by the window.
-    const rule = css.slice(css.indexOf("\n.agent-log {"), css.indexOf("}", css.indexOf("\n.agent-log {")));
-    expect(rule).toContain("position: relative;");
-  });
+describe("a box that scrolls", () => {
+  it.each(["\n.agent-log {", "\n:is(.tooltip, .menu, .picker-popup, .step-picker) {"])(
+    "holds its screen reader words, which would otherwise stretch the whole window: %s",
+    (start) => {
+      // Text that is only read out is placed absolutely: without this it is placed by the window.
+      const at = css.indexOf(start);
+      expect(at).toBeGreaterThan(0);
+      expect(css.slice(at, css.indexOf("}", at))).toContain("position: relative;");
+    },
+  );
+});
+
+describe("less motion", () => {
+  it.each([':root[data-motion="reduced"] *', "@media (prefers-reduced-motion: reduce) {"])(
+    "is had from Settings and from the system: %s",
+    (start) => {
+      const rule = css.slice(css.indexOf(start)).split("\n}")[0];
+      expect(rule).toContain("animation: none !important;");
+      expect(rule).toContain("transition: none !important;");
+    },
+  );
 });

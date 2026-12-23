@@ -7,7 +7,7 @@ describe("searching the settings", () => {
   it("finds a setting by its name, and by a word a person would use for it", () => {
     expect(found("text size")).toEqual(["Text size"]);
     expect(found("dark")).toEqual(["Theme"]);
-    expect(found("keenable")).toEqual(["Searching the web"]);
+    expect(found("council")).toEqual(["Weigh big jobs with several models"]);
     expect(found("budget month")).toEqual(["Most to spend in a month"]);
   });
 

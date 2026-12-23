@@ -14,7 +14,7 @@ vi.mock("@tauri-apps/plugin-notification", () => ({
 }));
 vi.mock("./api", () => ({ api: { cardShow } }));
 
-import { tellAway } from "./useDoneNotice";
+import { iconPlace, tellAway, tellHidden } from "./useDoneNotice";
 
 const notice = { title: "Weekly update finished", text: "It cost $0.12." };
 
@@ -39,4 +39,18 @@ it("says nothing to someone who looks at Noon, or who does not want to be told",
   await tellAway(true, notice, () => {});
   expect(cardShow).not.toHaveBeenCalled();
   expect(system).not.toHaveBeenCalled();
+});
+
+it("says where Noon went the first time its window is closed, and only then", async () => {
+  const kept = new Map<string, string>();
+  vi.stubGlobal("localStorage", { getItem: (key: string) => kept.get(key) ?? null, setItem: (key: string, value: string) => kept.set(key, value) });
+  tellHidden();
+  tellHidden();
+  await vi.waitFor(() => expect(cardShow).toHaveBeenCalled());
+  expect(cardShow).toHaveBeenCalledTimes(1);
+  expect(cardShow).toHaveBeenCalledWith({ title: "Noon is still running", text: expect.stringContaining("quit") });
+  vi.unstubAllGlobals();
+  expect(iconPlace("Mozilla/5.0 (Windows NT 10.0; Win64; x64)")).toContain("beside the clock");
+  expect(iconPlace("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)")).toContain("top of the screen");
+  expect(iconPlace("Mozilla/5.0 (X11; Linux x86_64)")).toContain("in the panel");
 });

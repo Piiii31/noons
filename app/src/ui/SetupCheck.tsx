@@ -10,7 +10,6 @@ interface Props {
   claude: ClaudeStatus | null;
   folder: string;
   folderChosen: boolean;
-  github: boolean | null;
   /** What the open flow uses, so a connector or program that is not ready is found before a run. */
   connectors: { name: string; state: ConnectorState | undefined }[];
   programs: ToolState[];
@@ -66,14 +65,13 @@ export function SetupCheck(props: Props) {
         claude: props.claude,
         folder: props.folder,
         folderChosen: props.folderChosen,
-        github: props.github,
         providers: providers ?? [],
         connectors: props.connectors,
         programs: props.programs,
         browser: props.browser,
         desktop: props.desktop,
       }),
-    [props.claude, props.folder, props.folderChosen, props.github, props.connectors, props.programs, props.browser, props.desktop, providers],
+    [props.claude, props.folder, props.folderChosen, props.connectors, props.programs, props.browser, props.desktop, providers],
   );
   const { words, problems } = summarize(checks);
 

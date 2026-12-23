@@ -39,14 +39,14 @@ const NAMES: Record<InstallKind, string> = {
 };
 
 /** What a program does as it installs: the lines it prints, as plain text. */
-function Log(props: { lines: string[] }) {
+export function Log(props: { lines: string[] }) {
   const end = useRef<HTMLPreElement>(null);
   useEffect(() => {
     const log = end.current;
     if (log) log.scrollTop = log.scrollHeight;
   }, [props.lines]);
   return (
-    <pre ref={end} className="install-log selectable" role="log" aria-label="What the install prints" tabIndex={0}>
+    <pre ref={end} className="install-log selectable" role="log" aria-label="What it prints" tabIndex={0}>
       {props.lines.length > 0 ? props.lines.join("\n") : "Waiting for it to start…"}
     </pre>
   );

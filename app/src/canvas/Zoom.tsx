@@ -1,4 +1,5 @@
 import { getNodesBounds, MiniMap, useNodes, useReactFlow, useViewport, useViewportStore } from "@xyflow/react";
+import { glide } from "../motion";
 import { Maximize, Minus, Plus } from "../ui/icons";
 import { IconButton } from "../ui/kit/IconButton";
 import { FIT } from "./view";
@@ -9,16 +10,16 @@ export function Zoom() {
   const { zoom } = useViewport();
   return (
     <div className="tool-group tools-zoom">
-      <IconButton label="Zoom out" icon={<Minus size={16} aria-hidden="true" />} onClick={() => void zoomOut()} />
-      <button type="button" className="btn btn-small tool-zoom" title="Show at 100%" onClick={() => void zoomTo(1)}>
+      <IconButton label="Zoom out" icon={<Minus size={16} aria-hidden="true" />} onClick={() => void zoomOut(glide())} />
+      <button type="button" className="btn btn-small tool-zoom" title="Show at 100%" onClick={() => void zoomTo(1, glide())}>
         <span className="sr-only">Zoom </span>
         {Math.round(zoom * 100)}%
       </button>
-      <IconButton label="Zoom in" icon={<Plus size={16} aria-hidden="true" />} onClick={() => void zoomIn()} />
+      <IconButton label="Zoom in" icon={<Plus size={16} aria-hidden="true" />} onClick={() => void zoomIn(glide())} />
       <IconButton
         label="Fit the whole flow"
         icon={<Maximize size={16} aria-hidden="true" />}
-        onClick={() => void fitView(FIT)}
+        onClick={() => void fitView({ ...FIT, ...glide() })}
       />
     </div>
   );

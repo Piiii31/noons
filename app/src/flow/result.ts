@@ -11,7 +11,7 @@ export function finalSteps(graph: Graph): string[] {
   return graph.nodes.map((node) => node.id).filter((id) => !feeding.has(id));
 }
 
-export type Fix = "settings" | "login" | "limit" | "retry" | "provider" | "program" | "browser" | "apps";
+export type Fix = "settings" | "login" | "limit" | "retry" | "provider" | "program";
 
 type Words = string | ((found: RegExpMatchArray) => string);
 
@@ -49,8 +49,11 @@ const KNOWN: [RegExp, Fix, Words][] = [
     "provider",
     "The model for this step is not ready.",
   ],
-  [/works in an app on this computer, and that is not switched on/i, "apps", "This flow works in an app on this computer, and that is switched off here."],
-  [/opens web pages with Noon's own browser/i, "browser", "This flow opens full pages, and Noon has no browser of its own yet."],
+  [
+    /opens web pages with Noon's own browser/i,
+    "retry",
+    "Noon's browser is not here yet. Noon downloads it by itself: run the flow again in a few minutes.",
+  ],
   [/uses the tool `[^`]+`, which is not installed/i, "program", "A program from GitHub is not installed yet."],
 ];
 

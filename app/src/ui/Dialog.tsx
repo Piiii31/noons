@@ -1,4 +1,5 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { fadeAway } from "../motion";
 import { X, type IconType } from "./icons";
 import { IconButton } from "./kit/IconButton";
 import { DialogLayer } from "./kit/layer";
@@ -60,6 +61,11 @@ export function Dialog(props: Props) {
       dialog.close();
       if (before?.isConnected) before.focus();
     };
+  }, []);
+
+  useLayoutEffect(() => {
+    const dialog = ref.current!;
+    return () => fadeAway(dialog);
   }, []);
 
   return (

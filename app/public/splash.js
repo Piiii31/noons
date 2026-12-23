@@ -14,7 +14,8 @@ window.noonChecks = function (reports) {
   }
   agents.forEach(function (agent) {
     if (agent.state === "info") add(agent.title + " · " + agent.words, "info");
-    if (agent.state === "warn") add(agent.words, "warn");
+    if (agent.state === "update") add(agent.words, "warn");
+    if (agent.state === "warn") add(agent.title + " · " + agent.words, "warn");
   });
   if (agents.some(function (agent) { return agent.state === "checking"; })) {
     add("Checking CLI versions…", "checking");

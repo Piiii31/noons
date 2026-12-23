@@ -37,9 +37,9 @@ export const RunDialog = named(() => import("./ui/RunDialog"), "RunDialog");
 export const ScheduleDialog = named(() => import("./ui/RunDialog"), "ScheduleDialog");
 export const AllowDialog = named(() => import("./ui/AllowDialog"), "AllowDialog");
 export const LimitDialog = named(() => import("./ui/LimitDialog"), "LimitDialog");
-export const ConnectDialog = named(() => import("./ui/ConnectDialog"), "ConnectDialog");
+export const ModelChooser = named(() => import("./ui/pickers"), "ModelChooser");
 export const InstallDialog = named(() => import("./ui/InstallDialog"), "InstallDialog");
-export const PublishDialog = named(() => import("./ui/PublishDialog"), "PublishDialog");
+export const Updates = named(() => import("./ui/Updates"), "Updates");
 export const PackDialog = named(() => import("./ui/PackDialog"), "PackDialog");
 export const ShareChat = named(() => import("./ui/ShareChat"), "ShareChat");
 

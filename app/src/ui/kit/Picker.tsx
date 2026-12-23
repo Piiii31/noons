@@ -8,13 +8,7 @@ export interface PickerOption {
   label: string;
   /** A second line, saying what choosing it means. */
   about?: string;
-  /** For a model, what it reads and writes. */
-  io?: string;
   art?: ReactNode;
-  /** Options with the same heading are listed together under it. */
-  group?: string;
-  /** A small picture for that heading, taken from the first option under it. */
-  groupArt?: ReactNode;
 }
 
 /**
@@ -35,7 +29,6 @@ export function Picker(props: {
 }) {
   const layer = useLayer();
   const chosen = props.options.find((option) => option.value === props.value);
-  const groups = [...new Set(props.options.map((option) => option.group))];
 
   return (
     <Select.Root
@@ -60,29 +53,17 @@ export function Picker(props: {
           positionMethod={layer.positionMethod}
         >
           <Select.Popup className="picker-popup nokey">
-            {groups.map((group) => (
-              <Select.Group key={group ?? ""}>
-                {group && (
-                  <Select.GroupLabel className="picker-group">
-                    {props.options.find((option) => option.group === group)?.groupArt}
-                    {group}
-                  </Select.GroupLabel>
-                )}
-                {props.options
-                  .filter((option) => option.group === group)
-                  .map((option) => (
-                    <Select.Item key={option.value} value={option.value} className="picker-item">
-                      {option.art}
-                      <span className="min-w-0 flex-1">
-                        <Select.ItemText className="picker-name">{option.label}</Select.ItemText>
-                        {option.about && <span className="hint block">{option.about}</span>}
-                      </span>
-                      <Select.ItemIndicator className="picker-check">
-                        <Check size={16} aria-hidden="true" />
-                      </Select.ItemIndicator>
-                    </Select.Item>
-                  ))}
-              </Select.Group>
+            {props.options.map((option) => (
+              <Select.Item key={option.value} value={option.value} className="picker-item">
+                {option.art}
+                <span className="min-w-0 flex-1">
+                  <Select.ItemText className="picker-name">{option.label}</Select.ItemText>
+                  {option.about && <span className="hint block">{option.about}</span>}
+                </span>
+                <Select.ItemIndicator className="picker-check">
+                  <Check size={16} aria-hidden="true" />
+                </Select.ItemIndicator>
+              </Select.Item>
             ))}
           </Select.Popup>
         </Select.Positioner>

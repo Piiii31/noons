@@ -12,7 +12,7 @@ export type CheckTone = "ok" | "problem" | "quiet";
 
 /** What the button on a line does: the screen that fixes it. */
 export interface CheckFix {
-  kind: "settings" | "browser" | "folder" | "github" | "connector" | "program" | "claude" | "skill";
+  kind: "settings" | "apps" | "folder" | "connector" | "program" | "claude" | "skill";
   label: string;
   /** The connector, program or skill, when the fix is about one. */
   name?: string;
@@ -30,8 +30,6 @@ export interface CheckInput {
   claude: ClaudeStatus | null;
   folder: string;
   folderChosen: boolean;
-  /** `null` until it is known. */
-  github: boolean | null;
   providers: ProviderStatus[];
   /** What the open flow uses, with how each connector answered. */
   connectors: { name: string; state: ConnectorState | undefined }[];
@@ -158,7 +156,7 @@ export const missingSkill = ({ name, source }: Description["skills"][number]): C
 });
 
 /** Said where a flow reads full pages and there is nothing to read them with. */
-export const NO_BROWSER = "This flow opens full pages. Add a browser for that in Settings, under Web and apps.";
+export const NO_BROWSER = "This flow opens web pages, and Noon’s browser is not here yet. Noon downloads it by itself.";
 
 const browserCheck = (ready: boolean): Check =>
   ready
@@ -166,23 +164,22 @@ const browserCheck = (ready: boolean): Check =>
     : {
         id: "browser",
         tone: "problem",
-        title: "No browser to open full pages with",
-        about: "The flow reads pages with a browser of Noon’s own.",
-        fix: { kind: "browser", label: "Add one" },
+        title: "Noon’s browser is not here yet",
+        about: "The flow reads pages with it. Noon downloads it by itself, once it has started.",
       };
 
-/** The same for a flow that works in an app. */
-export const NO_DESKTOP = "This flow works in an app on this computer. Turn that on in Settings, under Web and apps.";
+/** The same for a flow that works in an app, on a Mac that has not let Noon do that. */
+export const NO_DESKTOP = "This flow works in an app, and your Mac does not let Noon do that yet. Open its settings.";
 
 const desktopCheck = (ready: boolean): Check =>
   ready
-    ? { id: "desktop", tone: "ok", title: "Work in apps is on", about: "The flow can work in the apps it names." }
+    ? { id: "desktop", tone: "ok", title: "Noon can work in apps", about: "The flow can work in the apps it names." }
     : {
         id: "desktop",
         tone: "problem",
-        title: "Work in apps is off",
-        about: "The flow works in one, and Noon may not do that yet.",
-        fix: { kind: "browser", label: "Turn it on" },
+        title: "Your Mac does not let Noon work in apps yet",
+        about: "The flow works in one. Switch Noon on in the settings of your Mac.",
+        fix: { kind: "apps", label: "Open its settings" },
       };
 
 /** What the open flow works with, each with how it stands. */
@@ -212,15 +209,6 @@ export function checkSetup(input: CheckInput): Check[] {
           fix: { kind: "folder", label: "Choose a folder" },
         },
     ...input.providers.filter((one) => known(one.id) && begun(one)).map(providerCheck),
-    input.github
-      ? { id: "github", tone: "ok", title: "GitHub is connected", about: "You can publish flows as a link." }
-      : {
-          id: "github",
-          tone: "quiet",
-          title: "GitHub is not connected",
-          about: "Only needed to publish a flow as a link. Finding skills and programs needs no account.",
-          fix: { kind: "github", label: "Connect" },
-        },
     ...toolChecks(input),
   ];
 }

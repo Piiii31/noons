@@ -78,8 +78,8 @@ describe("what a model list shows beside each model", () => {
     expect(family("my-own-model")).toBe("other");
   });
 
-  it("says what a model is for, and that a fixed version does not move on", () => {
-    expect(modelAbout("haiku")).toBe("Quick and cheap, for simple steps");
+  it("says what a model is for, and whether it moves on to new versions", () => {
+    expect(modelAbout("haiku")).toBe("Always the newest Haiku. Quick and cheap, for simple steps");
     expect(modelAbout("claude-opus-5")).toBe("Stays on this version");
     expect(modelAbout(undefined)).toBe("Whatever Claude Code uses");
     expect(modelAbout("my-own-model")).toBe("Typed in by hand");
@@ -98,6 +98,7 @@ describe("the list Claude Code gives", () => {
   });
   const list = [
     said("default", "claude-opus-6", "Default"),
+    said("claude-opus-5", null, "Opus 5"),
     said("opus", "claude-opus-6", "Opus"),
     said("sonnet", "claude-sonnet-5-5", "Sonnet"),
     said("mythos", null, "Mythos", { supportsEffort: false, description: "For the longest work" }),
@@ -106,7 +107,7 @@ describe("the list Claude Code gives", () => {
 
   afterEach(() => hearClaudeModels([]));
 
-  it("takes the typed list's place, each name once, with the versions behind them", () => {
+  it("takes the typed list's place, each name once, the newest versions before the older ones", () => {
     hearClaudeModels(list);
     expect(claudeModels().map((model) => [model.id, model.group])).toEqual([
       ["opus", "newest"],
@@ -114,6 +115,7 @@ describe("the list Claude Code gives", () => {
       ["mythos", "newest"],
       ["claude-opus-6", "fixed"],
       ["claude-sonnet-5-5", "fixed"],
+      ["claude-opus-5", "fixed"],
     ]);
   });
 
@@ -132,6 +134,22 @@ describe("the list Claude Code gives", () => {
     expect(effortsFor("mythos")).toEqual(["off"]);
     // One the list has no more keeps what is known of it, for flows that name it.
     expect(modelName("claude-opus-4-6")).toBe("Opus 4.6");
+  });
+
+  it("takes the thinking levels and auto mode from what Claude Code says of each", () => {
+    hearClaudeModels([
+      said("opus", "claude-opus-9", "Opus 9", {
+        supportedEffortLevels: ["low", "high", "beyond"],
+        supportsThinkingOff: false,
+        supportsAutoMode: true,
+      }),
+      said("claude-tiny-1", null, "Tiny 1", { supportsEffort: false, supportsThinkingOff: true }),
+    ]);
+    // A level this version of Noon does not know could not be run.
+    expect(effortsFor("opus")).toEqual(["low", "high"]);
+    expect(effortsFor("claude-opus-9")).toEqual(["low", "high"]);
+    expect(effortsFor("claude-tiny-1")).toEqual(["off"]);
+    expect([supportsAuto("claude-opus-9"), supportsAuto("claude-tiny-1")]).toEqual([true, false]);
   });
 
   it("is the typed one until Claude Code has said, and when it does not answer", () => {

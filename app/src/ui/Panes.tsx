@@ -1,4 +1,4 @@
-import { useEffect, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Group, Panel, Separator, useDefaultLayout, usePanelRef } from "react-resizable-panels";
 import { fitAt, shownPanes, type Fit, type Pane } from "../flow/panes";
 
@@ -56,6 +56,9 @@ export function Panes({ fit, chat, canvas, details, chatOpen, onShut, tab, onTab
   const apart = details !== null && !instead;
   const left = shown.chat || instead;
   const leftPanel = usePanelRef();
+  /** How often the pane was shut by the library: with too little room for a moment, as while the window
+   *  changes, it does so by itself. */
+  const [pressed, setPressed] = useState(0);
   const saved = useDefaultLayout({
     id: ID,
     panelIds: apart ? ["chat", "canvas", "details"] : ["chat", "canvas"],
@@ -67,7 +70,7 @@ export function Panes({ fit, chat, canvas, details, chatOpen, onShut, tab, onTab
     if (left) leftPanel.current?.expand();
     else leftPanel.current?.collapse();
     // The widths are worked out again when the details come or go, which would open it.
-  }, [left, apart, fit, leftPanel]);
+  }, [left, apart, fit, pressed, leftPanel]);
 
   return (
     <>
@@ -85,7 +88,18 @@ export function Panes({ fit, chat, canvas, details, chatOpen, onShut, tab, onTab
           ))}
         </div>
       )}
-      <Group className="panes" data-fit={fit} {...saved}>
+      <Group
+        className="panes"
+        data-fit={fit}
+        {...saved}
+        onLayoutChanged={(layout, meta) => {
+          // Whether it is open is kept elsewhere, so a width of nothing is not kept.
+          if (layout.chat !== 0) saved.onLayoutChanged(layout, meta);
+          else if (fit === "tabs" || !left) return;
+          else if (meta.isUserInteraction) onShut(instead ? "details" : "chat");
+          else setPressed((times) => times + 1);
+        }}
+      >
         <Panel
           id="chat"
           panelRef={leftPanel}
@@ -93,10 +107,9 @@ export function Panes({ fit, chat, canvas, details, chatOpen, onShut, tab, onTab
           defaultSize="29%"
           minSize="280px"
           maxSize="50%"
+          // The canvas takes up what the window gains or loses.
+          groupResizeBehavior="preserve-pixel-size"
           collapsible
-          onResize={(size, _, before) => {
-            if (fit !== "tabs" && left && before && before.inPixels > 0 && size.inPixels === 0) onShut(instead ? "details" : "chat");
-          }}
         >
           <section className="pane" aria-label="Chat" hidden={instead} inert={!shown.chat}>
             {chat}
@@ -118,6 +131,7 @@ export function Panes({ fit, chat, canvas, details, chatOpen, onShut, tab, onTab
               defaultSize="340px"
               minSize="300px"
               maxSize="560px"
+              groupResizeBehavior="preserve-pixel-size"
             >
               {details}
             </Panel>

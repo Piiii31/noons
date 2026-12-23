@@ -11,7 +11,6 @@
 //! about, and only the page in front is seen: no other tabs, no address bar and no settings.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
 use std::sync::Arc;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -31,7 +30,6 @@ use super::{
     desktop, host_of, marked, noted, one_line, parts, url_of, words, words_of, Event, Now, Reach,
     State, LAUNCH_RIGHT, MINE_RIGHT, ONCE_RIGHT, PRESS_RIGHT, SEE_RIGHT, USE_RIGHT,
 };
-use crate::settings::Settings;
 
 /// The longest one call may take: an app can hang.
 const MOST_TIME: Duration = Duration::from_secs(60);
@@ -159,14 +157,19 @@ pub(super) fn here() -> Desks {
     Arc::new(hands::desk)
 }
 
-/// The same for Noon's own work: none unless the person switched it on.
-pub(super) fn desks(data: &Path) -> Option<Desks> {
-    let on = Settings::load(data).windows_apps;
+/// Whether the apps have to be asked first to tell what is in them. Only those of Linux do.
+pub(super) fn silent() -> bool {
     #[cfg(target_os = "linux")]
-    if let Err(why) = hands::allow(data, on) {
-        eprintln!("the apps could not be asked to tell what is in them: {why}");
-    }
-    on.then(here)
+    return hands::listening().is_ok_and(|on| !on);
+    #[cfg(not(target_os = "linux"))]
+    false
+}
+
+/// Asks them to.
+pub(super) fn ask_all() -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    hands::allow()?;
+    Ok(())
 }
 
 /// Waits until the person's hands are off the keyboard and the mouse. `idle` tells for how long they
@@ -975,7 +978,7 @@ async fn on_desk<T: Send + 'static>(
 impl Reach {
     /// For tests: windows that are only pretended.
     pub fn on_desk(mut self, desks: Desks) -> Self {
-        self.desks = Arc::new(move || Some(desks.clone()));
+        (self.desks, self.silent) = (desks, || false);
         self
     }
 
@@ -1120,11 +1123,7 @@ impl Reach {
         app: &str,
         model: Option<&str>,
     ) -> Result<String, String> {
-        let (desks, stops) = {
-            let state = self.lock();
-            (state.desks.clone(), state.stops)
-        };
-        let desks = desks.ok_or("In a browser Noon has to see which site is open, and its work in apps is switched off: Settings, Web and apps, can switch it on")?;
+        let (desks, stops) = (self.desks.clone(), self.lock().stops);
         let its = app.to_string();
         let site = on_desk(desks, stops, move |desk, _| Ok(site_now(desk, &its))).await?;
         let site = site.ok_or_else(|| format!("{app}: {NO_PAGE}"))?;
@@ -1164,13 +1163,7 @@ impl Reach {
         name: &str,
         input: &Value,
     ) -> ToolAnswer {
-        let (desks, stops) = {
-            let state = self.lock();
-            (state.desks.clone(), state.stops)
-        };
-        let desks = desks.ok_or(
-            "Noon's work in apps is switched off: Settings, Web and apps, can switch it on",
-        )?;
+        let (desks, stops) = (self.desks.clone(), self.lock().stops);
         let _one = desktop::ONE.lock().await;
         if name == "desktop_list_windows" {
             let all = on_desk(desks, stops, |desk, _| Ok(desk.windows())).await?;

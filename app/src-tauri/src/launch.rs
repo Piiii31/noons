@@ -59,7 +59,7 @@ impl Launch {
     fn wrong(&self) -> Vec<Report> {
         self.reports()
             .iter()
-            .filter(|report| matches!(report.state, "warn" | "fail"))
+            .filter(|report| matches!(report.state, "update" | "warn" | "fail"))
             .cloned()
             .collect()
     }
@@ -117,6 +117,18 @@ pub fn open_main<R: Runtime>(app: &AppHandle<R>) {
     }
     if let Some(splash) = app.get_webview_window(SPLASH) {
         let _ = splash.close();
+    }
+}
+
+/// Brings the main window to the front, hidden or not, once the start is over.
+pub fn front<R: Runtime>(app: &AppHandle<R>) {
+    if !app.state::<Launch>().opened() {
+        return;
+    }
+    if let Some(main) = app.get_webview_window(MAIN) {
+        let _ = main.unminimize();
+        let _ = main.show();
+        let _ = main.set_focus();
     }
 }
 

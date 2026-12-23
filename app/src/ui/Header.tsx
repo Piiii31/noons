@@ -12,8 +12,9 @@ interface Props {
   path: string | null;
   /** When it was saved here, in milliseconds. */
   savedAt: number | null;
-  /** The button for the working folder. */
+  /** The button for the working folder, and the one for the model of the steps. */
   folder: ReactNode;
+  model: ReactNode;
   share: MenuEntry[];
   canShare: boolean;
   canRun: boolean;
@@ -57,6 +58,7 @@ export function Header(props: Props) {
       </span>
       <span className="grow" data-tauri-drag-region />
       {props.folder}
+      {props.model}
       <Menu
         trigger={
           <button type="button" className="btn btn-quiet bar-btn" disabled={!props.canShare}>

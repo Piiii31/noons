@@ -4,9 +4,9 @@
 // Codex, which only read by themselves, ask Noon for each change.
 
 import type { ChatMode } from "./chat";
-import { aboutWords, featuredModels, programModels, shortName, type ModelInfo } from "./modelSearch";
-import { claudeModels, liveClaudeModels, modelName, supportsAuto, validEffort } from "./models";
-import { joinModel, PROVIDERS, providerInfo, splitModel, type ProviderId } from "./providers";
+import { aboutWords, fewModels, modelLists, shortName, type ModelInfo } from "./modelSearch";
+import { supportsAuto, validEffort } from "./models";
+import { joinModel, providerInfo, splitModel, type ProviderId } from "./providers";
 
 export interface ChatModel {
   provider: ProviderId;
@@ -32,64 +32,28 @@ export interface ModelGroup {
   name: string;
   /** Whose models these are, for its logo beside the name. */
   provider: ProviderId;
-  models: { id: string; label: string; checked: boolean; /** Price, tools and size, for a model whose provider listed them. */ about?: string }[];
+  /** `about` is price, tools and size. */
+  models: { id: string; label: string; checked: boolean; about: string }[];
 }
 
 /** How many of a provider's models the short list shows. */
 const MOST = 8;
 
-/**
- * The models to switch to: Claude's newest, then the first few of each provider's own
- * list. A provider whose models were fetched (`catalogs`) shows the ones saved, then the
- * good ones from its list, each with what it costs. The chosen model is always there, even
- * when no list holds it. `chosen` is empty for "as in Settings".
- */
+/** The models to switch to: Claude's newest, then the first few of each provider's own list. */
 export function chatModelGroups(
   chosen: string,
-  defaultModel: string,
   found: Record<string, string[]>,
   most = MOST,
   catalogs: Record<string, ModelInfo[]> = {},
 ): ModelGroup[] {
-  const one = (id: string, label: string) => ({ id, label, checked: chosen === id });
-  const claude: ModelGroup = {
-    name: providerInfo("claude").label,
-    provider: "claude",
-    models: [
-      one("", `As in Settings (${modelName(defaultModel)})`),
-      ...claudeModels().filter((each) => liveClaudeModels().length > 0 || each.group === "newest" || each.id === chosen).map((each) => one(each.id, each.name)),
-    ],
-  };
-  const had = splitModel(chosen);
-  const others = PROVIDERS.filter((info) => info.id !== "claude").flatMap((info): ModelGroup[] => {
-    const names = found[info.id] ?? [];
-    const list = catalogs[info.id] ?? [];
-    const own = had.provider === info.id && had.model ? [had.model] : [];
-    if (list.length > 0) {
-      const byId = new Map(list.map((each) => [each.id, each]));
-      const keep = [...names.filter(Boolean).slice(0, most), ...own];
-      // A program's list is its own, and it can always be left to choose for itself.
-      const program = info.reach === "program";
-      const fetched = (program ? programModels : featuredModels)(list, keep, Math.max(most, own.length + 1));
-      const chooses = program ? [one(joinModel(info.id, ""), modelName(joinModel(info.id, "")))] : [];
-      const shown = fetched.map((each) => ({ ...one(joinModel(info.id, each.id), shortName(each)), about: aboutWords(each) }));
-      // A name saved or chosen that the fetched list does not hold keeps its own name.
-      const missing = [...names.filter(Boolean).slice(0, most), ...own].filter((name) => !byId.has(name));
-      return [
-        {
-          name: info.label,
-          provider: info.id,
-          models: [...chooses, ...shown, ...missing.map((name) => one(joinModel(info.id, name), name))],
-        },
-      ];
-    }
-    const shown = names.slice(0, most);
-    if (own.length && !shown.includes(had.model)) shown.push(had.model);
-    return shown.length
-      ? [{ name: info.label, provider: info.id, models: shown.map((name) => one(joinModel(info.id, name), name || modelName(joinModel(info.id, name)))) }]
-      : [];
-  });
-  return [claude, ...others];
+  return modelLists(chosen, found, catalogs).map((list) => ({
+    name: providerInfo(list.provider).label,
+    provider: list.provider,
+    models: fewModels(list, chosen, found, most).map((one) => {
+      const id = joinModel(list.provider, one.id);
+      return { id, label: shortName(one), checked: id === chosen, about: aboutWords(one) };
+    }),
+  }));
 }
 
 /**
@@ -121,7 +85,7 @@ export function afterPlan(model: string | undefined): string {
  */
 export function chatSettings(
   model: string,
-  options: { effort: string; mode: ChatMode; userSettings: boolean; browser: boolean },
+  options: { effort: string; mode: ChatMode; userSettings: boolean; browser: boolean; appsOff: boolean },
 ) {
   const byClaude = chatModel(model).byClaude;
   return {
@@ -129,5 +93,6 @@ export function chatSettings(
     mode: options.mode === "auto" && !chatAuto(model) ? ("ask" as const) : options.mode,
     userSettings: byClaude && options.userSettings,
     browser: byClaude && options.browser,
+    appsOff: options.appsOff,
   };
 }

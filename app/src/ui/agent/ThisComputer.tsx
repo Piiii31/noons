@@ -1,50 +1,42 @@
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
 import { api, type ReachState } from "../../api";
-import { worksInApps, type AppControl } from "../../flow/settings";
-import { ChevronDown, Globe, Monitor, Settings, ShieldCheck, SquareDashedMousePointer } from "../icons";
-import { Menu, type MenuEntry } from "../kit/Menu";
+import { ChevronDown, Globe, Monitor, ShieldCheck, SquareDashedMousePointer } from "../icons";
+import { Menu } from "../kit/Menu";
+import { showToast } from "../kit/toasts";
 import { ChatMay } from "./ChatMay";
 
-/** What the chat works with, and the way to change it. */
-export interface Place {
-  /** The menu of the working folder, where the top of the window does not show it already. */
-  folderMenu?: ReactNode;
-  /** What models may work in the apps of this computer with. */
-  control: AppControl;
-  /** Opens Settings, under Web and apps. */
-  onSetUp: () => void;
-}
-
 /** What each line says, once Noon has looked at this computer. `null` while it looks. */
-export function reachWords(state: ReachState | null, control: AppControl): { pages: string; apps: string } {
+export function reachWords(state: ReachState | null, appsOff: boolean): { pages: string; apps: string } {
   if (!state) return { pages: "Looking…", apps: "Looking…" };
-  const reader = state.parts.find((part) => part.ready);
-  const waits = control.windowsApps && !state.allowed;
+  const [browser] = state.browsers;
   return {
-    pages: reader ? `On, with ${reader.name}. Asks first.` : "Not set up",
-    apps: worksInApps(control, state) ? "On. Asks for each app." : waits ? "Your Mac does not let Noon yet" : "Off",
+    pages: browser ? `On, with ${browser}. Asks first.` : (state.waits ?? "There is no browser for this computer."),
+    apps: appsOff
+      ? "Off. Press to let models use them."
+      : state.allowed
+        ? "On. Asks for each app. Press to turn it off."
+        : "Your Mac does not let Noon yet. Press to open its settings.",
   };
 }
 
 /** Says what the chat can use on this computer. Its Chrome belongs to Claude Code, so only Claude has it. */
 export function ThisComputer(props: {
-  place: Place;
   /** The chat that is open, `null` before its first message. */
   chat: string | null;
+  appsOff: boolean;
+  onAppsOff: (off: boolean) => void;
   /** `null` for a model that has no use for the person's Chrome. */
   chrome: boolean | null;
   onChrome: (on: boolean) => void;
 }) {
-  const { chrome, place } = props;
+  const { chrome, appsOff } = props;
   const [state, setState] = useState<ReachState | null>(null);
   const [listing, setListing] = useState(false);
-  const words = reachWords(state, place.control);
-  const said = (label: string, hint: string, icon: ReactNode): MenuEntry => ({
-    label,
-    hint,
-    icon,
-    run: place.onSetUp,
-  });
+  const words = reachWords(state, appsOff);
+  const pressApps = () => {
+    if (appsOff || state?.allowed) return props.onAppsOff(!appsOff);
+    api.reachAskToAllow().catch((error) => showToast({ kind: "error", text: String(error) }));
+  };
   return (
     <>
       <Menu
@@ -57,8 +49,14 @@ export function ThisComputer(props: {
           </button>
         }
         entries={[
-          said("Web pages", words.pages, <Globe size={16} />),
-          said("Apps on this computer", words.apps, <SquareDashedMousePointer size={16} />),
+          { label: "Web pages", hint: words.pages, icon: <Globe size={16} />, head: true, run: () => {} },
+          {
+            label: "Apps on this computer",
+            hint: words.apps,
+            icon: <SquareDashedMousePointer size={16} />,
+            disabled: !state,
+            run: pressApps,
+          },
           {
             label: "My Chrome",
             hint: chrome === null ? "For Claude models only" : chrome ? "On. Press to stop using it." : "Off. Press to use it.",
@@ -68,7 +66,6 @@ export function ThisComputer(props: {
           },
           null,
           { label: "What this chat may do…", icon: <ShieldCheck size={16} />, run: () => setListing(true) },
-          { label: "Set up web and apps…", icon: <Settings size={16} />, run: place.onSetUp },
         ]}
       />
       {listing && <ChatMay chat={props.chat} onClose={() => setListing(false)} />}

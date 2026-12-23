@@ -440,6 +440,11 @@ impl Runs {
         true
     }
 
+    /// Whether any run is going, or waits for the person.
+    pub fn going(&self) -> bool {
+        !self.lock().is_empty()
+    }
+
     /// For when the app closes.
     pub fn stop_all(&self) -> usize {
         let ids: Vec<String> = self.lock().keys().cloned().collect();

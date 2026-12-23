@@ -210,7 +210,12 @@ fn line(one: &Candidate) -> String {
         .context
         .map(|room| format!(", reads {}k", room / 1000))
         .unwrap_or_default();
-    format!("- {}: {pays}{tools}{reads}", one.model)
+    // `opus` alone does not tell which version it is today.
+    let named = match one.provider == Provider::Claude && one.name != one.model {
+        true => format!(" ({})", one.name),
+        false => String::new(),
+    };
+    format!("- {}{named}: {pays}{tools}{reads}", one.model)
 }
 
 #[cfg(test)]

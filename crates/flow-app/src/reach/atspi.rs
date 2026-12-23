@@ -1392,7 +1392,7 @@ impl Desk for Seer {
         let all = fs::read_dir("/proc").ok()?.flatten();
         let mut all = all.filter_map(|one| one.file_name().to_str()?.parse().ok());
         all.any(runs).then(|| {
-            format!("{app} is open, but it does not tell what is in it. It was opened before Noon's work in apps was switched on, or it cannot do that. Ask the person to close all its windows and to open it again")
+            format!("{app} is open, but it does not tell what is in it. It was opened before Noon worked in apps for the first time, or it cannot do that. Ask the person to close all its windows and to open it again")
         })
     }
 }
@@ -1454,31 +1454,25 @@ fn own_environment(all: impl Iterator<Item = (String, String)>) -> Vec<(String, 
     all.iter().filter_map(theirs).collect()
 }
 
-/// Lets apps tell what is in them for as long as Noon's work in them is switched on. A file in `data`
-/// says that it was Noon that did, and switching off puts it back then.
-pub(super) fn allow(data: &Path, on: bool) -> Result<(), String> {
-    let noted = data.join("accessibility-by-noon");
+fn status(bus: &Connection) -> Result<Proxy<'_>, String> {
+    Proxy::new(bus, "org.a11y.Bus", "/org/a11y/bus", "org.a11y.Status").map_err(why)
+}
+
+/// Whether the apps are asked to tell what is in them, by Noon or by a screen reader.
+pub(super) fn listening() -> Result<bool, String> {
     let bus = Connection::session().map_err(why)?;
-    let place = ("org.a11y.Bus", "/org/a11y/bus", "org.a11y.Status");
-    let status = Proxy::new(&bus, place.0, place.1, place.2).map_err(why)?;
-    let is_on: bool = status.get_property("IsEnabled").map_err(why)?;
-    let set = |to: bool| {
-        status
-            .set_property("IsEnabled", to)
-            .map_err(|e| why(e.into()))
-    };
-    if on && !is_on {
-        set(true)?;
-        fs::write(&noted, "").map_err(|e| e.to_string())?;
-    } else if !on && noted.exists() {
-        set(false)?;
-        fs::remove_file(&noted).map_err(|e| e.to_string())?;
-    }
-    if on {
-        // Apps made with some versions of Qt find the bus only by a note on the screen. X11 has it
-        // from the first use of the bus on, and Wayland never.
-        x11::note(&address()?);
-    }
+    status(&bus)?.get_property("IsEnabled").map_err(why)
+}
+
+/// Asks them to, for good: browsers look at that once, when they start.
+pub(super) fn allow() -> Result<(), String> {
+    let bus = Connection::session().map_err(why)?;
+    status(&bus)?
+        .set_property("IsEnabled", true)
+        .map_err(|e| why(e.into()))?;
+    // Apps made with some versions of Qt find the bus only by a note on the screen. X11 has it
+    // from the first use of the bus on, and Wayland never.
+    x11::note(&address()?);
     Ok(())
 }
 

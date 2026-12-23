@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Check, ChevronDown, ChevronRight, Folder, FolderOpen } from "./icons";
+import { ChevronDown, ChevronRight, Folder, FolderOpen } from "./icons";
 import { IconButton } from "./kit/IconButton";
 import { Menu, type SubMenu } from "./kit/Menu";
 import { folderName } from "./Rail";
@@ -74,7 +74,8 @@ export function FolderMenu(props: {
           id: folder,
           label: folderName(folder),
           hint: folder,
-          icon: folder === props.folder ? <Check size={16} /> : <Folder size={16} />,
+          icon: <Folder size={16} />,
+          checked: folder === props.folder,
           run: () => props.onChoose(folder),
         })),
         null,

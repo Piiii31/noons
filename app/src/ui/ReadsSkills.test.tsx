@@ -7,7 +7,7 @@ import { SkillReader } from "./providerModels";
 const chooser = (reads: boolean, value = "") =>
   renderToStaticMarkup(
     <SkillReader.Provider value={{ value, choose: () => {} }}>
-      <ModelChooser label="Model" value="" unset="As in Settings" reads={reads} onChange={() => {}} onClose={() => {}} />
+      <ModelChooser label="Model" value="" unset="Default model" reads={reads} onChange={() => {}} onClose={() => {}} />
     </SkillReader.Provider>,
   );
 

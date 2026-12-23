@@ -74,7 +74,7 @@ function ModelDialog({ pause, onChoose, done, locked }: Props) {
       {locked && <p className="warn mt-2">{lockWords(pause)}</p>}
       <fieldset className="limit-switch">
         <legend>Carry on with another model</legend>
-        <ModelPicker label="Another model" value={model || undefined} unset="Choose a model" onChange={setModel} />
+        <ModelPicker label="Another model" value={model || undefined} unset={null} onChange={setModel} />
         <button
           type="button"
           className="btn mt-1"

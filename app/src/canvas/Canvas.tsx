@@ -14,7 +14,7 @@ import {
   useViewportStore,
   type NodeChangeset,
 } from "@xyflow/react";
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { NOTE_SIZE, noteIndex, notePlaces, zoneRect, type Box } from "../flow/board";
 import { ends, NOTIFY, START } from "../flow/ends";
 import { canConnect, isInView, layout, parseEdge } from "../flow/graph";
@@ -28,6 +28,7 @@ import type { Graph, McpServer, Note, StepStyle, ToolRef, Zone } from "../flow/t
 import { lookOf } from "../ui/look";
 import type { ToolState } from "../api";
 import { onlyAnswers } from "../flow/wire";
+import { EASE, glide, still, turns } from "../motion";
 import { HelpersDialog, type ShownHelper } from "../ui/HelpersDialog";
 import { Merge, SquareDashedMousePointer, Trash2 } from "../ui/icons";
 import { End, type EndNode } from "./End";
@@ -49,8 +50,23 @@ const pointer = (event: MouseEvent | TouchEvent) =>
 type CanvasNode = StationNode | EndNode | StickyNode | ZoneNode;
 
 const ARROW = { type: MarkerType.ArrowClosed, color: "var(--wire)", width: 16, height: 16 };
-/** Brings a step that was just added into view, without changing the zoom. */
-function ShowNewSteps() {
+
+/** Lets boxes come in one after the other, from the left. Answers with how long that takes. */
+function comeIn(canvas: HTMLElement, nodes: { id: string; position: Point }[]) {
+  const inOrder = [...nodes].sort((a, b) => a.position.x - b.position.x || a.position.y - b.position.y);
+  const delays = turns(inOrder.length);
+  inOrder.forEach(({ id }, at) => {
+    // The box itself is held in its place by its own transform, so what is in it moves.
+    const box = canvas.querySelector(`.react-flow__node[data-id="${CSS.escape(id)}"]`);
+    for (const part of box?.children ?? [])
+      part.animate([{ opacity: 0, scale: 0.85 }, {}], { duration: 260, delay: delays[at], easing: EASE, fill: "backwards" });
+  });
+  return delays.at(-1) ?? 0;
+}
+
+/** Lets the steps come in when a flow opens, and then its lines. A step added later grows in its
+ *  place and is brought into view, without changing the zoom. */
+function ShowNewSteps({ canvas }: { canvas: RefObject<HTMLElement | null> }) {
   const nodes = useNodes();
   // False until every station has been measured, which fitting needs.
   const measured = useNodesInitialized();
@@ -59,13 +75,22 @@ function ShowNewSteps() {
   const height = useViewportStore((s) => s.height);
   const known = useRef<Set<string> | null>(null);
 
-  useEffect(() => {
+  // Before the page is drawn, or a new step would show for a moment first.
+  useLayoutEffect(() => {
     if (!measured) return;
     const before = known.current;
     known.current = new Set(nodes.map((n) => n.id));
     // A rename changes an id without adding anything.
-    if (!before || nodes.length <= before.size) return;
-    const added = nodes.filter((n) => !before.has(n.id));
+    if (before && nodes.length <= before.size) return;
+    const added = nodes.filter((n) => !before?.has(n.id));
+    const after = still() ? null : comeIn(canvas.current!, added);
+    if (!before) {
+      if (after !== null)
+        canvas
+          .current!.querySelector(".react-flow__edges")
+          ?.animate([{ opacity: 0 }, {}], { duration: 250, delay: after + 150, fill: "backwards" });
+      return;
+    }
     const view = getViewport();
     const seen = added.every((n) => {
       // Room for the small toolbar under the new step too.
@@ -79,8 +104,8 @@ function ShowNewSteps() {
       .filter((edge) => added.some((n) => n.id === edge.target))
       .map((edge) => ({ id: edge.source }));
     const zoom = getZoom();
-    void fitView({ nodes: [...from, ...added], minZoom: zoom, maxZoom: zoom, duration: 200 });
-  }, [nodes, measured, fitView, getZoom, getViewport, getEdges, width, height]);
+    void fitView({ nodes: [...from, ...added], minZoom: zoom, maxZoom: zoom, ...glide() });
+  }, [nodes, measured, canvas, fitView, getZoom, getViewport, getEdges, width, height]);
 
   return null;
 }
@@ -128,7 +153,7 @@ function KeepInView({ readable, selected }: { readable?: boolean; selected: stri
     if (!node || !node.measured?.width) return;
     const box = getNodesBounds([node]);
     if (isInView(box, getViewport(), { width, height })) return;
-    void setCenter(box.x + box.width / 2, box.y + box.height / 2, { zoom: getViewport().zoom, duration: 200 });
+    void setCenter(box.x + box.width / 2, box.y + box.height / 2, { zoom: getViewport().zoom, ...glide() });
   }, [selected, width, height]);
 
   return null;
@@ -678,7 +703,7 @@ export function Canvas(props: Props) {
       fitViewOptions={FIT}
       minZoom={0.3}
     >
-      <ShowNewSteps />
+      <ShowNewSteps canvas={frame} />
       <KeepInView readable={props.overview} selected={selected} />
       {props.actions && picked.length > 1 && (
         <Panel position="bottom-center" className="merge-bar">

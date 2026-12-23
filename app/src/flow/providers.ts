@@ -124,7 +124,7 @@ export const PROVIDERS: ProviderInfo[] = [
     local: false,
     needsKey: true,
     about: "Claude models with an API key, without Claude Code",
-    example: "claude-sonnet-5-5",
+    example: "claude-sonnet-5-6",
   },
   {
     id: "openrouter",

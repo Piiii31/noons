@@ -131,11 +131,6 @@ pub struct Settings {
     /// Whether a chat or a run moves to another model by itself when one fails and another
     /// costs nothing more. Off, the person is asked.
     pub switch_models: bool,
-    /// Whether models may do tasks in the apps of this computer through Freefall, when it is
-    /// installed.
-    pub freefall: bool,
-    /// Whether models may read and use them through Noon itself.
-    pub windows_apps: bool,
 }
 
 impl Default for Settings {
@@ -171,8 +166,6 @@ impl Default for Settings {
             council: true,
             council_helpers: 3,
             switch_models: true,
-            freefall: false,
-            windows_apps: false,
         }
     }
 }

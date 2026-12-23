@@ -7,12 +7,9 @@ import { reachWords } from "./ThisComputer";
 
 const talk = {
   chat: { items: [], queue: [], busy: false, used: 0, window: null, remote: { state: "off" } },
-  options: { model: "", mode: "ask", effort: "high", browser: false, userSettings: false },
+  options: { model: "", mode: "ask", effort: "high", browser: false, userSettings: false, appsOff: false },
   draft: "",
 } as unknown as Talk;
-
-const off = { windowsApps: false, freefall: false };
-const place = { control: off, onSetUp: () => {} };
 
 describe("the message box", () => {
   const box = (defaultModel: string, more: Partial<Talk> = {}) =>
@@ -22,7 +19,7 @@ describe("the message box", () => {
         folder="work"
         defaultModel={defaultModel}
         skills={[]}
-        place={{ ...place, folderMenu: <button type="button">work</button> }}
+        folderMenu={<button type="button">work</button>}
         onRemote={() => {}}
         onNew={() => {}}
       />,
@@ -35,6 +32,7 @@ describe("the message box", () => {
 
   it("names the mode in plain words, and shows the folder over the box", () => {
     expect(box("haiku")).toContain('aria-label="Mode: Ask me first"');
+    expect(box("haiku")).toContain('data-tone="lime"');
     expect(box("haiku")).toMatch(/This computer.*>work<.*<textarea/s);
   });
 
@@ -45,22 +43,23 @@ describe("the message box", () => {
 });
 
 describe("what the chat can use on this computer", () => {
-  const parts = [{ part: "obscura" as const, name: "Obscura", ready: true, needs: null }];
+  const here = { browsers: ["Obscura", "Microsoft Edge"], waits: null, allowed: true };
 
   it("is said as it is", () => {
-    expect(reachWords({ parts, freefall: true, allowed: true }, off).pages).toContain("Obscura");
-    expect(reachWords({ parts: [{ ...parts[0], ready: false }], freefall: true, allowed: true }, off).pages).toBe("Not set up");
-    expect(reachWords({ parts, freefall: true, allowed: true }, off).apps).toBe("Off");
-    // Noon's own control needs nothing else, and Freefall has to be there.
-    expect(reachWords({ parts, freefall: false, allowed: true }, { ...off, windowsApps: true }).apps).toContain("On");
-    expect(reachWords({ parts, freefall: true, allowed: true }, { ...off, freefall: true }).apps).toContain("On");
-    expect(reachWords({ parts, freefall: false, allowed: true }, { ...off, freefall: true }).apps).toBe("Off");
+    expect(reachWords(null, false)).toEqual({ pages: "Looking…", apps: "Looking…" });
+    expect(reachWords(here, false).pages).toContain("Obscura");
+    expect(reachWords(here, false).apps).toMatch(/^On\./);
+    expect(reachWords(here, true).apps).toMatch(/^Off\./);
+  });
+
+  it("says why there is no browser yet", () => {
+    const waits = "Noon is still downloading its browser.";
+    expect(reachWords({ ...here, browsers: [], waits }, false).pages).toBe(waits);
   });
 
   it("says when a Mac has not let Noon work in apps", () => {
-    const mac = { parts, freefall: null, allowed: false };
-    expect(reachWords(mac, { ...off, windowsApps: true }).apps).toContain("does not let Noon");
-    expect(reachWords(mac, off).apps).toBe("Off");
+    expect(reachWords({ ...here, allowed: false }, false).apps).toContain("does not let Noon");
+    expect(reachWords({ ...here, allowed: false }, true).apps).toMatch(/^Off\./);
   });
 });
 
@@ -75,7 +74,6 @@ describe("a picture mentioned to a model that cannot see", () => {
           folder="work"
           defaultModel={model}
           skills={[]}
-          place={place}
           onRemote={() => {}}
           onNew={() => {}}
         />
