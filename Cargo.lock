@@ -1295,6 +1295,7 @@ dependencies = [
  "flow-app",
  "flow-core",
  "flow-runner",
+ "glib",
  "objc2",
  "serde",
  "serde_json",

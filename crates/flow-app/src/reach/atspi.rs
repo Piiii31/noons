@@ -1461,7 +1461,8 @@ fn status(bus: &Connection) -> Result<Proxy<'_>, String> {
 /// Whether the apps are asked to tell what is in them, by Noon or by a screen reader.
 pub(super) fn listening() -> Result<bool, String> {
     let bus = Connection::session().map_err(why)?;
-    status(&bus)?.get_property("IsEnabled").map_err(why)
+    let status = status(&bus)?;
+    status.get_property("IsEnabled").map_err(why)
 }
 
 /// Asks them to, for good: browsers look at that once, when they start.

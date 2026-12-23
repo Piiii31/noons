@@ -75,6 +75,8 @@ fn main() -> ExitCode {
         if std::env::var_os("GDK_BACKEND").is_none() {
             std::env::set_var("GDK_BACKEND", "x11,*");
         }
+        // The panel calls Noon's icon by this name.
+        glib::set_application_name("Noon");
         flow_app::reach::open_screen();
     }
     let data = data_dir();

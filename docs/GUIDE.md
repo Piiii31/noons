@@ -41,8 +41,8 @@ the top right: File, Edit, View, Run and Help.
 
 **Closing the window does not end Noon.** Its icon stays beside the clock (on a Mac at the
 top of the screen, on Linux in the panel), and chats and flows go on. Press the icon to
-open the window again. **Quit Noon** is in the icon's menu and under **More**; it asks first when
-something is not saved. Some Linux desktops show no such icons, as GNOME without an
+open the window again (on Linux its menu has **Open Noon**). **Quit Noon** is in the icon's menu
+and under **More**; it asks first when something is not saved. Some Linux desktops show no such icons, as GNOME without an
 extension: there, closing the window ends Noon.
 
 The **Playground** has the chat at the left, the flow in the middle and the details
