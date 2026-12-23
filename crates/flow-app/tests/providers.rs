@@ -409,6 +409,7 @@ fn openrouter_can_be_looked_through_before_a_key_is_saved() {
 
 fn status(id: &str, reach: &'static str) -> ProviderStatus {
     ProviderStatus {
+        detection: Default::default(),
         id: id.into(),
         reach,
         installed: None,

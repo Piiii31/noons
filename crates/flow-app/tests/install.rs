@@ -55,13 +55,19 @@ fn what_runs_is_what_the_plan_shows() {
 }
 
 #[test]
-fn gemini_and_codex_need_node_first_when_there_is_no_npm() {
+fn standalone_codex_does_not_need_node_on_windows() {
     let none = Have {
         npm: false,
         winget: true,
         brew: true,
     };
-    for kind in [Kind::Gemini, Kind::Codex] {
+    let codex = plan(Kind::Codex, Os::Windows, none);
+    assert!(codex.can_run && codex.needs.is_none());
+    assert!(codex
+        .command
+        .contains("https://chatgpt.com/codex/install.ps1"));
+    {
+        let kind = Kind::Gemini;
         let shown = plan(kind, Os::Windows, none);
         assert_eq!(shown.needs, Some(Kind::Node));
         assert!(!shown.can_run, "{kind:?}");

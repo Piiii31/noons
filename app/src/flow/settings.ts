@@ -27,6 +27,7 @@ export interface Settings {
   dailyLimitUsd: number | null;
   monthlyLimitUsd: number | null;
   claudePath: string | null;
+  programPaths: Record<string, string>;
   /** Which model reads skills; null is the cheapest Claude Code offers. */
   readingModel: string | null;
   /** What a plan or the chat may spend on the model of a step: any, free ones only, or paid ones. */
@@ -77,6 +78,7 @@ export const DEFAULTS: Settings = {
   dailyLimitUsd: null,
   monthlyLimitUsd: null,
   claudePath: null,
+  programPaths: {},
   readingModel: null,
   modelCost: "any",
   tokenSaver: false,

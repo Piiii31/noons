@@ -365,6 +365,10 @@ export interface ProviderAccountsView {
 
 /** What Settings shows for one provider. A key is never in it. */
 export interface ProviderStatus {
+  location?: string | null;
+  source?: string | null;
+  version?: string | null;
+  diagnostic?: string | null;
   id: string;
   reach: "program" | "server";
   /** For a program: whether it was found. */
@@ -756,7 +760,7 @@ export const api = {
   installSignIn: (kind: InstallKind) => invoke<void>("install_sign_in", { kind }),
   onInstallLine: (handle: (progress: { kind: InstallKind; line: string }) => void) =>
     listen<{ kind: InstallKind; line: string }>("install", (event) => handle(event.payload)),
-  providerStatus: () => invoke<ProviderStatus[]>("provider_status"),
+  providerStatus: (inspect = false) => invoke<ProviderStatus[]>("provider_status", { inspect }),
   /** Keeps a key in the system keychain. It never comes back. */
   providerKeySave: (provider: string, key: string) =>
     invoke<void>("provider_key_save", { provider, key }),
@@ -852,5 +856,5 @@ export const api = {
     invoke<Entry[]>("folder_list", { folder, path }),
   folderNew: (parent: string, name: string) => invoke<string>("folder_new", { parent, name }),
   pickFolder: (from: string) => open({ directory: true, defaultPath: from }),
-  pickProgram: () => open({ multiple: false, title: "Where is claude?" }),
+  pickProgram: () => open({ multiple: false, title: "Choose a CLI executable" }),
 };

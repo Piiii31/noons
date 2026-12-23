@@ -27,3 +27,6 @@ path = "tests/fake/claude.rs"
 [dev-dependencies]
 tempfile = "3.27.0"
 tokio = { version = "1.54.1", features = ["time"] }
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.56"

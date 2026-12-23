@@ -29,8 +29,6 @@ import {
   ShieldCheckDuo,
   SlidersHorizontal,
   SlidersHorizontalDuo,
-  Sparkle,
-  SparkleDuo,
   Users,
   type IconType,
 } from "../ui/icons";
@@ -52,7 +50,9 @@ interface Props {
   onPickFolder: () => void;
   /** What the app says about Claude Code. */
   claude: ReactNode;
-  onChooseClaude: () => void;
+  claudeState?: import("../flow/claude").ClaudeStatus | null;
+  onChooseClaude?: () => void;
+  onCheckClaude?: () => void;
   /** Told what each provider is like once a key is saved or a program signed in. */
   onProviders: (found: ProviderStatus[]) => void;
   /** A section to scroll to when the page opens, such as one a button elsewhere pointed at. */
@@ -68,7 +68,6 @@ const NAV_ICONS: Record<(typeof SECTIONS)[number]["id"], ReactNode> = {
   appearance: <Palette size={16} aria-hidden="true" />,
   defaults: <SlidersHorizontal size={16} aria-hidden="true" />,
   notifications: <Bell size={16} aria-hidden="true" />,
-  claude: <Sparkle size={16} aria-hidden="true" />,
   providers: <Cpu size={16} aria-hidden="true" />,
   accounts: <Users size={16} aria-hidden="true" />,
   spending: <ShieldCheck size={16} aria-hidden="true" />,
@@ -80,7 +79,7 @@ const NAV_ICONS: Record<(typeof SECTIONS)[number]["id"], ReactNode> = {
 
 const icon = (Icon: IconType) => <Icon size={19} aria-hidden="true" />;
 
-export function Settings({ settings, folder, onChange, onPickFolder, claude, onChooseClaude, onProviders, at, onArrived }: Props) {
+export function Settings({ settings, folder, onChange, onPickFolder, claude, claudeState, onCheckClaude, onProviders, at, onArrived }: Props) {
   const [version, setVersion] = useState("");
   const [asking, setAsking] = useState<"history" | "reset" | null>(null);
   // The added services as the app has them: the key list is read again when they change.
@@ -288,37 +287,17 @@ export function Settings({ settings, folder, onChange, onPickFolder, claude, onC
           </SectionCard>
 
           <SectionCard
-            id="claude"
-            title="Claude Code"
-            about="The program that does the work in every step."
-            icon={icon(SparkleDuo)}
-            tone="lime"
-          >
-            {claude}
-            <SettingRow label="Where is claude?" stacked>
-              <div className="row">
-                <span className="mono selectable grow">{settings.claudePath ?? "Found automatically"}</span>
-                <button type="button" className="btn btn-small" onClick={onChooseClaude}>
-                  Choose file
-                </button>
-                {settings.claudePath && (
-                  <button type="button" className="btn btn-small" onClick={() => onChange({ claudePath: null })}>
-                    Find automatically
-                  </button>
-                )}
-              </div>
-            </SettingRow>
-            <TokenSaver on={settings.tokenSaver} onChange={(tokenSaver) => onChange({ tokenSaver })} />
-          </SectionCard>
-
-          <SectionCard
             id="providers"
             title="Other models"
-            about="Gemini, Codex, models on this computer, or your own key. Pick one to set it up."
+            about="Claude Code, Gemini, Codex, models on this computer, or your own key. Pick one to set it up."
             icon={icon(Cpu)}
             tone="rose"
           >
             <Providers
+              claude={{ status: claudeState ?? null, onPress: () => onCheckClaude?.(), details: <>
+                {claude}
+                <TokenSaver on={settings.tokenSaver} onChange={(tokenSaver) => onChange({ tokenSaver })} />
+              </> }}
               settings={settings}
               onChange={onChange}
               onStatuses={(found) => {

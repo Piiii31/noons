@@ -584,6 +584,7 @@ mod tests {
 
     fn status(id: &str, reach: &'static str) -> ProviderStatus {
         ProviderStatus {
+            detection: Default::default(),
             id: id.into(),
             reach,
             installed: (reach == "program").then_some(true),

@@ -591,6 +591,7 @@ fn only_what_is_set_up_is_offered() {
     use flow_app::providers::ProviderStatus;
 
     let server = |id: &str, needs_key: bool, has_key: bool| ProviderStatus {
+        detection: Default::default(),
         id: id.into(),
         reach: "server",
         installed: None,
@@ -692,6 +693,7 @@ fn an_added_services_models_can_be_picked_and_are_paid_by_use() {
     let added = flow_runner::Provider::from_id("custom.inferway").unwrap();
     let connected = Connected {
         statuses: vec![ProviderStatus {
+            detection: Default::default(),
             id: "custom.inferway".into(),
             reach: "server",
             installed: None,

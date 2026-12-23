@@ -65,6 +65,7 @@ mod tests {
 
     fn status(id: &str, reach: &'static str) -> ProviderStatus {
         ProviderStatus {
+            detection: Default::default(),
             id: id.into(),
             reach,
             installed: None,

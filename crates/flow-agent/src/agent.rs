@@ -80,6 +80,7 @@ pub struct AgentEngine {
     pub keys: Keys,
     /// Where a provider is, when it is not where it usually is.
     pub addresses: HashMap<Provider, String>,
+    pub program_paths: HashMap<Provider, String>,
     pub prices: Prices,
     /// Where conversations are kept, so that a step can go on after a stop.
     pub memory: Option<Memory>,
@@ -121,6 +122,7 @@ impl AgentEngine {
         Self {
             keys,
             addresses: HashMap::new(),
+            program_paths: HashMap::new(),
             prices: Prices::default(),
             memory: None,
             context_tokens: 32_000,

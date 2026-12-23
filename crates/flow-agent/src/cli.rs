@@ -312,15 +312,22 @@ fn may_change(req: &ClaudeRequest) -> bool {
 
 /// Where the program asked for is, or why it is not there.
 pub fn find_program(provider: Provider) -> Result<PathBuf, String> {
-    let (variable, name, how) = match provider {
-        Provider::Gemini => ("FLOWAGENT_GEMINI", "gemini", "Gemini CLI is not installed. Install it with npm install -g @google/gemini-cli, then give it a key from aistudio.google.com as GEMINI_API_KEY."),
-        Provider::Codex => ("FLOWAGENT_CODEX", "codex", "Codex CLI is not installed. Install it with npm install -g @openai/codex, then run codex once to sign in."),
-        _ => return Err("this provider is not a program".into()),
-    };
-    match std::env::var_os(variable) {
-        Some(path) => Ok(path.into()),
-        None => flow_runner::locate(name).ok_or_else(|| how.to_string()),
+    find_program_at(provider, None)
+}
+
+pub fn find_program_at(provider: Provider, choice: Option<&str>) -> Result<PathBuf, String> {
+    if !matches!(provider, Provider::Gemini | Provider::Codex) {
+        return Err("this provider is not a program".into());
     }
+    flow_runner::resolve_cli(provider.id(), choice)
+        .map(|cli| cli.path)
+        .map_err(|problem| {
+            if provider == Provider::Gemini {
+                format!("{problem} Gemini CLI is available with npm install -g @google/gemini-cli.")
+            } else {
+                problem
+            }
+        })
 }
 
 /// Runs a program of this kind for one step.

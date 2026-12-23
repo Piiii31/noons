@@ -17,7 +17,7 @@ use crate::agent::{
 use crate::args;
 use crate::chat::{rights, Talk};
 use crate::cli::{
-    codex_args, find_program, gemini_args, run_program, their_session, Codex, Gemini,
+    codex_args, find_program_at, gemini_args, run_program, their_session, Codex, Gemini,
 };
 use crate::mcp::Pool;
 use crate::permit::Rules;
@@ -224,7 +224,10 @@ impl AnyEngine {
         role: &str,
         talk: Option<&Talk>,
     ) -> Result<(NodeResult, u64), EngineError> {
-        let program: PathBuf = match find_program(provider) {
+        let program: PathBuf = match find_program_at(
+            provider,
+            self.agent.program_paths.get(&provider).map(String::as_str),
+        ) {
             Ok(program) => program,
             Err(text) => return Ok((failed(text), 0)),
         };

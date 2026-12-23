@@ -1823,9 +1823,14 @@ pub fn install_page(app: AppHandle, kind: flow_app::install::Kind) -> Answer<()>
 
 /// Opens a terminal with Gemini CLI or Codex CLI in it, to sign in once.
 #[tauri::command]
-pub fn install_sign_in(kind: flow_app::install::Kind) -> Answer<()> {
-    use flow_app::install::{found, sign_in_terminal, Os};
-    let program = found(kind).ok_or("It is not installed yet.")?;
+pub fn install_sign_in(state: State<'_, App>, kind: flow_app::install::Kind) -> Answer<()> {
+    use flow_app::install::{sign_in_terminal, Kind, Os};
+    let provider = match kind {
+        Kind::Codex => Provider::Codex,
+        Kind::Gemini => Provider::Gemini,
+        _ => return Err("Choose a CLI to sign in.".into()),
+    };
+    let program = Settings::load(&state.data).resolve_program(provider)?.path;
     let (shell, args) = sign_in_terminal(kind, Os::current(), &program.to_string_lossy())
         .ok_or("Open a terminal and run the program once to sign in.")?;
     std::process::Command::new(shell)
@@ -1995,9 +2000,13 @@ fn provider_named(id: &str) -> Answer<Provider> {
 }
 
 /// Where each provider is and whether it has a key. A key is never in it.
-#[tauri::command]
-pub fn provider_status(state: State<'_, App>) -> Vec<ProviderStatus> {
-    statuses_now(&Settings::load(&state.data))
+#[tauri::command(async)]
+pub fn provider_status(state: State<'_, App>, inspect: Option<bool>) -> Vec<ProviderStatus> {
+    let mut statuses = statuses_now(&Settings::load(&state.data));
+    if inspect.unwrap_or(false) {
+        flow_app::providers::inspect_programs(&mut statuses);
+    }
+    statuses
 }
 
 /// Keeps a key in the system keychain. It does not come back. It replaces the key of the

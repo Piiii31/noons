@@ -30,7 +30,7 @@ describe("the sections", () => {
   it("each have a name and a different id", () => {
     expect(new Set(SECTIONS.map((s) => s.id)).size).toBe(SECTIONS.length);
     expect(SECTIONS.every((s) => s.name.length > 0)).toBe(true);
-    expect(SECTIONS).toHaveLength(11);
+    expect(SECTIONS).toHaveLength(10);
   });
 
   it("puts spending right after accounts", () => {

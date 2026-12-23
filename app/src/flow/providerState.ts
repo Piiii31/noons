@@ -71,6 +71,7 @@ export function readiness(info: ProviderInfo, status: ProviderStatus | undefined
   if (!status) return { tone: "idle", word: "Checking…" };
   if (info.reach === "program") {
     if (status.installed === false) return { tone: "warn", word: "Not installed" };
+    if (status.diagnostic) return { tone: "warn", word: "Check program" };
     if (status.signedIn === false) return { tone: "warn", word: "Not signed in yet" };
     return { tone: "good", word: "Ready" };
   }
