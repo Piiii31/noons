@@ -27,8 +27,8 @@ export function claudeNotice(
       return chosen
         ? {
             ok: false,
-            title: "Claude Code is not at the file you chose",
-            help: `Nothing runs at ${chosen}. Choose the claude program again, or let Noon look for it.`,
+            title: "Noon can’t find Claude Code at the selected location",
+            help: `Nothing runs at ${chosen}. Locate it again, or let Noon look for it.`,
           }
         : {
             ok: false,

@@ -90,12 +90,12 @@ function versionName(id: string): string {
 /** Takes Claude Code's own list in place of the typed one. An empty one leaves it. */
 export function hearClaudeModels(list: ClaudeModel[]): void {
   // "default" is another name for one that is listed by itself.
-  const offered = list.filter((each) => !each.disabled && each.value !== "default");
+  const offered = list.filter((each) => !each.disabled && each.value.trim() && each.value !== "default");
   const efforts = (id: string, takes: boolean) => typed(id)?.efforts ?? (takes ? ALWAYS : NO_LEVELS);
   const named = offered.map(
     (each): ModelChoice => ({
       id: each.value,
-      name: typed(each.value)?.name ?? (each.displayName || versionName(each.value)),
+      name: each.displayName || typed(each.value)?.name || versionName(each.value),
       group: each.value.startsWith("claude-") ? "fixed" : "newest",
       efforts: efforts(each.value, each.supportsEffort),
       auto: typed(each.value)?.auto ?? true,
@@ -108,8 +108,12 @@ export function hearClaudeModels(list: ClaudeModel[]): void {
     const name = typed(id)?.name ?? versionName(id);
     return [{ id, name, group: "fixed", efforts: efforts(id, each.supportsEffort), auto: typed(id)?.auto ?? true }];
   });
-  heard = [...new Map([...named, ...versions].map((each) => [each.id, each])).values()];
+  const byId = new Map(named.map(choice => [choice.id, choice]));
+  for (const choice of versions) if (!byId.has(choice.id)) byId.set(choice.id, choice);
+  heard = [...byId.values()];
 }
+
+export const liveClaudeModels = () => heard;
 
 /** The models of Claude's to choose from. */
 export const claudeModels = (): ModelChoice[] => (heard.length ? heard : MODELS);
@@ -170,6 +174,16 @@ export function effortsFor(id: string | undefined): Effort[] {
 /** The effort if the model has it, so a change of model leaves nothing odd. */
 export const validEffort = (id: string | undefined, effort: string | undefined) =>
   effortsFor(id).find((level) => level === effort);
+
+/** "Low effort", to stand beside a model. Nothing for one whose effort cannot be set. */
+export function effortWords(id: string | undefined, effort: string | undefined): string | undefined {
+  const level = validEffort(id, effort);
+  return level && (level === "off" ? "No thinking" : `${EFFORT_NAMES[level]} effort`);
+}
+
+/** "Haiku 5.5 · Low effort" */
+export const modelAndEffort = (id: string | undefined, effort: string | undefined): string =>
+  [modelName(id), effortWords(id, effort)].filter(Boolean).join(" · ");
 
 export const supportsAuto = (id: string | undefined) =>
   id && splitModel(id).provider === "claude" ? (known(id)?.auto ?? true) : true;

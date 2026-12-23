@@ -1,5 +1,6 @@
 import { Menu as Base } from "@base-ui/react/menu";
 import type { ReactElement, ReactNode } from "react";
+import { ChevronRight } from "../icons";
 import { useLayer } from "./layer";
 
 export interface MenuEntry {
@@ -17,19 +18,40 @@ export interface MenuEntry {
   run: () => void;
 }
 
+/** A line that opens a menu of its own beside it. */
+export interface SubMenu {
+  name: string;
+  entries: (MenuEntry | null)[];
+}
+
 interface Props {
   /** The button that opens the menu. */
   trigger: ReactElement;
   /** `null` draws a divider. */
-  entries: (MenuEntry | null)[];
+  entries: (MenuEntry | SubMenu | null)[];
+  onOpen?: () => void;
 }
 
-/** The lines of a menu, as a menu draws them: in a button's menu and in the menu bar. */
-export function MenuLines({ entries }: { entries: (MenuEntry | null)[] }) {
+function MenuLines({ entries }: Pick<Props, "entries">) {
+  const layer = useLayer();
   return (
     <>
       {entries.map((entry, at) =>
-        entry ? (
+        entry && "entries" in entry ? (
+          <Base.SubmenuRoot key={entry.name}>
+            <Base.SubmenuTrigger className="menu-item">
+              {entry.name}
+              <ChevronRight size={15} className="ml-auto" aria-hidden="true" />
+            </Base.SubmenuTrigger>
+            <Base.Portal container={layer.container}>
+              <Base.Positioner className="layer" positionMethod={layer.positionMethod}>
+                <Base.Popup className="menu menu-tall">
+                  <MenuLines entries={entry.entries} />
+                </Base.Popup>
+              </Base.Positioner>
+            </Base.Portal>
+          </Base.SubmenuRoot>
+        ) : entry ? (
           <Base.Item
             key={entry.id ?? entry.label}
             className="menu-item"
@@ -56,10 +78,10 @@ export function MenuLines({ entries }: { entries: (MenuEntry | null)[] }) {
   );
 }
 
-export function Menu({ trigger, entries }: Props) {
+export function Menu({ trigger, entries, onOpen }: Props) {
   const layer = useLayer();
   return (
-    <Base.Root>
+    <Base.Root onOpenChange={(open) => open && onOpen?.()}>
       <Base.Trigger render={trigger} />
       <Base.Portal container={layer.container}>
         <Base.Positioner sideOffset={4} align="start" className="layer" positionMethod={layer.positionMethod}>

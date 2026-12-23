@@ -36,7 +36,7 @@ export function StepPicker(props: {
   return (
     <Popover.Root open onOpenChange={(open) => !open && props.onClose()}>
       <Popover.Portal>
-        <Popover.Positioner anchor={anchor} side="right" sideOffset={8} collisionPadding={8} className="layer">
+        <Popover.Positioner anchor={anchor} side="right" align="start" sideOffset={8} collisionPadding={8} className="layer">
           {/* `nokey`: Delete pressed in here must not take a step off the canvas. */}
           <Popover.Popup className="step-picker nokey" initialFocus={search} finalFocus={came}>
             <Popover.Title className="side-title">{props.title}</Popover.Title>
@@ -49,7 +49,12 @@ export function StepPicker(props: {
                 placeholder="Search for a step…"
                 value={wanted}
                 onChange={(e) => setWanted(e.target.value)}
-                onKeyDown={(e) => e.key === "Enter" && found[0]?.pick()}
+                onKeyDown={(e) => {
+                  if (e.key !== "Enter") return;
+                  // Or the same press would also press the button the keyboard goes back to.
+                  e.preventDefault();
+                  found[0]?.pick();
+                }}
               />
             </div>
             {typed ? (
@@ -65,6 +70,10 @@ export function StepPicker(props: {
                 </section>
               ))
             )}
+            <p className="hint mt-2">
+              Missing a kind of step? Ask for it in the chat: the AI can make a card of its own, and the card travels with
+              the flow.
+            </p>
           </Popover.Popup>
         </Popover.Positioner>
       </Popover.Portal>

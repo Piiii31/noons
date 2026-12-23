@@ -64,3 +64,51 @@ describe("a run that stopped part way", () => {
     expect(html).toContain("Start over");
   });
 });
+
+describe("a run that ended because the person said no", () => {
+  const step = (id: string, status: string, error: string | null) =>
+    ({ id, status, warnings: [], output: "", runs: 1, cost_usd: 0, error });
+  const ended = (...nodes: object[]) =>
+    page({ status: "failed", nodes: nodes as unknown as RunRecord["nodes"] });
+  const no = step("Ask first", "failed", "rejected at the checkpoint");
+
+  it("is told as a no, not as a failure", () => {
+    const html = ended(step("a", "done", null), no);
+    expect(html).toContain("Stopped on");
+    expect(html).toContain("You declined “Ask first”");
+    expect(html).not.toMatch(/failed/i);
+  });
+
+  it("is still a failure when another step really failed", () => {
+    const html = ended(step("a", "failed", "no internet"), no);
+    expect(html).toContain("Failed on");
+    expect(html).not.toContain("You declined “Ask first”");
+  });
+
+  it("names the step that asked, not the Repeat around it", () => {
+    expect(ended(step("Loop", "failed", "Ask first: rejected at the checkpoint"), no)).toContain("“Ask first”");
+  });
+});
+
+describe("when each step of a run ran", () => {
+  const node = {
+    id: "search",
+    status: "done" as const,
+    runs: 1,
+    output: "",
+    error: null,
+    warnings: [],
+    cost_usd: 0,
+  };
+
+  it("is drawn with the model and how long it took", () => {
+    const html = page({ nodes: [{ ...node, model: "haiku", started_ms: 1000, ended_ms: 13_000 }] });
+    expect(html).toContain("When each step ran");
+    expect(html).toContain("Haiku");
+    expect(html).toContain("12 s");
+  });
+
+  it("is left out of a run that has no times", () => {
+    expect(page({ nodes: [node] })).not.toContain("When each step ran");
+  });
+});

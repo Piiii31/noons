@@ -21,6 +21,7 @@ import { bodyOf, connect, disconnect, duplicateNode, graphAt, pinned, type Path 
 import type { Flow, Note } from "../../flow/types";
 import { Canvas, CanvasProvider } from "../../lazy";
 import { Dialog } from "../Dialog";
+import { Workflow } from "../icons";
 
 /** Things often asked of a whole flow, one press to put into the box. */
 const QUICK = (noun: Noun) => [
@@ -142,8 +143,8 @@ export function DraftDialog({ before, draft, noun, who, onChange, onReset, onSen
   return (
     <Dialog
       title={before.meta.name || "The suggested flow"}
+      icon={Workflow}
       onClose={onClose}
-      wide
       full
       actions={
         <>

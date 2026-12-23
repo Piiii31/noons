@@ -6,6 +6,7 @@ import { onlyMatching } from "../flow/library";
 import type { Flow } from "../flow/types";
 import { FlowCard } from "../ui/home/FlowCard";
 import {
+  Copy,
   FilePlusDuo as FilePlus,
   FileTextDuo as FileText,
   FolderDuo,
@@ -17,12 +18,14 @@ import {
   X,
 } from "../ui/icons";
 import { IconButton } from "../ui/kit/IconButton";
+import { PageEmpty, PageHead } from "../ui/kit/Page";
 import { showToast } from "../ui/kit/toasts";
-import { Waves } from "../ui/Waves";
 
 interface Props {
   /** Opens a saved flow, after the usual look at what it does. */
   onOpen: (path: string) => void;
+  /** Opens a copy of a saved flow, which is not saved until the person saves it. */
+  onDuplicate: (path: string) => void;
   favorites: Favorite[];
   onFavorite: (id: string) => void;
   onRemoveFavorite: (favorite: Favorite) => void;
@@ -65,42 +68,41 @@ export function Flows(props: Props) {
   };
 
   const shown = useMemo(() => onlyMatching(saved ?? [], text), [saved, text]);
+  const ways = (
+    <>
+      <button type="button" className="btn" onClick={props.onOpenFile}>
+        <FolderOpen size={16} aria-hidden="true" /> Open a file
+      </button>
+      <button type="button" className="btn btn-primary" onClick={props.onNew}>
+        <FilePlus size={16} aria-hidden="true" /> New flow
+      </button>
+    </>
+  );
 
   return (
     <main className="screen">
-      <div className="runs-head">
-        <h1 className="screen-title">Flows</h1>
-        <span className="hint">{saved ? `${saved.length} saved` : ""}</span>
-        <IconButton
-          label="Refresh the list"
-          className="ml-auto"
-          icon={<RefreshCw size={17} aria-hidden="true" />}
-          onClick={refresh}
-        />
-      </div>
-      <p className="page-lead">The flows you saved, ready to open again. Save one in the Playground and it shows up here.</p>
+      <PageHead
+        title="Flows"
+        count={saved?.length ? `${saved.length} saved` : undefined}
+        about="The flows you saved, newest first. Save one in the Playground and it shows up here."
+      >
+        <IconButton label="Refresh the list" icon={<RefreshCw size={17} aria-hidden="true" />} onClick={refresh} />
+        {saved?.length !== 0 && ways}
+      </PageHead>
 
       {saved?.length === 0 ? (
-        <div className="page-empty mt-4">
-          <span className="badge badge-big" data-tone="lime">
-            <FolderDuo size={22} aria-hidden="true" />
-          </span>
-          <h2>No flows saved yet</h2>
-          <p>Build one in the Playground and press Save. Every flow you save, or open from a file, is listed here.</p>
-          <div className="page-empty-actions">
-            <button type="button" className="btn btn-primary" onClick={props.onNew}>
-              <FilePlus size={16} aria-hidden="true" /> New flow
-            </button>
-            <button type="button" className="btn" onClick={props.onOpenFile}>
-              <FolderOpen size={16} aria-hidden="true" /> Open a file
-            </button>
-          </div>
-          <Waves />
-        </div>
+        <PageEmpty
+          icon={FolderDuo}
+          tone="lime"
+          title="No flows saved yet"
+          about="Build one in the Playground and press Save. Every flow you save, or open from a file, is listed here."
+        >
+          {ways}
+        </PageEmpty>
       ) : (
         saved && (
           <>
-            <label className="search runs-search mt-3">
+            <label className="search runs-search">
               <Search size={16} aria-hidden="true" />
               <input
                 type="search"
@@ -127,11 +129,20 @@ export function Flows(props: Props) {
                   tone={flow.missing ? "amber" : "lime"}
                   onOpen={() => props.onOpen(flow.path)}
                   extra={
-                    <IconButton
-                      label={`Take ${flow.name} off this list. The file stays.`}
-                      icon={<X size={15} aria-hidden="true" />}
-                      onClick={() => forget(flow)}
-                    />
+                    <>
+                      {!flow.missing && (
+                        <IconButton
+                          label={`Duplicate ${flow.name}`}
+                          icon={<Copy size={15} aria-hidden="true" />}
+                          onClick={() => props.onDuplicate(flow.path)}
+                        />
+                      )}
+                      <IconButton
+                        label={`Take ${flow.name} off this list. The file stays.`}
+                        icon={<X size={15} aria-hidden="true" />}
+                        onClick={() => forget(flow)}
+                      />
+                    </>
                   }
                 />
               ))}

@@ -10,10 +10,11 @@ use flow_app::carry;
 use flow_app::chooser::{self, Fallback, Job, Lists, Wishes};
 use flow_app::n8n;
 use flow_app::providers::{
-    self, catalog_of, chat_for, clean_address, clear_search_key, engine_for, has_search_key,
-    models_of, ready_for_plans, running_models, save_search_key, search_note, search_of, stand_in,
-    statuses_now, test_of, with_catalogs, with_local_models, ProviderStatus, Tested,
+    self, catalog_of, chat_for, clean_address, engine_for, models_of, ready_for_plans,
+    running_models, search_note, stand_in, statuses_now, test_of, with_catalogs, with_local_models,
+    ProviderStatus, Tested,
 };
+use flow_app::reach::{self, Reach};
 use flow_app::recovery::{self, Recovery};
 use flow_app::tools::{
     find_tools, install_tool, save_tool_env, tool_states, tool_steps, tools_dir,
@@ -59,9 +60,9 @@ const CREATE_EVENT: &str = "create";
 const CHAT_EVENT: &str = "chat";
 /// What adding a tool is doing, one line at a time.
 const TOOL_EVENT: &str = "tool";
-/// Where Tavily gives a free key for searching the web.
-const TAVILY_PAGE: &str = "https://app.tavily.com";
 const INSTALL_EVENT: &str = "install";
+/// How much of a browser has been downloaded, in percent.
+const REACH_EVENT: &str = "reach";
 /// How a flow a model started is going, one snapshot at a time.
 const JOB_EVENT: &str = "job";
 
@@ -76,6 +77,8 @@ pub struct App {
     pub data: PathBuf,
     /// What lets a model start and watch flows.
     pub conductor: Conductor,
+    /// What lets a model read the web with a browser of Noon's own.
+    pub reach: Arc<Reach>,
     /// The connector that gives Claude Code the same tools. `None` when it could not start,
     /// and then Claude Code simply has no flow tools.
     pub bridge: Option<Bridge>,
@@ -87,6 +90,7 @@ pub fn conductor_for(
     data: PathBuf,
     runs: Runs,
     window: Arc<std::sync::OnceLock<AppHandle>>,
+    reach: Arc<Reach>,
 ) -> Conductor {
     let launch: Launch = {
         let (data, runs) = (data.clone(), runs.clone());
@@ -117,6 +121,102 @@ pub fn conductor_for(
     Conductor::new(data, launch, stop, changed)
         .scheduling(scheduling)
         .discovering(discovery)
+        .reaching(reach)
+}
+
+/// How what Noon reads the web and works in apps with stands.
+#[derive(Serialize)]
+pub struct ReachState {
+    parts: Vec<reach::PartState>,
+    /// This computer lets Noon work in its apps. Only a Mac asks the person about that.
+    allowed: bool,
+    /// Freefall is installed. `None` where there is none for this system.
+    freefall: Option<bool>,
+}
+
+#[tauri::command(async)]
+pub fn reach_state(state: State<'_, App>) -> ReachState {
+    ReachState {
+        parts: reach::state(&state.data),
+        allowed: reach::allowed(),
+        freefall: cfg!(windows).then(|| reach::freefall().is_some()),
+    }
+}
+
+/// Opens the page of a Mac's settings where the person lets Noon work in apps.
+#[tauri::command(async)]
+pub fn reach_ask_to_allow() {
+    reach::ask_to_allow();
+}
+
+/// Adds one of the browsers. `install_stop` stops it.
+#[tauri::command]
+pub async fn reach_add(app: AppHandle, state: State<'_, App>, part: reach::Part) -> Answer<()> {
+    let (stop, _running) = state.installing.begin()?;
+    // Told only when the number that is shown changes.
+    let last = std::sync::atomic::AtomicU64::new(0);
+    let tell: reach::Progress = Arc::new(move |have, all| {
+        let percent = have * 100 / all.max(1);
+        if last.swap(percent, std::sync::atomic::Ordering::Relaxed) != percent {
+            let _ = app.emit(REACH_EVENT, percent);
+        }
+    });
+    state.reach.close().await;
+    reach::add(&state.data, part, tell, stop).await
+}
+
+#[tauri::command]
+pub async fn reach_remove(state: State<'_, App>, part: reach::Part) -> Answer<()> {
+    state.reach.close().await;
+    let data = state.data.clone();
+    tauri::async_runtime::spawn_blocking(move || reach::remove(&data, part))
+        .await
+        .map_err(say)?
+}
+
+/// The pages read and found in a chat, for the sources under its answers.
+#[tauri::command(async)]
+pub fn chat_sources(state: State<'_, App>, chat: String) -> Vec<reach::Known> {
+    state.reach.sources(&chat)
+}
+
+#[derive(Serialize)]
+pub struct Allowed {
+    key: String,
+    says: String,
+}
+
+/// What the person has said yes to in a chat, and still holds.
+#[tauri::command(async)]
+pub fn chat_allows(state: State<'_, App>, chat: String) -> Vec<Allowed> {
+    let mut all = state.chat.allows(&chat);
+    all.extend(state.conductor.allows(&chat));
+    let shown = |right: flow_runner::Right| Allowed {
+        key: right.key,
+        says: right.says,
+    };
+    all.into_iter().map(shown).collect()
+}
+
+#[tauri::command(async)]
+pub fn chat_take_back(state: State<'_, App>, key: String) {
+    state.chat.take_back(&key);
+    state.conductor.take_back(&key);
+}
+
+/// The sites the person has signed in to for Noon's browser.
+#[tauri::command(async)]
+pub fn reach_sign_ins(state: State<'_, App>) -> Vec<reach::SignIn> {
+    reach::sign_ins(&state.data)
+}
+
+#[tauri::command]
+pub async fn reach_forget_sign_in(state: State<'_, App>, id: String) -> Answer<()> {
+    state.reach.close().await;
+    let data = state.data.clone();
+    tauri::async_runtime::spawn_blocking(move || reach::forget_sign_in(&data, &id))
+        .await
+        .map_err(say)?
 }
 
 /// How often the watched folders are looked at.
@@ -199,7 +299,7 @@ fn claude(data: &Path) -> Answer<ClaudeCli> {
 /// so when they start, and a flow that only uses other providers still runs.
 fn claude_for_run(data: &Path) -> ClaudeCli {
     claude(data).unwrap_or_else(|_| ClaudeCli {
-        program: "claude".into(),
+        program: PathBuf::new(),
         hide_window: true,
     })
 }
@@ -235,9 +335,16 @@ async fn skill_readers(
     if let Some(model) = chooser::by_hand(chosen, settings.claude_program().is_ok()) {
         return Ok(vec![model]);
     }
-    let found = connected(state, &settings, claude).await?;
-    let usual = usual.or_else(|| usual_model(&settings));
-    chooser::readers(chosen, &found, &Wishes::of(&settings), usual)
+    let mut found = connected(state, &settings, claude).await?;
+    let active = state.conductor.active_model();
+    let usual = usual
+        .or(active.as_deref())
+        .or_else(|| usual_model(&settings));
+    let resting = state.runs.at_their_limit();
+    found.retain(|one| resting.until(&one.model, flow_runner::unix_now()).is_none());
+    let mut wishes = Wishes::of(&settings);
+    wishes.default_model = usual;
+    chooser::readers(chosen, &found, &wishes, None)
 }
 
 /// What looks for skills and programs, and the model that reads what it finds. A reader
@@ -247,7 +354,15 @@ async fn finder(state: &App, tell: Option<Telling>) -> Answer<(Fallback<AnyEngin
     let readers = skill_readers(state, &claude, None).await?;
     let first = readers[0].clone();
     let settings = Settings::load(&state.data);
+    let checks = if settings.reading_model.as_deref().is_none_or(str::is_empty) {
+        Some(connected(state, &settings, &claude).await?)
+    } else {
+        None
+    };
     let mut engine = Fallback::new(engine_for(&state.data, &settings, claude), readers);
+    if let Some(all) = checks {
+        engine = engine.checking(state.runs.at_their_limit(), all);
+    }
     if let Some(tell) = tell {
         engine = engine.telling(tell);
     }
@@ -271,7 +386,7 @@ impl AppDiscovery {
             model,
             user_settings: false,
             workdir: self.data.clone(),
-            web: search_of(&Keychain),
+            web: reach::search_of(&self.data),
         })
     }
 }
@@ -407,7 +522,14 @@ pub fn settings_get(state: State<'_, App>) -> Settings {
 
 #[tauri::command]
 pub fn settings_save(state: State<'_, App>, settings: Settings) -> Answer<()> {
-    settings.save(&state.data).map_err(say)
+    settings.save(&state.data).map_err(say)?;
+    state.runs.at_their_limit().clear_checks();
+    state.lists.clear();
+    state.conductor.forget_catalog();
+    // It asks the system, which must not hold up the window.
+    let data = state.data.clone();
+    std::thread::spawn(move || reach::follow(&data));
+    Ok(())
 }
 
 /// Asks Claude Code whether it is there and signed in. Costs nothing.
@@ -423,9 +545,12 @@ pub async fn claude_check(state: State<'_, App>) -> Answer<ClaudeStatus> {
 /// What Claude Code says it offers, for the lists a model is chosen from. Empty when it
 /// cannot be asked. No model is called.
 #[tauri::command]
-pub async fn claude_models(state: State<'_, App>) -> Answer<Vec<flow_runner::ModelInfo>> {
+pub async fn claude_models(
+    state: State<'_, App>,
+    refresh: Option<bool>,
+) -> Answer<Vec<flow_runner::ModelInfo>> {
     Ok(match claude(&state.data) {
-        Ok(claude) => state.models.of(&claude).await,
+        Ok(claude) => state.models.load(&claude, refresh.unwrap_or(false)).await,
         Err(_) => Vec::new(),
     })
 }
@@ -456,7 +581,7 @@ pub async fn find_step_skills(
         engine: &engine,
         user_settings,
         workdir: &folder,
-        web: search_of(&Keychain),
+        web: reach::search_of(&state.data),
     };
     let steps = skill_steps(&flow.graph);
     Ok(find_skills(&web_hub(), &reader, &needs, &steps, &|_| {}).await)
@@ -479,7 +604,7 @@ pub async fn find_step_tools(
         engine: &engine,
         user_settings,
         workdir: &folder,
-        web: search_of(&Keychain),
+        web: reach::search_of(&state.data),
     };
     let steps = tool_steps(&flow.graph);
     Ok(find_tools(&web_hub(), &reader, &needs, &steps, &|_| {}).await)
@@ -787,7 +912,11 @@ pub fn describe_flow(state: State<'_, App>, flow: Flow, folder: String) -> Descr
     let whole = Library::new(&state.data).filled(&flow);
     let settings = Settings::load(&state.data);
     let other = stand_in(&settings, &claude_for_run(&state.data));
-    let notes = search_note(&whole, has_search_key(&Keychain), other.as_deref());
+    let notes = search_note(
+        &whole,
+        reach::search_of(&state.data).is_some(),
+        other.as_deref(),
+    );
     Described {
         description: describe(&whole, &PathBuf::from(folder)),
         notes: notes.into_iter().collect(),
@@ -896,7 +1025,11 @@ pub fn choose_limit(
                 ),
             };
             let model = model.filter(|model| !model.trim().is_empty());
-            LimitChoice::Switch(Switch { account, model })
+            LimitChoice::Switch(Switch {
+                account,
+                model,
+                costs_nothing_more: false,
+            })
         }
     };
     Ok(state.runs.choose(&run, &node, choice))
@@ -1284,30 +1417,6 @@ pub fn open_token_page(app: AppHandle) -> Answer<()> {
     app.opener().open_url(TOKEN_PAGE, None::<&str>).map_err(say)
 }
 
-/// Whether a key for searching the web is saved. The key itself never goes to the window.
-// The keychain can be slow to answer, so these two stay off the window's thread.
-#[tauri::command(async)]
-pub fn search_key_state() -> bool {
-    has_search_key(&Keychain)
-}
-
-/// Keeps the Tavily key in the system keychain; an empty one removes it.
-#[tauri::command(async)]
-pub fn search_key_save(key: Option<String>) -> Answer<()> {
-    match key.as_deref().map(str::trim).filter(|key| !key.is_empty()) {
-        Some(key) => save_search_key(&Keychain, key),
-        None => clear_search_key(&Keychain),
-    }
-}
-
-/// Opens the page where Tavily gives a free key.
-#[tauri::command]
-pub fn open_search_key_page(app: AppHandle) -> Answer<()> {
-    app.opener()
-        .open_url(TAVILY_PAGE, None::<&str>)
-        .map_err(say)
-}
-
 /// Opens a page on GitHub, such as the Gist that was just made. Nothing else.
 #[tauri::command]
 pub fn open_github_link(app: AppHandle, url: String) -> Answer<()> {
@@ -1417,6 +1526,10 @@ async fn plan_turn(
         true => claude(&state.data)?,
         false => claude_for_run(&state.data),
     };
+    let mut offered = offered_now(&settings, &claude, &state.models, &state.lists).await?;
+    offered.resting = state.runs.at_their_limit();
+    let all = offered.models.clone();
+    state.conductor.offer(offered);
     // With no other reader to be had, the model that plans reads too.
     let readers = skill_readers(state, &claude, Some(&options.model))
         .await
@@ -1447,13 +1560,16 @@ async fn plan_turn(
         let _ = app.emit(CREATE_EVENT, line);
     };
     // Calls made for the reader move to another reader when it does not answer.
-    let engine = Fallback::new(engine_for(&state.data, &settings, claude), readers);
+    let mut engine = Fallback::new(engine_for(&state.data, &settings, claude), readers);
+    if settings.reading_model.as_deref().is_none_or(str::is_empty) {
+        engine = engine.checking(state.runs.at_their_limit(), all);
+    }
     // The model that plans is taken over as a chat's is, at a limit or out of reach.
     let standby = Takeover {
         state,
         settings: settings.clone(),
     };
-    state.planner.search_with(search_of(&Keychain));
+    state.planner.search_with(reach::search_of(&state.data));
     state
         .planner
         .turn_with(turn, &engine, &web_hub(), &standby, &progress)
@@ -1523,6 +1639,11 @@ pub async fn create_search_again(
 ) -> Answer<PlanView> {
     let claude = claude_for_run(&state.data);
     let settings = Settings::load(&state.data);
+    let checks = if model.is_none() && settings.reading_model.as_deref().is_none_or(str::is_empty) {
+        Some(connected(&state, &settings, &claude).await?)
+    } else {
+        None
+    };
     let mut readers = skill_readers(&state, &claude, model.as_deref()).await?;
     // The one chosen here is asked first; the others still stand behind it.
     if let Some(model) = model {
@@ -1530,11 +1651,14 @@ pub async fn create_search_again(
         readers.insert(0, model);
     }
     let reading_model = readers[0].clone();
-    let engine = Fallback::new(engine_for(&state.data, &settings, claude), readers);
+    let mut engine = Fallback::new(engine_for(&state.data, &settings, claude), readers);
+    if let Some(all) = checks {
+        engine = engine.checking(state.runs.at_their_limit(), all);
+    }
     let progress = move |line: String| {
         let _ = app.emit(CREATE_EVENT, line);
     };
-    state.planner.search_with(search_of(&Keychain));
+    state.planner.search_with(reach::search_of(&state.data));
     state
         .planner
         .search_again(&engine, &web_hub(), reading_model, &progress)
@@ -1547,26 +1671,26 @@ pub fn create_cancel(state: State<'_, App>) -> bool {
     state.planner.stop()
 }
 
-/// Installs the ticked skills, adds the ticked tools, and hands over the
-/// planned flow. A tool that cannot be installed stays in the flow, not
-/// installed, and the notes say why: it can be tried again from its card.
+/// Install the reviewed selections. Keep the dialog open on failure for retry.
 #[tauri::command]
 pub async fn create_approve(
     app: AppHandle,
     state: State<'_, App>,
+    revision: u64,
     picks: Vec<Pick>,
     tool_picks: Vec<ToolPick>,
     allow_risky: bool,
     allow_unusual: bool,
 ) -> Answer<Approved> {
-    let mut approved = state
-        .planner
-        .approve(&web_hub(), &picks, allow_risky)
-        .await?;
+    let planner = state.planner.reviewed(revision)?;
+    let mut approved = planner.approve(&web_hub(), &picks, allow_risky).await?;
+    if !approved.notes.is_empty() {
+        return Err(approved.notes.join("\n"));
+    }
     if tool_picks.is_empty() {
         return Ok(approved);
     }
-    let (flow, added) = state.planner.with_tools(approved.flow, &tool_picks)?;
+    let (flow, added) = planner.with_tools(approved.flow, &tool_picks)?;
     approved.flow = flow;
     let hub = web_hub();
     for tool in added {
@@ -1574,9 +1698,7 @@ pub async fn create_approve(
         let progress = tool_progress(&app, &name);
         let tools = tools_dir(&state.data);
         if let Err(why) = install_tool(&hub, &tool, &tools, allow_unusual, progress).await {
-            approved
-                .notes
-                .push(format!("The tool {name} could not be added: {why}"));
+            return Err(format!("The tool {name} could not be added: {why}"));
         }
     }
     Ok(approved)
@@ -1704,12 +1826,19 @@ pub async fn chat_send(app: AppHandle, state: State<'_, App>, message: ChatMessa
         state.conductor.reset();
     }
     // What the person has right now, so that a step is not put on a model that is not there.
-    if let Ok(offered) = offered_now(&settings, &claude, &state.models, &state.lists).await {
-        state.conductor.offer(offered);
-    }
+    let mut offered = offered_now(&settings, &claude, &state.models, &state.lists).await?;
+    offered.resting = state.runs.at_their_limit();
+    state.conductor.offer(offered);
+    // A council is decided by the model the chat is with, and stays where that one is.
+    let chat_with = message
+        .model
+        .clone()
+        .or_else(|| settings.default_model.clone());
+    state.conductor.chatting_with(chat_with);
     // And whether a flow that searches the web can, on each of its steps.
     let other = stand_in(&settings, &claude);
-    state.conductor.searching(has_search_key(&Keychain), other);
+    let searches = reach::search_of(&state.data).is_some();
+    state.conductor.searching(searches, other);
     // The tools for working with flows, whoever answers. Claude Code reaches them through the
     // local connector; Gemini and Codex ask for them in words.
     {
@@ -1757,10 +1886,23 @@ impl Standby for Takeover<'_> {
         chooser::ranked(&found, Job::TakeOver, &Wishes::of(&self.settings))
     }
 
+    async fn check(&self, one: &chooser::Candidate, tools: bool, approved: bool) -> Answer<()> {
+        self.state
+            .runs
+            .at_their_limit()
+            .verify(one, tools, approved)
+            .await
+            .map(|_| ())
+    }
+
     async fn shorter(&self, model: &str, text: &str) -> Option<String> {
         let claude = claude_for_run(&self.state.data);
         let engine = engine_for(&self.state.data, &self.settings, claude);
         carry::shorter(&engine, model, &self.state.data, text).await
+    }
+
+    fn by_itself(&self) -> bool {
+        self.settings.switch_models
     }
 }
 
@@ -1821,13 +1963,15 @@ pub fn install_page(app: AppHandle, kind: flow_app::install::Kind) -> Answer<()>
     app.opener().open_url(page, None::<&str>).map_err(say)
 }
 
-/// Opens a terminal with Gemini CLI or Codex CLI in it, to sign in once.
+/// Opens the resolved CLI in a terminal for interactive setup.
 #[tauri::command]
 pub fn install_sign_in(state: State<'_, App>, kind: flow_app::install::Kind) -> Answer<()> {
     use flow_app::install::{sign_in_terminal, Kind, Os};
     let provider = match kind {
         Kind::Codex => Provider::Codex,
         Kind::Gemini => Provider::Gemini,
+        Kind::Hermes => Provider::Hermes,
+        Kind::Agy => Provider::Antigravity,
         _ => return Err("Choose a CLI to sign in.".into()),
     };
     let program = Settings::load(&state.data).resolve_program(provider)?.path;
@@ -1879,6 +2023,41 @@ fn chat_events(app: AppHandle) -> impl FnMut(ChatUpdate) + Send {
     }
 }
 
+#[tauri::command]
+pub async fn review_assignments(
+    state: State<'_, App>,
+    folder: String,
+    file: String,
+    base: Option<Flow>,
+) -> Answer<flow_app::FlowReview> {
+    if !state.conductor.has_catalog() {
+        let settings = Settings::load(&state.data);
+        let claude = claude_for_run(&state.data);
+        let mut offered = offered_now(&settings, &claude, &state.models, &state.lists).await?;
+        offered.resting = state.runs.at_their_limit();
+        state.conductor.offer(offered);
+    }
+    let folder = PathBuf::from(folder);
+    state
+        .conductor
+        .review_checked(&folder, &file, base.as_ref())
+        .await
+}
+
+#[tauri::command]
+pub async fn install_assignment(
+    state: State<'_, App>,
+    folder: String,
+    file: String,
+    base: Option<Flow>,
+    selected: flow_app::Assignment,
+) -> Answer<()> {
+    state
+        .conductor
+        .install_assignment(&PathBuf::from(folder), &file, base.as_ref(), selected)
+        .await
+}
+
 /// The flow in a file Claude wrote in the chat, if it may replace the open one.
 /// What the flow is allowed to do and may spend stay as the person set them.
 #[tauri::command]
@@ -1891,6 +2070,10 @@ pub async fn flow_from_answer(
 ) -> Answer<Flow> {
     let folder = PathBuf::from(folder);
     let flow = changed_flow(&file, &base, &folder, &available_skills(&folder), browser)?;
+    let flow = state
+        .conductor
+        .review_flow(&folder, flow, Some(&base))?
+        .ready()?;
     // A model of another provider that the provider does not offer would fail the
     // step it is on. Only providers the flow names are asked for their list, so
     // most changes reach no network.
@@ -1964,6 +2147,7 @@ pub fn chat_flows(state: State<'_, App>, chat: String, folder: String) -> Vec<Sa
 pub fn chat_forget(state: State<'_, App>, chats: Vec<String>) {
     for chat in &chats {
         state.chat.forget(chat);
+        state.reach.forget(chat);
     }
 }
 
@@ -1971,6 +2155,8 @@ pub fn chat_forget(state: State<'_, App>, chats: Vec<String>) {
 pub fn chat_stop(state: State<'_, App>) -> bool {
     // What the model started is not left running, and spending, behind its back.
     state.conductor.stop_all();
+    let reach = state.reach.clone();
+    tauri::async_runtime::spawn(async move { reach.stop().await });
     state.chat.stop()
 }
 
@@ -2013,12 +2199,18 @@ pub fn provider_status(state: State<'_, App>, inspect: Option<bool>) -> Vec<Prov
 /// account in use, or makes the first account.
 #[tauri::command]
 pub fn provider_key_save(state: State<'_, App>, provider: String, key: String) -> Answer<()> {
+    state.runs.at_their_limit().clear_checks();
+    state.lists.clear();
+    state.conductor.forget_catalog();
     ProviderAccounts::new(&state.data).save_in_use(&Keychain, provider_named(&provider)?, &key)
 }
 
 /// Forgets the key of the account in use; the next account, if there is one, takes over.
 #[tauri::command]
 pub fn provider_key_clear(state: State<'_, App>, provider: String) -> Answer<()> {
+    state.runs.at_their_limit().clear_checks();
+    state.lists.clear();
+    state.conductor.forget_catalog();
     ProviderAccounts::new(&state.data).clear_in_use(&Keychain, provider_named(&provider)?)
 }
 
@@ -2056,17 +2248,26 @@ pub fn provider_account_add(
     name: String,
     key: String,
 ) -> Answer<ProviderAccount> {
+    state.runs.at_their_limit().clear_checks();
+    state.lists.clear();
+    state.conductor.forget_catalog();
     ProviderAccounts::new(&state.data).add(&Keychain, provider_named(&provider)?, &name, &key)
 }
 
 /// Makes an account the one whose key is used from now on.
 #[tauri::command]
 pub fn provider_account_use(state: State<'_, App>, provider: String, id: String) -> Answer<()> {
+    state.runs.at_their_limit().clear_checks();
+    state.lists.clear();
+    state.conductor.forget_catalog();
     ProviderAccounts::new(&state.data).use_account(&Keychain, provider_named(&provider)?, &id)
 }
 
 #[tauri::command]
 pub fn provider_account_remove(state: State<'_, App>, provider: String, id: String) -> Answer<()> {
+    state.runs.at_their_limit().clear_checks();
+    state.lists.clear();
+    state.conductor.forget_catalog();
     ProviderAccounts::new(&state.data).remove(&Keychain, provider_named(&provider)?, &id)
 }
 
@@ -2074,6 +2275,26 @@ pub fn provider_account_remove(state: State<'_, App>, provider: String, id: Stri
 #[tauri::command]
 pub fn provider_address_check(provider: String, address: String) -> Answer<String> {
     clean_address(provider_named(&provider)?, &address)
+}
+
+/// Review local options without opening the received project or granting access.
+#[tauri::command]
+pub async fn import_routes(
+    state: State<'_, App>,
+    cards: Vec<flow_core::AgentNode>,
+    tools: bool,
+) -> Answer<Vec<Option<flow_app::routing::Suggestion>>> {
+    if cards.len() > 256 {
+        return Err("Review up to 256 locked cards at a time.".into());
+    }
+    let others = flow_app::others_now(
+        state.data.clone(),
+        None,
+        true,
+        state.models.clone(),
+        state.lists.clone(),
+    );
+    Ok(flow_app::routing::suggestions(cards, tools, others, state.runs.at_their_limit()).await)
 }
 
 /// The models a provider offers, from the address saved in Settings.
@@ -2084,6 +2305,33 @@ pub async fn provider_models(state: State<'_, App>, provider: String) -> Answer<
     tauri::async_runtime::spawn_blocking(move || models_of(&settings, &Keychain, provider))
         .await
         .map_err(say)?
+}
+
+/// A user-initiated, single-model probe. Reuse the exact check used for automatic routing.
+#[tauri::command]
+pub async fn verify_cli_model(
+    state: State<'_, App>,
+    provider: String,
+    model: String,
+    tools: bool,
+) -> Answer<String> {
+    let provider = provider_named(&provider)?;
+    if provider.reach() != flow_runner::Reach::Program || model.trim().is_empty() {
+        return Err("Choose a named CLI model.".into());
+    }
+    let full = if provider == Provider::Claude {
+        model
+    } else {
+        format!("{}:{model}", provider.id())
+    };
+    let settings = Settings::load(&state.data);
+    let claude = claude_for_run(&state.data);
+    let all = connected(&state, &settings, &claude).await?;
+    let one = all
+        .iter()
+        .find(|one| one.provider == provider && one.model == full)
+        .ok_or("This model is unavailable. Check sign-in and model policy, then refresh.")?;
+    state.runs.at_their_limit().verify(one, tools, true).await
 }
 
 /// The models a provider offers, each with its price, whether it is free and

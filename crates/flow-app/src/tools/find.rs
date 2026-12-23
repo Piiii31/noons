@@ -30,7 +30,7 @@ const MOST_FILES: usize = 5_000;
 const MOST_BYTES: u64 = 100 * 1024 * 1024;
 
 /// A tool that could be added, at one exact commit.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ToolCandidate {
     /// `owner/name`
     pub id: String,
@@ -39,6 +39,7 @@ pub struct ToolCandidate {
     /// What would be written into the flow.
     pub tool: ToolRef,
     /// The setup lines, each judged by the app's own rules.
+    #[serde(skip_deserializing)]
     pub setup: Vec<SetupInfo>,
     pub stars: u64,
     pub pushed: String,
@@ -61,7 +62,7 @@ pub struct ToolPick {
     pub id: String,
 }
 
-#[derive(Debug, Default, Serialize)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct ToolSearch {
     pub candidates: Vec<ToolCandidate>,
     /// Why something could not be searched, read or used.
@@ -118,6 +119,7 @@ fn steps_into(graph: &Graph, into: &mut Vec<(String, String)>) {
 
 /// Where a repository was found, and what GitHub said about it.
 struct Seen {
+    release: Option<flow_core::ReleaseAsset>,
     hit: RepoHit,
     look: RepoLook,
 }
@@ -148,17 +150,61 @@ fn shape() -> Value {
     })
 }
 
+/// Installation and examples are often below a long overview and badges.
+pub(super) fn readme_excerpt(readme: &str) -> String {
+    let mut sections = String::new();
+    let mut keep = false;
+    for line in readme.lines() {
+        if line.trim_start().starts_with('#') {
+            let title = line.to_ascii_lowercase();
+            keep = [
+                "install",
+                "quick start",
+                "quickstart",
+                "getting started",
+                "usage",
+                "command-line",
+                "options",
+                "arguments",
+                "portable",
+                "windows",
+                "release",
+                "example",
+                "command line",
+                "requirements",
+                "configuration",
+                "setup",
+            ]
+            .iter()
+            .any(|s| title.contains(s));
+        }
+        if keep && sections.len() < MOST_SHOWN * 4 {
+            sections.push_str(line);
+            sections.push('\n');
+        }
+    }
+    if sections.is_empty() || readme.chars().count() <= MOST_SHOWN {
+        return readme.chars().take(MOST_SHOWN).collect();
+    }
+    let intro: String = readme.chars().take(500).collect();
+    format!("{intro}\n…\n{sections}")
+        .chars()
+        .take(MOST_SHOWN)
+        .collect()
+}
+
 fn asked_of(step: &str, task: &str, seen: &[Seen]) -> String {
     let task: String = task.chars().take(600).collect();
     let repos: String = seen
         .iter()
         .map(|s| {
-            let readme: String = s.look.readme.chars().take(MOST_SHOWN).collect();
+            let readme=readme_excerpt(&s.look.readme);
+            let release=s.release.as_ref().map(|r|format!("Portable CLI candidate {} at {}. Confirm that the README documents a standalone command-line program, not an installer. If usable, return run ./program.exe and empty setup.", r.asset, r.tag)).unwrap_or_default();
             // So that a README cannot close its own box, or open another.
             let readme = readme.replace("</repo", "< /repo").replace("<repo", "< repo");
             format!(
                 "<repo id=\"{}\" stars=\"{}\" pushed=\"{}\">\nAbout: {}\nTop of the repository: {}\n\
-                 README:\n{readme}\n</repo>\n",
+                 {release}\nREADME:\n{readme}\n</repo>\n",
                 s.hit.full_name,
                 s.hit.stars,
                 s.hit.pushed,
@@ -180,11 +226,10 @@ fn asked_of(step: &str, task: &str, seen: &[Seen]) -> String {
          - name: two or three lowercase words joined with `-`.\n\
          - about: what it does, in at most twelve words.\n\
          - setup: the lines to run once to install it, taken only from its README or from the \
-         files at its top. One program on each line. Never `&&`, `|`, `;`, `>` or `$`. For Python, \
-         first `python -m venv .venv`, then `pip install -r requirements.txt`.\n\
+         files at its top. One program on each line. Never `&&`, `|`, `;`, `>` or `$`. Do not assume Python, npm or a package manifest. Use the documented setup for this revision. If it is unclear, mark it weak.\n\
          - run: the line that starts it from its own folder, in one of these shapes only: \
          `python script.py`, `python -m module`, `node script.js`, `npm start`, `npm run name`. \
-         The step's own options are added after it.\n\
+         A listed portable CLI uses ./program.exe with no setup. Prefer that when its README confirms it works standalone. The step's own options are added after it.\n\
          - env: names of the environment variables it reads, such as API keys.\n\
          - needs: what the person has to give it, in plain words: a key, an account, a paid \
          plan, a browser.\n\
@@ -319,17 +364,32 @@ pub async fn find_tools<F: Fetch, E: Engine>(
                 None => listed.push(hit),
             }
         }
+        listed = crate::finder::shortlist(listed, &format!("{} {task}", need.search), &called);
         listed.retain(|hit| tried.insert(hit.full_name.clone()));
         listed.truncate(MOST_LOOKED);
 
-        let looks = join_all(listed.iter().map(|hit| hub.look(&hit.full_name, None))).await;
+        let looks = join_all(listed.iter().map(|hit| async {
+            let repo = &hit.full_name;
+            if let Some(asset) = super::release::latest(hub, repo).await {
+                if let Ok(look) = hub.look(repo, Some(&asset.tag)).await {
+                    return (Ok(look), Some(asset));
+                }
+            }
+            (hub.look(repo, None).await, None)
+        }))
+        .await;
         let mut seen = Vec::new();
-        for (hit, look) in listed.into_iter().zip(looks) {
+        for (hit, (look, release)) in listed.into_iter().zip(looks) {
             match look {
-                Ok(look) if look.files > MOST_FILES || look.bytes > MOST_BYTES => found
-                    .problems
-                    .push(format!("{} is too big to take as a tool.", hit.full_name)),
-                Ok(look) => seen.push(Seen { hit, look }),
+                Ok(look)
+                    if release.is_none()
+                        && (look.files > MOST_FILES || look.bytes > MOST_BYTES) =>
+                {
+                    found
+                        .problems
+                        .push(format!("{} is too big to take as a tool.", hit.full_name))
+                }
+                Ok(look) => seen.push(Seen { hit, look, release }),
                 // A model can name what is not there.
                 Err(HubError::NotFound(_)) if called.contains(&hit.full_name) => {}
                 Err(error) => {
@@ -379,7 +439,24 @@ pub async fn find_tools<F: Fetch, E: Engine>(
                 name = format!("{base}-{number}");
                 number += 1;
             }
+            let release = one.release.clone().filter(|_| {
+                verdict.run.trim() == "./program.exe"
+                    && verdict.setup.is_empty()
+                    && !one.look.readme.trim().is_empty()
+            });
+            if release.is_none()
+                && (verdict.run.trim() == "./program.exe"
+                    || one.look.files > MOST_FILES
+                    || one.look.bytes > MOST_BYTES)
+            {
+                found.problems.push(format!(
+                    "{} has no suitable reviewed installation.",
+                    verdict.id
+                ));
+                continue;
+            }
             let tool = ToolRef {
+                release,
                 name,
                 repo: one.look.repo.clone(),
                 git_ref: one.look.sha.clone(),
@@ -437,11 +514,15 @@ pub async fn find_tools<F: Fetch, E: Engine>(
                 id: verdict.id,
                 step: need.step.clone(),
                 setup: tool.setup.iter().map(|line| setup_info(line)).collect(),
-                tool,
                 stars: one.hit.stars,
                 pushed: one.hit.pushed.clone(),
-                files: one.look.files,
-                bytes: one.look.bytes,
+                files: if tool.release.is_some() {
+                    1
+                } else {
+                    one.look.files
+                },
+                bytes: tool.release.as_ref().map_or(one.look.bytes, |a| a.bytes),
+                tool,
                 why,
                 needs: verdict
                     .needs
@@ -450,7 +531,10 @@ pub async fn find_tools<F: Fetch, E: Engine>(
                     .map(|n| n.chars().take(120).collect())
                     .collect(),
                 warnings,
-                readme: one.look.readme.chars().take(MOST_README).collect(),
+                readme: readme_excerpt(&one.look.readme)
+                    .chars()
+                    .take(MOST_README)
+                    .collect(),
             });
         }
         // Those named for the job before those a search happened on.
@@ -479,28 +563,32 @@ pub async fn find_tools<F: Fetch, E: Engine>(
 /// A tool already there, from the same repository and commit, is not added twice.
 pub fn add_tools(flow: &mut flow_core::Flow, chosen: &[ToolCandidate]) {
     for candidate in chosen {
-        let tools = &mut flow.meta.requires.tools;
-        let name = match tools
-            .iter()
-            .find(|t| t.repo == candidate.tool.repo && t.git_ref == candidate.tool.git_ref)
-        {
-            Some(same) => same.name.clone(),
-            None => {
-                // Another tool with the name this one wants: this one waits its turn.
-                let mut tool = candidate.tool.clone();
-                let base = tool.name.clone();
-                let mut number = 2;
-                while tools.iter().any(|t| t.name == tool.name) {
-                    tool.name = format!("{base}-{number}");
-                    number += 1;
-                }
-                let name = tool.name.clone();
-                tools.push(tool);
-                name
-            }
-        };
-        attach(&mut flow.graph, &candidate.step, &name);
+        attach_tool(flow, &candidate.step, &candidate.tool);
     }
+}
+
+pub(crate) fn attach_tool(flow: &mut flow_core::Flow, step: &str, tool: &flow_core::ToolRef) {
+    let tools = &mut flow.meta.requires.tools;
+    let name = match tools
+        .iter()
+        .find(|t| t.repo == tool.repo && t.git_ref == tool.git_ref)
+    {
+        Some(same) => same.name.clone(),
+        None => {
+            // Another tool with the name this one wants: this one waits its turn.
+            let mut tool = tool.clone();
+            let base = tool.name.clone();
+            let mut number = 2;
+            while tools.iter().any(|t| t.name == tool.name) {
+                tool.name = format!("{base}-{number}");
+                number += 1;
+            }
+            let name = tool.name.clone();
+            tools.push(tool);
+            name
+        }
+    };
+    attach(&mut flow.graph, step, &name);
 }
 
 fn attach(graph: &mut Graph, step: &str, tool: &str) {
@@ -516,4 +604,16 @@ fn attach(graph: &mut Graph, step: &str, tool: &str) {
             _ => {}
         }
     }
+}
+
+#[test]
+fn the_reader_sees_installation_and_usage_below_a_long_introduction() {
+    let readme = format!(
+        "Overview\n{}\n## Installation\nnpm ci\n## Usage\nexample --help\n## Credits\n{}",
+        "filler".repeat(2500),
+        "credit".repeat(2500)
+    );
+    let excerpt = readme_excerpt(&readme);
+    assert!(excerpt.contains("npm ci") && excerpt.contains("example --help"));
+    assert!(!excerpt.contains("Credits") && excerpt.chars().count() <= MOST_SHOWN);
 }

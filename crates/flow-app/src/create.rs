@@ -579,7 +579,7 @@ fn unlisted_prompt(unlisted: &[Unlisted]) -> String {
 /// the models that do not write the file as often as Claude leave out a `---` line, the
 /// whole front matter block, or put it in a fence of its own, and the person should not
 /// see a refusal for what a program can put right. `base` is the flow the file changes.
-fn file_in(answer: &str, base: Option<&Flow>) -> String {
+pub(crate) fn file_in(answer: &str, base: Option<&Flow>) -> String {
     let text = answer.trim_start_matches('\u{feff}').replace("\r\n", "\n");
     let plain = plain_file_in(&text);
     let Err(error) = parse(&plain) else {
@@ -1022,7 +1022,9 @@ pub fn model_menu(providers: &[ProviderNote]) -> String {
          Give a plain step that reads what is passed in and writes words to the cheapest model \
          that does it well, such as a free or local one. Give a step that needs tools, a very \
          long input or careful reasoning a stronger one, from any provider above. Use a \
-         provider where the person asks for it. Do not use Claude by habit.",
+         provider where the person asks for it. Do not use Claude by habit. \
+         With each Claude or codex model give an `effort`: low for a plain step, medium for one \
+         that uses tools, high for careful reasoning. The others have none to set.",
     );
     said.push_str(match cost {
         ModelCost::Any => "",
@@ -1072,7 +1074,8 @@ fn skill_lines(request: &ProposeRequest) -> String {
 
 fn instructions(request: &ProposeRequest) -> String {
     format!(
-        "{ROLE}\n\n{FILE_FORMAT}\n\n{}\n\n{}\n\nPlan a flow that does this:\n{}",
+        "{ROLE}\n\n{FILE_FORMAT}\n\n{}\n\n{}\n\n{}\n\nPlan a flow that does this:\n{}",
+        crate::builtin::planning_guide(),
         allowances(request),
         skill_lines(request),
         request.message.trim()

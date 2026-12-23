@@ -37,6 +37,8 @@ pub enum ValidationError {
     EmptyFlow,
     #[error("node `{0}` has no instructions")]
     EmptyPrompt(String),
+    #[error("node `{0}` needs a specific model to lock")]
+    MissingLockedModel(String),
     #[error("loop `{0}` does not say when to stop")]
     EmptyGoal(String),
     #[error("two nodes are called `{0}`")]
@@ -361,6 +363,15 @@ impl<'a> Check<'a> {
         let id = &node.id;
         match &node.kind {
             NodeKind::Agent(a) => {
+                if a.routing == Some(crate::Routing::Locked)
+                    && matches!(
+                        a.model.as_deref().map(str::trim),
+                        None | Some("" | "strong" | "cheap")
+                    )
+                {
+                    self.errors
+                        .push(ValidationError::MissingLockedModel(id.into()));
+                }
                 if a.prompt.trim().is_empty() {
                     self.errors.push(ValidationError::EmptyPrompt(id.into()));
                 }

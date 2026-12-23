@@ -90,7 +90,7 @@ describe("the tools shown at the bottom of the sidebar", () => {
 
   test("names the file the person chose when Claude Code is not there", () => {
     const { tools } = connectedTools({ state: "notFound" }, "C:\\tools\\claude.exe", []);
-    expect(tools[0].line).toContain("not at the file you chose");
+    expect(tools[0].line).toContain("at the selected location");
   });
 
   test("is not tricked by a status it does not know", () => {

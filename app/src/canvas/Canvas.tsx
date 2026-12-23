@@ -36,7 +36,8 @@ import { Station, type StationNode } from "./Station";
 import { Sticky, type StickyNode } from "./Sticky";
 import { ZoneArea, type ZoneNode } from "./ZoneArea";
 import { UsesStrip } from "./UsesStrip";
-import { FIT, type Point } from "./view";
+import { FIT, startView, type Point } from "./view";
+import { Overview, Zoom } from "./Zoom";
 
 const nodeTypes = { station: Station, end: End, sticky: Sticky, zone: ZoneArea };
 const edgeTypes = { link: Link };
@@ -84,15 +85,33 @@ function ShowNewSteps() {
   return null;
 }
 
-/** When the canvas gets smaller, what was all in view stays all in view. A view
- *  that someone panned themselves is left alone. */
-function KeepInView() {
-  const { fitView, getViewport, getNodes } = useReactFlow();
+/** Opens a flow at a size that can be read, and keeps the chosen step on the screen. When the
+ *  canvas gets smaller, what was all in view stays so. A view that someone panned themselves
+ *  is otherwise left alone. */
+function KeepInView({ readable, selected }: { readable?: boolean; selected: string | null }) {
+  const { fitView, getViewport, getNodes, getNodesBounds, setCenter, setViewport } = useReactFlow();
+  const measured = useNodesInitialized();
   const width = useViewportStore((s) => s.width);
   const height = useViewportStore((s) => s.height);
   const before = useRef({ width, height });
+  const opened = useRef(false);
+
+  const show = () => {
+    const nodes = getNodes();
+    const first = nodes.reduce((a, b) => (b.position.x < a.position.x ? b : a));
+    const start = readable && startView(getNodesBounds(nodes), getNodesBounds([first]), { width, height });
+    void (start ? setViewport(start) : fitView(FIT));
+  };
 
   useEffect(() => {
+    if (!measured || width === 0 || opened.current || getNodes().length === 0) return;
+    opened.current = true;
+    if (readable) show();
+  }, [measured, width === 0]);
+
+  useEffect(() => {
+    // Hidden for a moment, as while something around it loads.
+    if (width === 0) return;
     const was = before.current;
     before.current = { width, height };
     const view = getViewport();
@@ -101,8 +120,16 @@ function KeepInView() {
         const box = { ...n.position, width: n.measured?.width ?? 0, height: n.measured?.height ?? 0 };
         return isInView(box, view, screen);
       });
-    if (allSeen(was) && !allSeen({ width, height })) void fitView(FIT);
+    if (allSeen(was) && !allSeen({ width, height })) show();
   }, [width, height, fitView, getViewport, getNodes]);
+
+  useEffect(() => {
+    const node = readable && width > 0 && selected && getNodes().find((n) => n.id === selected);
+    if (!node || !node.measured?.width) return;
+    const box = getNodesBounds([node]);
+    if (isInView(box, getViewport(), { width, height })) return;
+    void setCenter(box.x + box.width / 2, box.y + box.height / 2, { zoom: getViewport().zoom, duration: 200 });
+  }, [selected, width, height]);
 
   return null;
 }
@@ -112,6 +139,8 @@ interface Props {
   /** Whether to draw the dot grid. */
   grid: boolean;
   selected: string | null;
+  /** Has buttons to zoom, and a small map when the flow is larger than the view. */
+  overview?: boolean;
   run: RunState | null;
   /** A line under a step that is not part of a run, like how a mission's piece stands. */
   captions?: Record<string, string>;
@@ -298,7 +327,8 @@ export function Canvas(props: Props) {
               .map((id) => (run?.nodes[id]?.status === "running" ? run.nodes[id].doing : undefined))
               .find(Boolean),
             problem: props.marked.has(node.id),
-            ready: !props.troubled.has(node.id) && !bare(node),
+            // During a run a tick means done, so a step that has not run shows none.
+            ready: !run && !props.troubled.has(node.id) && !bare(node),
             bare: bare(node),
             onAdd: props.actions && ((at: Point) => props.actions!.add(node.id, at)),
             onDuplicate: props.actions && (() => props.actions!.duplicate(node.id)),
@@ -649,7 +679,7 @@ export function Canvas(props: Props) {
       minZoom={0.3}
     >
       <ShowNewSteps />
-      <KeepInView />
+      <KeepInView readable={props.overview} selected={selected} />
       {props.actions && picked.length > 1 && (
         <Panel position="bottom-center" className="merge-bar">
           <span role="status" className="merge-count">
@@ -694,11 +724,13 @@ export function Canvas(props: Props) {
           </button>
         </Panel>
       )}
-      {props.connectors && (
+      {(props.connectors || props.overview) && (
         <Panel position="bottom-left" className="uses-panel">
-          <UsesStrip uses={props.connectors.uses} onConnect={props.connectors.onKeys} />
+          {props.connectors && <UsesStrip uses={props.connectors.uses} onConnect={props.connectors.onKeys} />}
+          {props.overview && <Zoom />}
         </Panel>
       )}
+      {props.overview && <Overview />}
       {props.grid && <Background gap={24} size={1.5} />}
     </ReactFlow>
     {reading && helpers.length > 0 && (

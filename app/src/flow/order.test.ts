@@ -16,6 +16,12 @@ describe("the flow as a list", () => {
     expect(names(graph)).toEqual(["a", "b", "c"]);
   });
 
+  it("keeps the order of a flow longer than a row of the canvas", () => {
+    const ids = ["a", "b", "c", "d", "e", "f", "g"];
+    const graph = { nodes: ids.map(agent), edges: ids.slice(1).map((id, i) => `${ids[i]} -> ${id}`) };
+    expect(names(graph)).toEqual(ids);
+  });
+
   it("lists steps that run side by side together, in the order of the file", () => {
     const graph = {
       nodes: [agent("end"), agent("start"), agent("left"), agent("right"), agent("alone")],

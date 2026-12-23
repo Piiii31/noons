@@ -316,3 +316,23 @@ fn a_file_that_would_leave_the_folder_or_steer_a_tool_is_refused() {
         assert_eq!(fs::read_dir(into.path()).unwrap().count(), 0, "{path}");
     }
 }
+
+#[test]
+fn automatic_routes_are_local_and_locked_routes_survive_export() {
+    let dir = tempfile::tempdir().unwrap();
+    for (policy, id) in [("auto", "custom.private:billing"), ("locked", "agy:flash")] {
+        let flow =
+            parse(&MISSION.replace("model: cheap", &format!("model: {id}, routing: {policy}")))
+                .unwrap();
+        let output = pack(&flow, dir.path(), &[], &PackChoices::default(), None).unwrap();
+        assert_eq!(output.text.contains(id), policy == "locked");
+        let back = parse(&output.text).unwrap();
+        let flow_core::NodeKind::Agent(node) = &back.flows["build_app"].nodes[0].kind else {
+            panic!()
+        };
+        assert_eq!(
+            node.routing == Some(flow_core::Routing::Locked),
+            policy == "locked"
+        );
+    }
+}

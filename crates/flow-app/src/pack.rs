@@ -25,7 +25,12 @@ const MOST_ALL: u64 = 4 * 1024 * 1024;
 
 /// Names that change what a tool on the computer does just by being in a folder, such as the
 /// settings and instructions an AI tool reads. A received file never has one.
-const STEERS: [&str; 11] = [
+const STEERS: [&str; 16] = [
+    "graphify-out",
+    ".graphifyrc",
+    ".graphify-cache",
+    ".hermes",
+    ".antigravity",
     ".claude",
     ".mcp.json",
     ".git",
@@ -104,6 +109,27 @@ pub fn pack(
 ) -> Result<Pack, String> {
     let values = written_values(flow);
     let mut flow = flow.clone();
+    // An automatically selected model can contain the sender's private
+    // service name. The receiving machine resolves Auto from its own catalog.
+    fn portable(nodes: &mut [flow_core::Node]) {
+        for n in nodes {
+            match &mut n.kind {
+                NodeKind::Agent(a) if a.routing == Some(flow_core::Routing::Auto) => {
+                    a.model = None;
+                    if let Some(fallback) = &mut a.on_fail {
+                        fallback.model = None;
+                    }
+                }
+                NodeKind::Loop(l) => portable(&mut l.body.nodes),
+                NodeKind::Flow(f) => portable(&mut f.body.nodes),
+                _ => {}
+            }
+        }
+    }
+    portable(&mut flow.graph.nodes);
+    for worker in flow.flows.values_mut() {
+        portable(&mut worker.nodes)
+    }
     blank(&mut flow, &choices.blank);
     let text = to_markdown(&flow).map_err(|e| e.to_string())?;
     // Read back, so that what is looked through is what is written: each flow once.

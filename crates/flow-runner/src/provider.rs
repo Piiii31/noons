@@ -55,6 +55,8 @@ pub enum Provider {
     Claude,
     /// Gemini CLI.
     Gemini,
+    Antigravity,
+    Hermes,
     /// Codex CLI.
     Codex,
     Ollama,
@@ -99,9 +101,11 @@ pub enum Reach {
 
 impl Provider {
     /// The ones Noon knows by itself. Services the person added are in Settings.
-    pub const ALL: [Provider; 12] = [
+    pub const ALL: [Provider; 14] = [
         Provider::Claude,
         Provider::Gemini,
+        Provider::Antigravity,
+        Provider::Hermes,
         Provider::Codex,
         Provider::Ollama,
         Provider::LmStudio,
@@ -119,6 +123,8 @@ impl Provider {
         match self {
             Provider::Claude => "claude",
             Provider::Gemini => "gemini",
+            Provider::Antigravity => "agy",
+            Provider::Hermes => "hermes",
             Provider::Codex => "codex",
             Provider::Ollama => "ollama",
             Provider::LmStudio => "lmstudio",
@@ -154,7 +160,11 @@ impl Provider {
 
     pub fn reach(self) -> Reach {
         match self {
-            Provider::Claude | Provider::Gemini | Provider::Codex => Reach::Program,
+            Provider::Claude
+            | Provider::Gemini
+            | Provider::Codex
+            | Provider::Antigravity
+            | Provider::Hermes => Reach::Program,
             _ => Reach::Server,
         }
     }
@@ -164,6 +174,8 @@ impl Provider {
         match self {
             Provider::Claude => Some("claude"),
             Provider::Gemini => Some("gemini"),
+            Provider::Antigravity => Some("agy"),
+            Provider::Hermes => Some("hermes"),
             Provider::Codex => Some("codex"),
             _ => None,
         }
@@ -224,6 +236,11 @@ pub fn removed(model: Option<&str>) -> Option<&'static str> {
         .iter()
         .find(|(id, _)| word.trim().eq_ignore_ascii_case(id))
         .map(|(_, why)| *why)
+        .or_else(|| {
+            Provider::from_id(&word.trim().to_ascii_lowercase())
+                .is_none()
+                .then_some("Unknown provider. Choose a configured agent or service.")
+        })
 }
 
 /// A model name, taken apart.

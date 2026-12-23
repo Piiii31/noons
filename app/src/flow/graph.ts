@@ -168,6 +168,13 @@ export function removeNode(flow: Flow, path: Path, id: string): Flow {
     nodes: graph.nodes.filter((node) => node.id !== id),
     edges: graph.edges.filter((e) => !parseEdge(e).includes(id)),
   }));
+  // Removing the last root step clears its board in the same undo entry.
+  // A board with only notes, or an emptied subflow, is still editable.
+  if (!path.length && flow.graph.nodes.length && !next.graph.nodes.length) {
+    delete next.notes;
+    delete next.zones;
+    return next;
+  }
   return forgetStep(next, id);
 }
 
@@ -322,7 +329,7 @@ export function updateNode(
  * that is longer than a row holds goes on in the next row, as a line of text does, so
  * that a long chain can be read and does not have to be scrolled along.
  */
-export function layout(graph: Graph): Record<string, { x: number; y: number }> {
+export function layout(graph: Graph, perRow = PER_ROW): Record<string, { x: number; y: number }> {
   const ids = graph.nodes.map((n) => n.id);
   const column = new Map(ids.map((id) => [id, 0]));
   const edges = graph.edges.map(parseEdge).filter(([a, b]) => column.has(a) && column.has(b));
@@ -341,9 +348,9 @@ export function layout(graph: Graph): Record<string, { x: number; y: number }> {
   const columnHeight = Array.from({ length: last + 1 }, (_, at) =>
     sum(ids.filter((id) => column.get(id) === at).map((id) => rows.get(id)!)),
   );
-  const bands = Math.floor(last / PER_ROW) + 1;
+  const bands = Math.floor(last / perRow) + 1;
   const bandHeight = Array.from({ length: bands }, (_, band) =>
-    Math.max(ROW, ...columnHeight.slice(band * PER_ROW, (band + 1) * PER_ROW)),
+    Math.max(ROW, ...columnHeight.slice(band * perRow, (band + 1) * perRow)),
   );
   // The first row is centred on zero, as a flow in one row always was; each next row below.
   const bandCentre: number[] = [];
@@ -357,8 +364,8 @@ export function layout(graph: Graph): Record<string, { x: number; y: number }> {
     const tall = peers.map((other) => rows.get(other)!);
     // The column is centred in its row, each step a row below the room the ones above it need.
     places[id] = {
-      x: (at % PER_ROW) * COLUMN,
-      y: bandCentre[Math.floor(at / PER_ROW)] + sum(tall.slice(0, peers.indexOf(id))) - sum(tall) / 2 + ROW / 2,
+      x: (at % perRow) * COLUMN,
+      y: bandCentre[Math.floor(at / perRow)] + sum(tall.slice(0, peers.indexOf(id))) - sum(tall) / 2 + ROW / 2,
     };
   }
   return places;

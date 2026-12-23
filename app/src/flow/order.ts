@@ -14,7 +14,8 @@ export interface Row {
 /** Left to right as the canvas draws it, so steps that run side by side are
  *  together; a Repeat step's own steps come right under it. */
 export function runOrder(graph: Graph, depth = 0): Row[] {
-  const places = layout(graph);
+  // In one row: a flow that goes on in a next row starts at the left again.
+  const places = layout(graph, graph.nodes.length);
   const edges = graph.edges.map(parseEdge);
   return [...graph.nodes]
     .sort((a, b) => places[a.id].x - places[b.id].x)

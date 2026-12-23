@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { api, type Review } from "../api";
-import { Dialog } from "./Dialog";
+import { Dialog, Section } from "./Dialog";
 import { Check } from "./fields";
+import { Puzzle } from "./icons";
 
 /** What a skill holds, read before anything is installed. */
 export function SkillReview(props: {
@@ -61,6 +62,8 @@ export function SkillReview(props: {
   return (
     <Dialog
       title="Install skills"
+      icon={Puzzle}
+      about={props.why}
       onClose={props.onClose}
       actions={
         <>
@@ -78,9 +81,8 @@ export function SkillReview(props: {
         </>
       }
     >
-      {props.why && <p>{props.why}</p>}
       {props.warnings && props.warnings.length > 0 && (
-        <div className="warn mt-2">
+        <div className="warn mb-3">
           <strong>Worth knowing before you add it:</strong>
           <ul>
             {props.warnings.map((warning) => (
@@ -93,14 +95,14 @@ export function SkillReview(props: {
       {error && <p className="bad selectable">{error}</p>}
       {review && (
         <>
-          <p className="hint mono">
-            {review.repo} {review.sha.slice(0, 12)}
-          </p>
           {review.skills.map((skill) => (
-            <article key={skill.path} className="card mt-3">
-              <h3 className="font-extrabold">{skill.name}</h3>
+            <Section
+              key={skill.path}
+              title={skill.name}
+              about={`From ${review.repo}, version ${review.sha.slice(0, 7)}.`}
+            >
               {skill.risky.length > 0 && (
-                <div className="warn mt-2">
+                <div className="warn">
                   <strong>This skill can run code on your computer.</strong>
                   <ul>
                     {skill.risky.map((why) => (
@@ -114,20 +116,20 @@ export function SkillReview(props: {
                   {note}
                 </p>
               ))}
-              <details className="mt-2">
+              <details className="dialog-more">
                 <summary>Instructions the model will follow</summary>
                 <pre className="mono selectable scroll-box">{skill.instructions}</pre>
               </details>
-              <details>
+              <details className="dialog-more">
                 <summary>
                   {skill.files.length} {skill.files.length === 1 ? "file" : "files"}
                 </summary>
                 <pre className="mono selectable scroll-box">{skill.files.join("\n")}</pre>
               </details>
-            </article>
+            </Section>
           ))}
-          <fieldset className="mt-3">
-            <legend className="label">Install for</legend>
+          <fieldset className="limit-switch">
+            <legend>Install for</legend>
             <label className="check">
               <input type="radio" checked={!everywhere} onChange={() => setEverywhere(false)} />
               <span>

@@ -1,56 +1,183 @@
+import { Tabs } from "@base-ui/react/tabs";
 import { useEffect, useState, type FormEvent } from "react";
-import { api, type InstalledSkill, type Listing, type RepoHit } from "../api";
+import { api, type Description, type InstalledSkill, type Listing, type RepoHit } from "../api";
+import { missingSkill, type Check, type CheckFix } from "../flow/health";
 import { isOfficial, OFFICIAL, repoIn, SUGGESTIONS } from "../flow/skills";
-import { BadgeCheck } from "../ui/icons";
+import type { Flow, SkillRef } from "../flow/types";
+import { BadgeCheck, Check as Tick } from "../ui/icons";
+import { PageEmpty, PageHead } from "../ui/kit/Page";
 import { AUTOMATIC_READER, ModelPicker } from "../ui/pickers";
+import { CheckLine } from "../ui/SetupCheck";
 import { SkillReview } from "../ui/SkillReview";
 
-interface Props {
+interface FindProps {
   folder: string;
   onChanged: () => void;
   /** Which model searches skills for a step; empty for the automatic choice. */
   readingModel: string;
   onReadingModel: (model: string) => void;
+  onPlayground: () => void;
 }
 
+interface Props extends FindProps {
+  /** The flow that is open, and how its connectors and programs stand. */
+  flow: Flow;
+  checks: Check[];
+  onFix: (fix: CheckFix) => void;
+  /** Opens the check of everything else: models, GitHub and the folder. */
+  onCheck: () => void;
+}
+
+const KINDS = [
+  { name: "Skill", means: "Instructions that guide an agent at one kind of job." },
+  { name: "Program", means: "Software from GitHub that a step runs on this computer." },
+  { name: "Connector", means: "A link to a service, such as Gmail, Slack or a database." },
+];
+
 export function Skills(props: Props) {
-  const [tab, setTab] = useState<"find" | "installed">("find");
+  const { flow, folder } = props;
+  const [missing, setMissing] = useState<Description["skills"]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [installs, setInstalls] = useState(0);
+  const [reviewing, setReviewing] = useState<SkillRef | null>(null);
+  const changed = () => {
+    setInstalls((n) => n + 1);
+    props.onChanged();
+  };
+
+  useEffect(() => {
+    let live = true;
+    setError(null);
+    if (flow.graph.nodes.length === 0) setMissing([]);
+    else
+      api.describeFlow(flow, folder).then(
+        (found) => live && setMissing(found.skills.filter((skill) => !skill.installed)),
+        (e) => live && setError(String(e)),
+      );
+    return () => {
+      live = false;
+    };
+  }, [flow, folder, installs]);
+
+  const needs = [...missing.map(missingSkill), ...props.checks.filter((check) => check.tone === "problem")];
+  const fine = props.checks.filter((check) => check.tone !== "problem");
+  const fix = (one: CheckFix) => {
+    if (one.kind === "skill") setReviewing(missing.find((skill) => skill.name === one.name)?.source ?? null);
+    else props.onFix(one);
+  };
+
   return (
     <main className="screen">
-      <h1 className="screen-title">Skills</h1>
-      <p className="page-lead mb-4">
-        A skill is a folder of instructions that teaches an AI model one kind of job. Install one,
-        then pick it in a step.
-      </p>
-      <div className="skill-reader">
-        <span className="hint">Skills for your steps are searched with</span>
-        <ModelPicker
-          label="Model for searching skills"
-          unset={AUTOMATIC_READER}
-          value={props.readingModel}
-          onChange={props.onReadingModel}
+      <PageHead title="Skills & tools" about="What your agents can use, beyond the model itself." />
+      <dl className="tool-kinds">
+        {KINDS.map(({ name, means }) => (
+          <div key={name}>
+            <dt>{name}</dt>
+            <dd>{means}</dd>
+          </div>
+        ))}
+      </dl>
+      <Tabs.Root defaultValue="installed">
+        <Tabs.List className="tabs" aria-label="Which skills and tools">
+          <Tabs.Tab value="installed">Installed</Tabs.Tab>
+          <Tabs.Tab value="discover">Discover</Tabs.Tab>
+          <Tabs.Tab value="needs">
+            Needs setup {needs.length > 0 && <span className="chip-n">{needs.length}</span>}
+          </Tabs.Tab>
+        </Tabs.List>
+        <Tabs.Panel value="installed">
+          {fine.length > 0 && (
+            <section className="mt-5">
+              <h2 className="text-lg font-extrabold">In the flow that is open</h2>
+              <ul className="check-list">
+                {fine.map((check) => (
+                  <CheckLine key={check.id} check={check} onFix={fix} />
+                ))}
+              </ul>
+            </section>
+          )}
+          <ClaudeConnectors folder={folder} />
+          <Scope key={`here${installs}`} title="Skills for this folder" project={folder} onChanged={props.onChanged} />
+          <Scope key={`all${installs}`} title="Skills for all your projects" project={null} onChanged={props.onChanged} />
+        </Tabs.Panel>
+        {/* Kept while another tab is read, so a search and what was ticked are still there. */}
+        <Tabs.Panel value="discover" keepMounted>
+          <Find {...props} onChanged={changed} />
+        </Tabs.Panel>
+        <Tabs.Panel value="needs">
+          {error && <Problem error={error} />}
+          {needs.length > 0 ? (
+            <ul className="check-list">
+              {needs.map((check) => (
+                <CheckLine key={check.id} check={check} onFix={fix} />
+              ))}
+            </ul>
+          ) : (
+            !error && (
+              <div className="mt-4">
+                <PageEmpty
+                  icon={Tick}
+                  tone="lime"
+                  title="Nothing needs setup"
+                  about="When the flow you have open uses a skill, a program or a connector that is not ready, it is listed here with a button to fix it."
+                >
+                  <button type="button" className="btn" onClick={props.onCheck}>
+                    Check my models and folder too
+                  </button>
+                </PageEmpty>
+              </div>
+            )
+          )}
+        </Tabs.Panel>
+      </Tabs.Root>
+      {reviewing && (
+        <SkillReview
+          repo={reviewing.repo}
+          gitRef={reviewing.ref}
+          paths={[reviewing.path]}
+          folder={folder}
+          onClose={() => setReviewing(null)}
+          onInstalled={() => {
+            setReviewing(null);
+            changed();
+          }}
         />
-        <span className="hint">The box below searches GitHub by name, with no model.</span>
-      </div>
-      <div className="tabs" role="tablist">
-        <button type="button" role="tab" aria-selected={tab === "find"} onClick={() => setTab("find")}>
-          Find skills
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "installed"}
-          onClick={() => setTab("installed")}
-        >
-          Installed
-        </button>
-      </div>
-      {tab === "find" ? <Find {...props} /> : <InstalledList {...props} />}
+      )}
     </main>
   );
 }
 
-function Find(props: Props) {
+/** The connectors Claude Code already has: a step can be given any of them. */
+function ClaudeConnectors({ folder }: { folder: string }) {
+  const [names, setNames] = useState<string[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    api.connectorsOfClaude(folder).then(
+      (found) => live && setNames(found.map((one) => one.name)),
+      (e) => live && setError(String(e)),
+    );
+    return () => {
+      live = false;
+    };
+  }, [folder]);
+  if (names.length === 0 && !error) return null;
+  return (
+    <section className="mt-5">
+      <h2 className="text-lg font-extrabold">Connectors in Claude Code</h2>
+      {error ? <Problem error={error} /> : <p className="hint">Pick one with Add a connector on a step.</p>}
+      <ul>
+        {names.map((name) => (
+          <li key={name} className="row">
+            <strong>{name}</strong>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function Find(props: FindProps) {
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<{ repos: RepoHit[]; official: string[] } | null>(null);
   const [repo, setRepo] = useState<string | null>(null);
@@ -81,7 +208,24 @@ function Find(props: Props) {
 
   return (
     <>
-      <form className="mt-4 flex gap-2" onSubmit={submit}>
+      <p className="hint mt-4">
+        Programs and connectors are added on the step that uses them, in the{" "}
+        <button type="button" className="link" onClick={props.onPlayground}>
+          Playground
+        </button>
+        . Here you find skills.
+      </p>
+      <div className="skill-reader">
+        <span className="hint">Skills for your steps are searched with</span>
+        <ModelPicker
+          label="Model for searching skills"
+          unset={AUTOMATIC_READER}
+          value={props.readingModel}
+          onChange={props.onReadingModel}
+        />
+        <span className="hint">The box below searches GitHub by name, with no model.</span>
+      </div>
+      <form className="flex gap-2" onSubmit={submit}>
         <input
           className="field"
           aria-label="Search GitHub for skills"
@@ -195,7 +339,7 @@ function Problem({ error }: { error: string }) {
   );
 }
 
-function Repo(props: Props & { repo: string; onBack: () => void }) {
+function Repo(props: { folder: string; onChanged: () => void; repo: string; onBack: () => void }) {
   const [listing, setListing] = useState<Listing | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState("");
@@ -304,15 +448,6 @@ function Repo(props: Props & { repo: string; onBack: () => void }) {
         />
       )}
     </section>
-  );
-}
-
-function InstalledList(props: { folder: string; onChanged: () => void }) {
-  return (
-    <>
-      <Scope title="For this folder" project={props.folder} onChanged={props.onChanged} />
-      <Scope title="For all your projects" project={null} onChanged={props.onChanged} />
-    </>
   );
 }
 

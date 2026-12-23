@@ -47,6 +47,8 @@ pub struct PlanTurn {
 /// Everything to read before approving.
 #[derive(Debug, Serialize)]
 pub struct PlanView {
+    pub revision: u64,
+    pub assignments: Vec<crate::Assignment>,
     pub summary: String,
     pub flow: Flow,
     pub description: Description,
@@ -73,6 +75,7 @@ pub struct Approved {
 /// What a plan says of itself and asks to have looked for, so it can be looked for again.
 #[derive(Clone)]
 struct Asked {
+    assignments: Vec<crate::Assignment>,
     summary: String,
     skills: Vec<Need>,
     tools: Vec<Need>,
@@ -94,6 +97,7 @@ struct Plan {
 
 #[derive(Default)]
 struct State {
+    revision: u64,
     plan: Option<Plan>,
     /// Ends the turn under way.
     stop: Option<oneshot::Sender<()>>,
@@ -101,12 +105,35 @@ struct State {
 
 #[derive(Default)]
 pub struct Planner {
+    reviewer: Option<crate::Conductor>,
     state: Mutex<State>,
     /// What the web is searched with, as the person has it now.
     web: Mutex<Option<WebSearch>>,
 }
 
 impl Planner {
+    pub fn reviewing(mut self, reviewer: crate::Conductor) -> Self {
+        self.reviewer = Some(reviewer);
+        self
+    }
+
+    /// Freeze the graph and the exact candidates that were shown when the
+    /// person approved. A new search invalidates the old approval.
+    pub fn reviewed(&self, revision: u64) -> Result<Self, String> {
+        let state = self.lock();
+        if state.revision != revision || state.plan.is_none() {
+            return Err(
+                "This proposal has changed. Review the latest plan before installing.".into(),
+            );
+        }
+        let frozen = Self {
+            reviewer: self.reviewer.clone(),
+            ..Default::default()
+        };
+        frozen.lock().plan = state.plan.clone();
+        Ok(frozen)
+    }
+
     /// Says what the web is searched with from now on, if with anything.
     pub fn search_with(&self, web: Option<WebSearch>) {
         *self.web.lock().unwrap_or_else(|held| held.into_inner()) = web;
@@ -204,8 +231,33 @@ impl Planner {
             providers: turn.providers,
             workdir: turn.folder,
         };
-        let proposal = propose_on(&mut request, before.as_ref(), engine, standby, progress).await?;
+        let mut proposal =
+            propose_on(&mut request, before.as_ref(), engine, standby, progress).await?;
+        let mut assignments = Vec::new();
+        if let Some(reviewer) = &self.reviewer {
+            let mut review = reviewer
+                .review_import(
+                    &request.workdir,
+                    proposal.flow,
+                    before.as_ref().map(|plan| &plan.flow),
+                )
+                .map_err(CreateError::Invalid)?;
+            reviewer.test_proposed(&mut review.assignments).await;
+            assignments = review.assignments.clone();
+            // Pending model checks remain visible on the import until approval.
+            review.assignments.retain(|row| row.kind != "model");
+            proposal.flow = review.ready().map_err(CreateError::Invalid)?;
+        }
+        for need in crate::conductor::proposal::gaps(&proposal.flow) {
+            if !proposal.needs.iter().any(|n| n.step == need.step) {
+                proposal.needs.push(need.clone());
+            }
+            if !proposal.tools.iter().any(|n| n.step == need.step) {
+                proposal.tools.push(need);
+            }
+        }
         let asked = Asked {
+            assignments,
             summary: proposal.summary,
             skills: proposal.needs,
             tools: proposal.tools,
@@ -281,7 +333,11 @@ impl Planner {
                 .into_iter()
                 .map(|why| format!("Looking for programs: {why}")),
         );
+        let mut state = self.lock();
+        state.revision += 1;
         let view = PlanView {
+            revision: state.revision,
+            assignments: asked.assignments.clone(),
             summary: asked.summary.clone(),
             description: describe(&flow, &folder),
             skills: search.candidates.clone(),
@@ -292,7 +348,7 @@ impl Planner {
             cost_usd,
             flow: flow.clone(),
         };
-        self.lock().plan = Some(Plan {
+        state.plan = Some(Plan {
             conversation,
             asked,
             flow,
@@ -316,6 +372,11 @@ impl Planner {
             .plan
             .clone()
             .ok_or("there is no plan to approve")?;
+        if let Some(reviewer) = &self.reviewer {
+            for row in plan.asked.assignments.iter().filter(|r| r.kind == "model") {
+                reviewer.test_assignment(row, row.pending).await?;
+            }
+        }
         let mut chosen = Vec::new();
         for pick in picks {
             if !takes_skills(&plan.flow.graph, &pick.step) {
@@ -405,7 +466,9 @@ async fn propose_on<E: Engine, S: Standby>(
             ..Default::default()
         };
         let why = match trouble(&Ok(failed)) {
-            Some((why @ (Trouble::Limit | Trouble::Gone), _)) if tried.len() <= MOST_SWITCHES => {
+            Some((why @ (Trouble::Limit | Trouble::Gone), _))
+                if tried.len() <= MOST_SWITCHES && standby.by_itself() =>
+            {
                 why
             }
             _ => return Err(CreateError::Claude(said)),
@@ -419,7 +482,19 @@ async fn propose_on<E: Engine, S: Standby>(
             true => one.pays == Pays::Local,
             false => one.pays != Pays::PerUse,
         });
-        let Some(next) = next_of(&others, &tried, &HashMap::new(), unix_now()) else {
+        let mut checked = tried.clone();
+        let mut replacement = None;
+        while let Some(candidate) = next_of(&others, &checked, &HashMap::new(), unix_now()) {
+            if standby.check(candidate, false, false).await.is_ok() {
+                replacement = Some(candidate);
+                break;
+            }
+            checked.push(normal(Some(&candidate.model)));
+            if checked.len() >= tried.len() + 5 {
+                break;
+            }
+        }
+        let Some(next) = replacement else {
             let more = match (elsewhere, paid) {
                 (true, _) => " Another model could plan this, but it would send your request off this computer: choose it above and plan again.",
                 (false, true) => " Another model could plan this, but each use of it is charged: choose it above and plan again.",

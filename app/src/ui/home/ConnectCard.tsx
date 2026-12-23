@@ -2,7 +2,6 @@ import type { ProviderStatus } from "../../api";
 import type { ClaudeStatus } from "../../flow/claude";
 import type { Settings } from "../../flow/settings";
 import { Providers } from "../Providers";
-import { Waves } from "../Waves";
 
 /**
  * Where a new person connects their first model. Claude Code is one tile among many,
@@ -22,7 +21,6 @@ export function ConnectCard(props: {
 }) {
   return (
     <section id="home-connect" className="card connect" aria-labelledby="connect-title">
-      <Waves />
       <header>
         <h2 id="connect-title">Connect a model</h2>
         <button type="button" className="btn btn-quiet btn-small ml-auto" onClick={props.onHide}>

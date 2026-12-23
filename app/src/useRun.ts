@@ -26,6 +26,13 @@ export function useRun(onError: (error: unknown) => void) {
     setRun(null);
   };
 
+  /** Shows a flow begun elsewhere, as it stands, and goes on listening to it. */
+  const follow = (state: RunState) => {
+    forget();
+    if (state.id) stale.current.delete(state.id);
+    setRun(state);
+  };
+
   const start = async (request: RunRequest) => {
     forget();
     setRun(started());
@@ -58,5 +65,5 @@ export function useRun(onError: (error: unknown) => void) {
     if (run?.id) api.stopRun(run.id).catch(onError);
   };
 
-  return { run, running: run?.status === "running", start, answer, chooseLimit, stop, close };
+  return { run, running: run?.status === "running", start, follow, answer, chooseLimit, stop, close };
 }

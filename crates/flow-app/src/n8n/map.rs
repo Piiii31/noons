@@ -1237,6 +1237,7 @@ impl Conv<'_> {
             notes,
             zones: Vec::new(),
             meta: FlowMeta {
+                bindings: Default::default(),
                 flowagent: 1,
                 name: name.clone(),
                 description: format!("Imported from the n8n workflow \"{name}\"."),
@@ -1275,7 +1276,9 @@ impl Copy for StepInput<'_> {}
 
 fn agent(prompt: String, effort: Option<&str>) -> NodeKind {
     NodeKind::Agent(AgentNode {
+        routing: None,
         prompt,
+        preset: None,
         style: None,
         model: None,
         effort: effort.map(str::to_string),

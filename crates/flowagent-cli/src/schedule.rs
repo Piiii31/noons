@@ -8,7 +8,7 @@ use flow_app::{
     data_dir, run_scheduled, NewSchedule, RunStatus, ScheduleError, Schedules, SystemScheduler,
     When,
 };
-use flow_runner::{preflight, Approver, ClaudeCli, RunOptions};
+use flow_runner::{preflight, Approver, RunOptions};
 
 use crate::printer::clean;
 use crate::{
@@ -116,6 +116,8 @@ pub async fn execute(command: ScheduleCommand) -> ExitCode {
                 &flow,
                 options,
             );
+            let options =
+                flow_app::reach::with_reach(&flow_app::data_dir(), &flow, "", None, options);
             if let Err(e) = preflight(&flow, &options) {
                 return refuse(&flow, &file, e);
             }
@@ -132,9 +134,7 @@ pub async fn execute(command: ScheduleCommand) -> ExitCode {
                 Ok(program) => program,
                 Err(e) => return fail(FAILED, e),
             };
-            let claude = ClaudeCli::discover()
-                .ok()
-                .and_then(|claude| std::path::absolute(claude.program).ok());
+            let claude = flow_app::Settings::load(&data_dir()).claude_program().ok();
             let new = NewSchedule {
                 flow_text,
                 when,

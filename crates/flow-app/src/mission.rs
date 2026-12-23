@@ -479,6 +479,7 @@ impl Mission {
             description: self.goal.lines().next().unwrap_or_default().to_string(),
             inputs: BTreeMap::new(),
             requires: Requires::default(),
+            bindings: BTreeMap::new(),
             styles: BTreeMap::new(),
             permissions: self.permissions.clone(),
             budget_usd: Some(self.budget),

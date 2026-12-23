@@ -33,7 +33,7 @@ const shown = (p: Pack, blank: string[] = ["theme"], include = false) =>
 describe("what is inside a shared file", () => {
   test("is said before it is saved, with its size", () => {
     const html = shown(pack());
-    for (const words of ["4 steps", "1 flow of its own", "2 notes", "cheap", "Write", "3 KB", "learned"])
+    for (const words of ["4 steps", "1 flow of its own", "2 notes", "cheap", "change files", "3 KB", "learned"])
       expect(html).toContain(words);
     expect(html).not.toContain("cannot be saved");
   });

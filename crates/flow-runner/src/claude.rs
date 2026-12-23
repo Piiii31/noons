@@ -41,6 +41,7 @@ const CHROME_LOOK: [&str; 6] = [
 /// Everything one node needs for its `claude -p` call.
 #[derive(Debug, Clone, Default)]
 pub struct ClaudeRequest {
+    pub model_locked: bool,
     /// Sent on stdin, never on the command line.
     pub prompt: String,
     pub model: Option<String>,
@@ -64,6 +65,8 @@ pub struct ClaudeRequest {
     /// Servers in `mcp_config` whose tools may be used. Without this, a call
     /// that may only use listed tools could never use a server at all.
     pub mcp_allow: Vec<String>,
+    /// Stamped by the runner after verifying installed programs, never from flow MCP names.
+    pub program_servers: Vec<String>,
     pub mode: StepMode,
     pub browser: Browser,
     /// Whether this call may start helpers. Auto mode always may.

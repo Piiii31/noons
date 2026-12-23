@@ -56,34 +56,33 @@ describe("the guide for the Flow tab", () => {
   });
 });
 
-describe("the question mark in the header", () => {
-  const header = (extra: object) =>
+describe("the strip over a flow", () => {
+  const header = (extra: Partial<Parameters<typeof Header>[0]>) =>
     renderToStaticMarkup(
       <Header
-        name="Flow"
+        name="Lead research"
         onRename={() => {}}
         dirty={false}
         path={null}
         savedAt={null}
-        folder="C:\\work"
-        onPickFolder={() => {}}
-        dark={false}
-        onToggleTheme={() => {}}
+        folder={null}
         share={[]}
         canShare
         canRun
         onRun={() => {}}
         hint={false}
-        starred={false}
-        onStar={() => {}}
-        onHelp={() => {}}
         {...extra}
       />,
     );
 
-  it("is a button with a name, beside the theme switch", () => {
+  it("names the flow, and offers to share it and run it", () => {
     const html = header({});
-    expect(html).toContain('aria-label="How this screen works"');
-    expect(html.indexOf("How this screen works")).toBeLessThan(html.indexOf("Use the dark theme"));
+    expect(html).toContain('value="Lead research"');
+    expect(html).toContain("Share");
+    expect(html).toContain("Run flow");
+  });
+
+  it("never says a flow is saved while it has changes that are not on disk", () => {
+    expect(header({ dirty: true, path: "C:\\work\\a.md", savedAt: Date.now() })).not.toContain("Saved");
   });
 });

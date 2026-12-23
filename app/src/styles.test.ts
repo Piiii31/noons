@@ -57,7 +57,7 @@ describe("the colours", () => {
       "--brand-lime": "#9BEA52",
       "--brand-rose": "#FE3494",
       "--brand-slate": "#373A40",
-      "--background": "#F5F4F6",
+      "--background": "#F8F7F9",
       "--surface": "#FFFFFF",
       "--surface-muted": "#F8F7F9",
       "--sidebar": "#24262B",
@@ -69,9 +69,9 @@ describe("the colours", () => {
       "--success": "#76C83C",
       "--danger": "#E65B68",
       "--radius-sm": "8px",
-      "--radius-md": "12px",
-      "--radius-lg": "16px",
-      "--radius-xl": "20px",
+      "--radius-md": "8px",
+      "--radius-lg": "12px",
+      "--radius-xl": "12px",
     });
   });
 

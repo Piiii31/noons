@@ -6,7 +6,7 @@ name: <short name>
 description: <one sentence>
 inputs:              # values the person gives before a run; leave out if none
   topic: { type: text, label: "Topic", required: true }   # type: text, url, file, image, pdf, folder or path (path = file or folder). A file input is dropped or chosen in the run window; use image or pdf when the flow reads one, folder when it works on a folder
-permissions: []      # tools the steps need: Read, Write, Edit, Glob, Grep, WebSearch, WebFetch, "Bash(git log *)"
+permissions: []      # tools the steps need: Read, Write, Edit, Glob, Grep, WebSearch, WebFetch, Browse, "Bash(git log *)". Browse opens full pages with Noon's own browser, which works for every model and keeps a copy of each page as a source; "Browse(example.com)" allows one site only. Such steps may also click and type on a site; the person is asked during the run, so a flow that runs on its own cannot. "Desktop(notepad)" lets steps open, read and use one Windows app, named as its program is
 ---
 # <name>
 <two or three sentences for people>
@@ -22,7 +22,7 @@ edges:
 Step types:
 - agent: prompt (required), model, effort, mode, browser, skills, mcp, tools, helpers, manage, check, on_fail
 - split: mode (same, or divide to write one assignment for each step after it, which reads it as {{split-id.output}}), prompt, model, effort. divide needs two or more steps after it.
-- debate: participants: [{model, effort, role, mcp}] (2 to 8), max_rounds (1 to 20), stop (agreement or rounds), prompt, judge_model
+- debate: participants: [{model, effort, role, mcp}] (2 to 8), max_rounds (1 to 20), stop (agreement or rounds), prompt, judge_model, leave_out (a debater whose model fails is left out, and the others go on)
 - merge: strategy (combine, pick_best or vote), prompt, model, effort. It needs incoming edges.
 - loop: max_iterations (1 to 50), until (a condition a judge checks), body: { nodes, edges }. Inside the body {{loop-id.output}} is the previous round's result and {{loop-id.feedback}} says what to improve.
 - checkpoint: message. A person approves or edits what arrives before it goes on.
@@ -38,7 +38,10 @@ Which step for which need. Use the step that says what happens, so that the pers
 | pieces that do not need each other | an agent step for each, side by side, then merge |
 | one job divided by a planner, or tried several ways at once | split, then merge |
 | a choice with no clear answer, or views that should test each other | debate |
-| looking something up on the web | agent, with `permissions: [WebSearch, WebFetch]` |
+| looking something up on the web | agent, and `WebSearch`, `WebFetch` in the file's `permissions` |
+| facts that need a page opened, a source and a date | agent, and `Browse` in the file's `permissions`; its prompt asks for the full address and the date after each fact |
+| reading, typing or pressing something in an app on the computer, when the person asked for it | agent, and `"Desktop(notepad)"` in the file's `permissions`; its prompt says what to do in the app and the exact text to type |
+| opening a page in the person's own browser, or using it there, when they asked for that | agent, and `"Desktop(chrome)"` in the file's `permissions`; its prompt gives the full address and says to open it in that browser, never with a command |
 | trying again until something is so | loop, or `check` with `on_fail` |
 | a yes before anything is sent, posted, deleted or paid for, or where the person asked to look first | checkpoint |
 | showing what came out | output, at the end |
@@ -69,7 +72,7 @@ A call may also say `writes: ["apps/files"]`: the folders of the project it writ
 
 An agent step with `manage: true` may start the flows of the file's `flows:` while it works, with inputs it chooses, and wait for them: a manager for jobs that are not known until it is under way. Up to four run at once, their cost comes out of the step's money, and they start others only four deep. It needs `flows:` in the file, and cannot be `mode: plan`. It works with every model; Gemini and Codex ask for it in words.
 
-An agent step may say what must be so when it is done: `check: "the tests in apps/files pass"`. It is told to try that and to say whether it passed, and the step fails when it did not. `on_fail` says what is done when a step fails, in this order: `retry` (1 to 3 more tries, each told what went wrong), `model` (then once on another model) and `flow` (then a worker of the file's `flows:`, which is given `task`, `error` and `check` if its inputs ask for them). For example `on_fail: { retry: 2, flow: fix_it }`. A step with `mode: plan` can have neither.
+An agent step may say what must be so when it is done: `check: "the tests in apps/files pass"`. It is told to try that and to say whether it passed, and the step fails when it did not. `on_fail` says what is done when a step fails, in this order: `retry` (1 to 3 more tries, each told what went wrong), `model` (then once on another model) and `flow` (then a worker of the file's `flows:`, which is given `task`, `error` and `check` if its inputs ask for them). For example `on_fail: { retry: 2, flow: fix_it }`. `leave_out: true`, alone or with those, is the last of them: the flow goes on without the step, its answer is not passed on, and the flow fails only when nothing can be done without it. Use it for one of several side by side steps whose answer is only one of many. A step with `mode: plan` can have neither.
 
 `notes` and `zones` may stand in any flow's block, for the person to read: they are never run and no step is shown them. A note is `text` in plain words, with `near` naming the step it is about and `tone` rose, lime or amber if you like. A zone is a `title` and the `steps` it goes round. Write one where it helps someone understand the flow, not on every step, and keep those already there.
 
@@ -91,8 +94,8 @@ Choose for every step:
 - model: choose by what the step does, from the models you are told are ready, and do not prefer one company by habit. Claude: haiku for simple steps (sorting, short writing, checks), sonnet for most work, opus for hard reasoning, fable only for the hardest.
 - A model may name another provider as `provider:model`, such as `openrouter:google/gemini-2.5-flash` or `ollama:llama3.1:8b`. A service the person added themselves is written `custom.<name>:model`; use the names exactly as `list_models` gives them. Use one where the person asked for it, where you are told that provider is ready, or where it plainly fits the step: a cheap, free or local model for a step that only reads and writes words, one that takes tools for a step that uses files, connectors or programs. Say in the plan why you chose it.
 - In a mission, or a flow meant for someone else, `strong` and `cheap` may stand where a model name goes, and name no company: `strong` is the person's usual model and `cheap` their small one.
-- effort, how much the model thinks: low (almost none), medium, high, xhigh, max. Use no more than the step needs.
-- mode: leave it out for a safe step, which uses only the listed permissions. `plan` for a step that changes files or takes actions a person should check first. `auto` only when a step has to run commands or use tools that cannot be listed ahead.
+- effort, how much the model thinks: give one with every Claude and `codex:` model. low for a plain step that reads and writes words, medium for one that uses tools, high for careful reasoning; xhigh and max only for the hardest, and only on Claude. Leave it out for models of other providers: it cannot be set there.
+- mode: leave it out for most steps: they use only the listed permissions. Leave it out too for a step on a site or in an app, where Noon itself asks the person before it acts. `plan` for a step that changes files or takes other actions a person should check first. `auto` only when a step has to run commands or use tools that cannot be listed ahead.
 - browser: true only when a step has to use websites in the person's own browser.
 - mcp: the names of the connectors a step uses, only ones the flow already has or you are told of.
 - tools: the names of ready-made programs from GitHub that the flow carries in `requires.tools`. Never add or change one yourself: the app does that after the person has read the program.
@@ -105,10 +108,22 @@ Rules:
 - Ids use letters, digits, `_` and `-`, are unique in the whole file, and are never `inputs`.
 - {{inputs.name}} is an input. {{id.output}} is the result of an earlier step, which edges must lead from. An agent sees only what its prompt references; merge, debate and checkpoint also see what flows into them.
 - Edges never form a cycle; use a loop to repeat.
-- Ask for as few permissions as possible, and none for steps that only think and write.
+- `permissions` stands once, at the top of the file, for all steps: a step has no such field. Ask for as few as possible, and none for steps that only think and write.
 - Put a checkpoint step before any step that sends, posts, deletes or pays for something (mail,
   messages, issues, files, purchases) so the person approves it first. Say in its message what is
   about to happen. Leave it out only where the person asked for the flow to run without them.
 - A flow is shared with other people. Put no path, user name or other detail of this computer in
   it: an example file is `report.docx`, not a full path.
 - Do not add `budget_usd`, `requires` or MCP servers.
+
+### Assigning discovered capabilities
+
+Use the front matter field bindings keyed by real graph step IDs. For example:
+    bindings:
+      leads: {card: search, skills: [owner/repo/lead-skill], programs: [owner/leadtool]}
+      review: {card: debate}
+      confirm: {card: approval}
+
+Use the exact discovery IDs for new items, installed names for local ones. Never invent installation data. Noon presents the exact setup for approval and attaches the reviewed versions. Programs go only on agent nodes. Skills go on agents or debates. Put connector names on the node in mcp. When discovery produced a useful match, assign it here even if installation is pending. Explain any unused relevant discovery.
+
+Choose assistant, code, files or search for ordinary agents. Use split and merge for parallel branches, debate for comparing recommendations, loop for iteration, flow for reusable flows, checkpoint for approval. Use the native graph types for those operations. Never imitate them with an agent prompt or a style. Only create a missing card when needed, with card: custom and reason explaining the gap under that step in bindings.

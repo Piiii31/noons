@@ -3,24 +3,25 @@ import type { ProviderStatus } from "../api";
 import type { ClaudeStatus } from "../flow/claude";
 import { connectedTools } from "../flow/connected";
 import { ago } from "../flow/form";
-import type { Conversation } from "../flow/talks";
+import { byFolder, type Conversation } from "../flow/talks";
 import { ProviderArt } from "./brand";
 import {
-  CalendarClockDuo as CalendarClock,
-  CircleHelpDuo as CircleHelp,
-  FolderDuo as Folder,
+  CalendarClock,
+  CircleHelp,
+  Folder,
+  Hand,
   History,
-  MessagesSquareDuo as NewChat,
+  MessageSquare,
   PanelLeftClose,
   PanelLeftOpen,
-  PuzzleDuo as Puzzle,
-  SettingsDuo as Settings,
+  Puzzle,
+  Settings,
   Share2,
-  WorkflowDuo as Workflow,
+  SquarePen,
+  Workflow,
   X,
 } from "./icons";
-import { Logo, Wordmark } from "./Logo";
-import { Waves } from "./Waves";
+import { Logo } from "./Logo";
 
 export type View =
   | "home"
@@ -33,23 +34,27 @@ export type View =
   | "help";
 
 const PLACES = [
-  { view: "home", name: "New", icon: NewChat },
   { view: "canvas", name: "Playground", icon: Workflow },
-  { view: "skills", name: "Skills", icon: Puzzle },
   { view: "flows", name: "Flows", icon: Folder },
+  { view: "skills", name: "Skills & tools", icon: Puzzle },
   { view: "history", name: "Runs", icon: History },
   { view: "schedules", name: "Schedules", icon: CalendarClock },
+] as const;
+
+const FOOT = [
+  { view: "help", name: "Help", icon: CircleHelp },
   { view: "settings", name: "Settings", icon: Settings },
 ] as const;
 
 /** A folder by its own name, which is enough to tell chats apart. */
-const folderName = (folder: string) => folder.split(/[\\/]+/).filter(Boolean).pop() ?? folder;
+export const folderName = (folder: string) => folder.split(/[\\/]+/).filter(Boolean).pop() ?? folder;
 
 /** The same places, in the same order, wherever you are. */
 export function Rail(props: {
   view: View;
-  /** Claude is waiting for an answer in the conversation. */
+  /** Something waits for the person where they are not looking, and what takes them there. */
   waiting: boolean;
+  onWaiting?: () => void;
   claude: ClaudeStatus | null;
   /** The claude file picked in Settings, when there is one. */
   claudeChosen: string | null;
@@ -60,6 +65,10 @@ export function Rail(props: {
   /** Opens the menu if only the pictures show, and shortens it if not. */
   onToggle: () => void;
   onView: (view: View) => void;
+  /** Opens where models are set up. */
+  onModels: () => void;
+  /** Opens Home with a fresh conversation. */
+  onNew?: () => void;
   /** Every chat kept, from every folder, the latest first. */
   chats?: Conversation[];
   /** The one on the screen. */
@@ -75,17 +84,25 @@ export function Rail(props: {
   const chats = props.chats ?? [];
   const now = Date.now();
   const foldLabel = props.compact ? "Open the menu" : "Fold the menu";
+  const item = ({ view, name, icon: Icon }: { view: View; name: string; icon: typeof Folder }) => (
+    <button
+      key={view}
+      type="button"
+      className="side-item"
+      title={name}
+      aria-current={props.view === view ? "page" : undefined}
+      onClick={() => props.onView(view)}
+    >
+      <Icon size={18} aria-hidden="true" />
+      <span className="side-label">{name}</span>
+    </button>
+  );
 
   return (
     <nav className="side" aria-label="Sections" data-compact={props.compact || undefined}>
-      <div className="brand">
-        <span className="brand-mark">
-          <Logo width={44} />
-        </span>
-        <span className="brand-text">
-          <Wordmark height={28} />
-          <span className="brand-line">Build. Automate. Flow.</span>
-        </span>
+      <div className="brand" data-tauri-drag-region>
+        <Logo width={34} />
+        <span className="brand-text">Noon</span>
         <button
           type="button"
           className="side-fold"
@@ -95,91 +112,84 @@ export function Rail(props: {
           onClick={props.onToggle}
         >
           {props.compact ? (
-            <PanelLeftOpen size={19} aria-hidden="true" />
+            <PanelLeftOpen size={17} aria-hidden="true" />
           ) : (
-            <PanelLeftClose size={19} aria-hidden="true" />
+            <PanelLeftClose size={17} aria-hidden="true" />
           )}
         </button>
       </div>
-      {PLACES.map(({ view, name, icon: Icon }) => (
-        <button
-          key={view}
-          type="button"
-          className="side-item"
-          title={name}
-          aria-current={props.view === view ? "page" : undefined}
-          onClick={() => props.onView(view)}
-        >
-          <Icon size={19} aria-hidden="true" />
-          <span className="side-label">{name}</span>
-          {view === "canvas" && props.waiting && (
-            <span className="side-dot">
-              <span className="sr-only">: waiting for you</span>
-            </span>
-          )}
-        </button>
-      ))}
       <button
         type="button"
         className="side-item"
-        title="Help"
-        aria-current={props.view === "help" ? "page" : undefined}
-        onClick={() => props.onView("help")}
+        title="New chat"
+        aria-current={props.view === "home" && !chats.some((chat) => chat.id === props.openChat) ? "page" : undefined}
+        onClick={props.onNew}
       >
-        <CircleHelp size={19} aria-hidden="true" />
-        <span className="side-label">Help</span>
+        <SquarePen size={18} aria-hidden="true" />
+        <span className="side-label">New chat</span>
       </button>
+      {PLACES.map(item)}
+      {props.waiting && (
+        <button type="button" className="side-item side-waiting" title="Something is waiting for you" onClick={props.onWaiting}>
+          <Hand size={18} aria-hidden="true" />
+          <span className="side-label">Waiting for you</span>
+        </button>
+      )}
 
       {chats.length > 0 ? (
         <section className="side-recent" aria-labelledby="side-recent-title">
-          <div className="side-recent-head">
-            <h2 id="side-recent-title">Recent</h2>
-          </div>
-          <ul>
-            {chats.map((chat) => {
-              const open = chat.id === props.openChat;
-              return (
-                <li key={chat.id} data-open={open || undefined}>
-                  <button
-                    type="button"
-                    className="side-run"
-                    title={`${chat.title}\n${chat.folder}`}
-                    aria-current={open ? "true" : undefined}
-                    onClick={() => props.onChat?.(chat)}
-                  >
-                    <span className="side-run-name">{chat.title}</span>
-                    <span className="side-run-about">
-                      <span className="side-run-folder">{folderName(chat.folder)}</span>
-                      <span className="side-run-when">{ago(chat.at / 1000, now)}</span>
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    className="side-share"
-                    title="Share its flows"
-                    aria-label={`Share the flows of ${chat.title}`}
-                    onClick={() => props.onShareChat?.(chat)}
-                  >
-                    <Share2 size={14} aria-hidden="true" />
-                  </button>
-                  <button
-                    type="button"
-                    className="side-remove"
-                    title="Remove"
-                    aria-label={`Remove ${chat.title}`}
-                    disabled={open && props.busy}
-                    onClick={() => props.onRemoveChat?.(chat)}
-                  >
-                    <X size={14} aria-hidden="true" />
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
+          <h2 id="side-recent-title" className="sr-only">
+            Recent chats
+          </h2>
+          {byFolder(chats).map(({ folder, chats: inside }) => (
+            <div key={folder} className="side-group">
+              <h3 title={folder}>{folderName(folder)}</h3>
+              <ul>
+                {inside.map((chat) => {
+                  const open = chat.id === props.openChat;
+                  return (
+                    <li key={chat.id} data-open={(open && props.view === "home") || undefined}>
+                      <button
+                        type="button"
+                        className="side-run"
+                        title={`${chat.title}\n${ago(chat.at / 1000, now)}`}
+                        aria-current={open ? "true" : undefined}
+                        onClick={() => props.onChat?.(chat)}
+                      >
+                        <MessageSquare size={15} aria-hidden="true" />
+                        <span>{chat.title}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="side-share"
+                        title="Share its flows"
+                        aria-label={`Share the flows of ${chat.title}`}
+                        onClick={() => props.onShareChat?.(chat)}
+                      >
+                        <Share2 size={14} aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        className="side-remove"
+                        title="Remove"
+                        aria-label={`Remove ${chat.title}`}
+                        disabled={open && props.busy}
+                        onClick={() => props.onRemoveChat?.(chat)}
+                      >
+                        <X size={14} aria-hidden="true" />
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          ))}
         </section>
       ) : (
         <span className="mt-auto" />
       )}
+      <div className="side-foot">
+        {FOOT.map(item)}
       <Tooltip.Root>
         <Tooltip.Trigger
           delay={150}
@@ -187,7 +197,7 @@ export function Rail(props: {
           className="side-status"
           data-ok={connected.anyConnected}
           aria-label={connected.summary}
-          onClick={() => props.onView("settings")}
+          onClick={props.onModels}
         >
           <span className="conn-stack" aria-hidden="true">
             {connected.shown.map((tool) => (
@@ -214,7 +224,7 @@ export function Rail(props: {
           </Tooltip.Positioner>
         </Tooltip.Portal>
       </Tooltip.Root>
-      <Waves />
+      </div>
     </nav>
   );
 }

@@ -328,8 +328,8 @@ async fn claude_plans_a_usable_flow() {
          into a short email.",
     );
     request.skills.clear();
-    request.options.model = "sonnet".into();
-    request.options.effort = "medium".into();
+    request.options.model = "haiku".into();
+    request.options.effort = "low".into();
     let proposal = propose(&request, &claude, &|line| println!("{line}"))
         .await
         .unwrap();
@@ -348,8 +348,8 @@ async fn claude_puts_a_chosen_connector_on_the_step_that_needs_it() {
     );
     request.skills.clear();
     request.connectors = vec![chosen("linear")];
-    request.options.model = "sonnet".into();
-    request.options.effort = "medium".into();
+    request.options.model = "haiku".into();
+    request.options.effort = "low".into();
     let proposal = propose(&request, &claude, &|line| println!("{line}"))
         .await
         .unwrap();

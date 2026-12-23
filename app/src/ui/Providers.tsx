@@ -1,6 +1,6 @@
 import { useEffect, useId, useState, useRef, type ReactNode, type FormEvent } from "react";
 import { api, type InstallKind, type ModelTested, type ProviderStatus } from "../api";
-import { claudeModels } from "../flow/models";
+import { liveClaudeModels } from "../flow/models";
 import type { ClaudeStatus } from "../flow/claude";
 import { installFor } from "../flow/install";
 import {
@@ -40,6 +40,48 @@ export interface CardActions {
   onRemove?: () => Promise<void>;
 }
 
+export function CliCheck({ provider, models }: { provider: string; models: string[] }) {
+  const [model, setModel] = useState("");
+  const [tools, setTools] = useState(true);
+  const [pending, setPending] = useState(false);
+  const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
+  async function verify() {
+    if (!model || pending) return;
+    setPending(true);
+    setResult(null);
+    try {
+      const text = await api.verifyCliModel(provider, model, tools);
+      setResult({ ok: true, text });
+    } catch (error) {
+      setResult({ ok: false, text: String(error) });
+    } finally {
+      setPending(false);
+    }
+  }
+  return (
+    <details>
+      <summary>Model catalog ({models.length})</summary>
+      <div className="row" style={{ flexWrap: "wrap" }}>
+        <select className="field grow" aria-label="Model to test" disabled={pending} value={model}
+          onChange={e => { setModel(e.target.value); setResult(null); }}>
+          <option value="">Choose a model</option>
+          {models.map(name => <option key={name} value={name}>{name}</option>)}
+        </select>
+        <select className="field" aria-label="Test type" disabled={pending} value={tools ? "tools" : "text"}
+          onChange={e => { setTools(e.target.value === "tools"); setResult(null); }}>
+          <option value="tools">Tool request</option>
+          <option value="text">Text reply</option>
+        </select>
+        <button type="button" className="btn btn-small" disabled={!model || pending} onClick={verify}>
+          {pending ? "Testing…" : "Test selected model"}
+        </button>
+      </div>
+      <p className="hint">A test can use quota or incur a charge. Noon sends a sample prompt without your workflow and reuses a passing check for five minutes.</p>
+      {result && <p role="status" className="provider-result" data-good={result.ok}>{result.text}</p>}
+    </details>
+  );
+}
+
 const STATE_ICON = { good: CircleCheck, warn: CircleAlert, idle: CircleDashed } as const;
 
 /** One provider, opened: whether it can be used, and what is missing. */
@@ -64,6 +106,7 @@ export function ProviderCard(props: {
   const [model, setModel] = useState("");
   const [busy, setBusy] = useState<"key" | "address" | "models" | "test" | "signin" | "remove" | null>(null);
   const installKind = installFor(info.id);
+  const guided = info.id === "agy" || info.id === "hermes";
   const [tested, setTested] = useState<ModelTested | string | null>(null);
   const [removing, setRemoving] = useState(false);
 
@@ -130,33 +173,35 @@ export function ProviderCard(props: {
             <>
               {installKind && actions.onInstall && (
                 <div className="provider-field">
-                  <p>Noon could not locate this program. Choose an existing installation or install it here with no terminal.</p>
+                  <p>Noon could not locate this program. Choose an existing installation or {guided ? "open the setup guide" : "install it here with no terminal"}.</p>
                   <div className="row">
                     <button
                       type="button"
                       className="btn btn-small btn-primary"
                       onClick={() => actions.onInstall?.(installKind)}
                     >
-                      <Download size={14} aria-hidden="true" /> Install {info.label}
+                      <Download size={14} aria-hidden="true" /> {guided ? "Set up" : "Install"} {info.label}
                     </button>
                   </div>
                 </div>
               )}
-              <p className={installKind && actions.onInstall ? "hint" : undefined}>
-                {installKind && actions.onInstall ? "Or install" : "Install"} it with{" "}
-                <code className="selectable">{INSTALL[info.id]}</code>
-                {SIGN_IN_NOTE[info.id] ? (
-                  "."
-                ) : (
-                  <>
-                    , then run <code>{SIGN_IN_WITH[info.id]}</code> once in a terminal to sign in.
-                  </>
-                )}
-              </p>
+              {!(guided && actions.onInstall) && (
+                <p className={installKind && actions.onInstall ? "hint" : undefined}>
+                  {installKind && actions.onInstall ? "Or install" : "Install"} it with{" "}
+                  <code className="selectable">{INSTALL[info.id]}</code>
+                  {SIGN_IN_NOTE[info.id] ? (
+                    "."
+                  ) : (
+                    <>
+                      , then run <code>{SIGN_IN_WITH[info.id]}</code> once in a terminal to sign in.
+                    </>
+                  )}
+                </p>
+              )}
               {SIGN_IN_NOTE[info.id] && <p className="hint">{SIGN_IN_NOTE[info.id]}</p>}
             </>
           )}
-          {status?.installed && status.signedIn === false && (
+          {status?.installed && (status.signedIn === false || (guided && status.signedIn == null)) && (
             <>
               {SIGN_IN_NOTE[info.id] ? (
                 <p>
@@ -165,8 +210,7 @@ export function ProviderCard(props: {
                 </p>
               ) : (
                 <p>
-                  Run <code>{SIGN_IN_WITH[info.id]}</code> once in a terminal and sign in. Noon never sees your
-                  password.
+                  Run <code>{SIGN_IN_WITH[info.id]}</code> once in a terminal to configure your account, then refresh to discover models. Noon never sees your password.
                 </p>
               )}
               {installKind && actions.onSignIn && (
@@ -681,19 +725,27 @@ export function Providers(props: {
 
   const request = useRef(0);
   const [lists, setLists] = useState<Record<string, string[]>>({});
+  /** The programs that were asked for their models and gave none. */
+  const [silent, setSilent] = useState<string[]>([]);
+  const [checking, setChecking] = useState(false);
   const load = async () => {
     const id = ++request.current;
+    setChecking(true);
     await api.providerStatus(true).then((found) => {
       if (id !== request.current) return;
       setLists({});
+      setSilent([]);
       for (const cli of found.filter(one => one.installed && one.id !== "claude" && !one.diagnostic || ["ollama", "lmstudio"].includes(one.id))) {
         api.providerCatalog(cli.id).then(models => {
           if (id === request.current) setLists(prev => ({...prev, [cli.id]: models.map(m => m.id)}));
-        }, () => {});
+        }, () => {
+          if (id === request.current) setSilent((all) => [...all, cli.id]);
+        });
       }
       setStatuses(found);
       props.onStatuses?.(found);
     }, say);
+    if (id === request.current) setChecking(false);
   };
   useEffect(() => {
     void load();
@@ -719,20 +771,26 @@ export function Providers(props: {
   const location = (id: string) => {
     const status = statuses?.find(one => one.id === id);
     const chosen = id === "claude" ? settings.claudePath : settings.programPaths?.[id];
-    const models = id === "claude" ? claudeModels().map(one => one.name) : lists[id];
+    const path = status?.location ?? chosen;
+    const models = id === "claude" ? liveClaudeModels().map(one => one.id).filter(name => name && name !== "default") : lists[id];
     return <div className="provider-field">
       <span className="hint">{status?.source ?? (chosen ? "Settings" : "Automatic detection")} {status?.version}</span>
-      <code className="selectable block" style={{overflowWrap:"anywhere"}}>{status?.location ?? chosen}</code>
+      <code className="selectable block" style={{overflowWrap:"anywhere"}}>{path?.includes("\\") ? path.replaceAll("/", "\\") : path}</code>
       {status?.diagnostic && <p className="hint" role="status">{status.diagnostic}</p>}
+      {silent.includes(id) && (
+        <p className="hint" role="status">
+          {providerInfo(id as ProviderId).label} didn’t return a model list. Your saved choice is unchanged.
+        </p>
+      )}
       <div className="row" style={{flexWrap:"wrap"}}>
         {(["folder", "file", "auto", "refresh"] as const).map(what =>
           <button key={what} type="button" className="btn btn-small" onClick={() => void choose(id, what).catch(say)}>
             {{folder:"Choose folder", file:"Choose file", auto:"Detect automatically", refresh:"Refresh"}[what]}
           </button>)}
       </div>
-      {status?.installed && !!models?.length && <details><summary>Model catalog ({models.length})</summary>
-        <p className="hint selectable">{models.join(", ")}</p>
-      </details>}
+      {status?.installed && !!models?.length && (
+        <CliCheck key={id + path + models.join(",")} provider={id} models={models} />
+      )}
     </div>;
   };
 
@@ -809,6 +867,11 @@ export function Providers(props: {
 
   return (
     <>
+      <div className="row">
+        <button type="button" className="btn btn-small" disabled={checking} onClick={() => void load()}>
+          {checking ? "Checking programs…" : "Refresh programs and models"}
+        </button>
+      </div>
       <ProviderList
         statuses={shown ?? null}
         models={{ ...settings.providerModels, ...lists }}

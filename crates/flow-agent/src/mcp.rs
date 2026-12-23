@@ -8,6 +8,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
@@ -412,21 +414,27 @@ impl Pool {
     }
 
     pub async fn call(&self, server: &str, tool: &str, arguments: Value) -> String {
-        let Some((_, found)) = self.servers.iter().find(|(name, _)| name == server) else {
-            return format!("Error: there is no connector {server}");
-        };
-        match found
-            .link
-            .request(
-                "tools/call",
-                json!({ "name": tool, "arguments": arguments }),
-                CALL_TIME,
-            )
-            .await
-        {
+        match self.answer(server, tool, arguments, CALL_TIME).await {
             Ok(result) => text_of(&result),
             Err(e) => format!("Error: {e}"),
         }
+    }
+
+    /// The whole answer of a tool, its pictures included, as the connector gave it.
+    pub async fn answer(
+        &self,
+        server: &str,
+        tool: &str,
+        arguments: Value,
+        time: Duration,
+    ) -> Result<Value, String> {
+        let (_, found) = self
+            .servers
+            .iter()
+            .find(|(name, _)| name == server)
+            .ok_or_else(|| format!("there is no connector {server}"))?;
+        let params = json!({ "name": tool, "arguments": arguments });
+        found.link.request("tools/call", params, time).await
     }
 }
 
@@ -497,6 +505,13 @@ async fn connect(settings: &Value, cwd: &std::path::Path) -> Result<Server, Stri
         }
     }
     Ok(Server { link, tools })
+}
+
+/// The first picture in what a tool answered.
+pub fn picture_of(result: &Value) -> Option<Vec<u8>> {
+    let parts = result["content"].as_array()?;
+    let data = parts.iter().find(|part| part["type"] == "image")?["data"].as_str()?;
+    STANDARD.decode(data).ok()
 }
 
 /// What a tool answered, as text for the model.

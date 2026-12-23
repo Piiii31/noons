@@ -94,25 +94,6 @@ export function setupSteps(input: SetupInput): SetupStep[] {
   ];
 }
 
-/**
- * Whether the New page shows the card that connects a model. A new person always sees the choices,
- * even when Claude Code already works, so they know it is not the only way. It goes when a model
- * works and a flow has run, or when they send it away. Until what is ready is known, it waits.
- */
-export function connectShown(o: {
-  hidden: boolean;
-  /** The runs have been read. */
-  known: boolean;
-  /** Claude Code has been looked at. */
-  checked: boolean;
-  modelReady: boolean;
-  ran: boolean;
-  /** A conversation has started: with a model that works, the page is for that. */
-  talking?: boolean;
-}): boolean {
-  return !o.hidden && o.known && o.checked && (!o.modelReady || (!o.ran && !o.talking));
-}
-
 /** How far along, and whether everything that is needed is done. */
 export function setupProgress(steps: SetupStep[]) {
   return {

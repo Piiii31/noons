@@ -137,7 +137,7 @@ describe("a search that fell short", () => {
     const html = shownSearch(true);
     expect(html).toContain("Search again");
     expect(html).toContain("Model that reads what is found");
-    expect(html).toContain("The plan stays as it is");
+    expect(html).toContain("keeps the plan as it is");
   });
 
   test("is not offered when the search went well", () => {

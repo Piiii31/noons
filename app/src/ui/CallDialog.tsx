@@ -62,12 +62,18 @@ export function CallDialog(props: {
 
   return (
     <Dialog
-      title="Call a flow"
+      title={chosen ? `Call ${chosen.flow.meta.name}` : "Call a flow"}
+      icon={Workflow}
+      about={
+        chosen
+          ? chosen.flow.meta.description
+          : "Run a flow you saved as one step. You say what to give it, and what it makes goes on to the next step."
+      }
       onClose={props.onClose}
       actions={
         <>
           {chosen && (
-            <button type="button" className="btn" onClick={() => setChosen(null)}>
+            <button type="button" className="btn mr-auto" onClick={() => setChosen(null)}>
               Back
             </button>
           )}
@@ -83,27 +89,15 @@ export function CallDialog(props: {
       }
     >
       {!chosen ? (
-        <>
-          <p className="hint">
-            Run a flow you saved as one step. You say what to give it, and what it makes goes on to the next
-            step.
-          </p>
-          {saved === null ? (
-            <p className="hint">Looking for your flows…</p>
-          ) : cards.length > 0 ? (
-            <Cards cards={cards} />
-          ) : (
-            <p className="hint">
-              You have no saved flows yet. Build one in the Playground and press Save, and it will be here.
-            </p>
-          )}
-        </>
+        saved === null ? (
+          <p className="hint">Looking for your flows…</p>
+        ) : cards.length > 0 ? (
+          <Cards cards={cards} />
+        ) : (
+          <p>You have no saved flows yet. Build one in the Playground and press Save, and it will be here.</p>
+        )
       ) : (
         <>
-          <p>
-            <strong>{chosen.flow.meta.name}</strong>
-            {chosen.flow.meta.description && <span className="hint block">{chosen.flow.meta.description}</span>}
-          </p>
           {chosen.list.length === 0 ? (
             <p className="hint">It asks for nothing, so it starts as soon as the step is reached.</p>
           ) : (

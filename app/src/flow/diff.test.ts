@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { diffFlows } from "./diff";
+import { diffFlows, overwritten } from "./diff";
 import type { Flow, FlowNode, Graph } from "./types";
 
 const agent = (id: string, over: Partial<Extract<FlowNode, { type: "agent" }>> = {}): FlowNode => ({
@@ -102,5 +102,13 @@ describe("what a change would do", () => {
     });
     const diff = diffFlows(base, after);
     expect([diff.allows, diff.asks, diff.empty]).toEqual([["Read"], ["Topic"], false]);
+  });
+
+  it("names the steps edited since the change was asked for that it would write over", () => {
+    const edited = flow([agent("write", { model: "opus" }), agent("check"), agent("mine")]);
+    const suggested = flow([agent("write", { model: "sonnet" }), agent("check", { prompt: "look twice" })]);
+    const lost = overwritten(diffFlows(base, edited), diffFlows(edited, suggested));
+    expect(lost).toEqual(["mine", "write"]);
+    expect(overwritten(diffFlows(base, base), diffFlows(base, suggested))).toEqual([]);
   });
 });

@@ -17,7 +17,15 @@ export interface SkillRef {
 }
 
 /** A public program from GitHub, pinned to one commit. */
+export interface ReleaseAsset {
+  tag: string;
+  asset: string;
+  sha256: string;
+  bytes: number;
+}
+
 export interface ToolRef {
+  release?: ReleaseAsset;
   name: string;
   repo: string;
   /** The whole commit, never a branch name. */
@@ -57,6 +65,7 @@ export interface StepStyle {
 }
 
 export interface Meta {
+  bindings?: Record<string, {card?: string; skills?: string[]; programs?: string[]; reason?: string}>;
   flowagent: number;
   name: string;
   description: string;
@@ -111,6 +120,8 @@ export interface Zone {
 export type StepMode = "safe" | "plan" | "auto";
 
 export interface AgentNode {
+  routing?: "auto" | "locked";
+  preset?: "search" | "research" | "code" | "files";
   id: string;
   type: "agent";
   prompt: string;
@@ -126,8 +137,9 @@ export interface AgentNode {
   manage?: boolean;
   /** What must be so when the step is done. It fails when it is not. */
   check?: string;
-  /** What is done when the step fails: tries again, then another model, then a flow of the file. */
-  on_fail?: { retry?: number; model?: string; flow?: string };
+  /** What is done when the step fails: tries again, then another model, then a flow of the file.
+   *  With `leave_out`, the flow goes on without it when all of that failed. */
+  on_fail?: { retry?: number; model?: string; flow?: string; leave_out?: boolean };
   skills?: string[];
   mcp?: string[];
   /** Programs from GitHub the flow carries, by name. */
@@ -166,6 +178,8 @@ export interface DebateNode {
   stop: "agreement" | "rounds";
   prompt?: string;
   judge_model?: string;
+  /** A debater whose model fails is left out, and the others go on. */
+  leave_out?: boolean;
 }
 
 export interface MergeNode {

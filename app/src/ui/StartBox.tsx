@@ -4,13 +4,15 @@
 import { useState } from "react";
 import type { McpServer } from "../flow/types";
 import { ConnectorChips } from "./ConnectorChips";
-import { Sparkles } from "./icons";
+import { Plus, Sparkles } from "./icons";
 
 export function StartBox(props: {
   folder: string;
   /** The connectors an empty flow already has. */
   servers: McpServer[];
   onBuild: (description: string, connectors: McpServer[]) => void;
+  /** Opens the list of steps, to start by hand. */
+  onAdd: () => void;
   onOpen: () => void;
 }) {
   const [description, setDescription] = useState("");
@@ -20,7 +22,7 @@ export function StartBox(props: {
   return (
     <div className="empty">
       <div className="start-box">
-        <h2>What should your flow do?</h2>
+        <h2>Describe your flow</h2>
         <textarea
           className="field"
           aria-label="What should your flow do?"
@@ -40,11 +42,14 @@ export function StartBox(props: {
           <button type="button" className="btn btn-primary" disabled={!description.trim()} onClick={build}>
             <Sparkles size={16} aria-hidden="true" /> Build it with AI
           </button>
-          <button type="button" className="btn" onClick={props.onOpen}>
+          <button type="button" className="btn" onClick={props.onAdd}>
+            <Plus size={16} aria-hidden="true" /> Add first step
+          </button>
+          <button type="button" className="btn btn-quiet" onClick={props.onOpen}>
             Open a flow file
           </button>
         </div>
-        <p>Or add a step from the list and press its + for the next one. A flow file can be dropped here.</p>
+        <p>A flow file can also be dropped here.</p>
       </div>
     </div>
   );

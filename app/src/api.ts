@@ -15,6 +15,7 @@ import { readable } from "./flow/form";
 import type { ModelInfo } from "./flow/modelSearch";
 import type { N8nDraft, N8nReading } from "./flow/n8n";
 import type { Settings } from "./flow/settings";
+import type { Known } from "./flow/sources";
 import type { Flow, InputKind, McpServer, SkillRef, StepStyle, ToolRef } from "./flow/types";
 
 export interface Description {
@@ -40,7 +41,7 @@ export interface Description {
   browser: string[];
   /** Programs from GitHub the flow carries. */
   tools: ToolInfo[];
-  /** What a run would do without, such as a web search with no key. */
+  /** What a run would do without, such as a web search with nothing to search with. */
   notes?: string[];
 }
 
@@ -138,6 +139,8 @@ export interface StepSkills {
 }
 
 export interface PlanView {
+  revision?: number;
+  assignments?: Assignment[];
   summary: string;
   flow: Flow;
   description: Description;
@@ -252,6 +255,12 @@ export interface RunRecord {
     session?: string;
     /** Set on a step that was stopped by a limit; the run can go on from there. */
     limit?: { resets_at: number | null; reason: string };
+    /** The model its latest call was made with, when one was named. */
+    model?: string | null;
+    /** When it began and ended, in milliseconds. Left out of runs kept before this was. */
+    activity?: { at: number; label: string }[];
+    started_ms?: number;
+    ended_ms?: number;
   }[];
   source: string | null;
   /** The flow as it ran. Missing in the list, and in runs kept before it was. */
@@ -386,7 +395,7 @@ export interface ProviderStatus {
 export type { ModelInfo };
 
 /** A program Noon can put on this computer for the person. */
-export type InstallKind = "claude" | "node" | "gemini" | "codex" | "ollama";
+export type InstallKind = "claude" | "node" | "gemini" | "codex" | "hermes" | "agy" | "ollama";
 
 /** What installing one would do, shown before it is done. */
 export interface InstallPlan {
@@ -521,7 +530,7 @@ export interface Pack {
 export interface StartReport {
   id: string;
   title: string;
-  state: "checking" | "ok" | "warn" | "fail";
+  state: "checking" | "ok" | "info" | "warn" | "fail";
   words: string;
 }
 
@@ -565,7 +574,47 @@ export interface ReadingChoices {
   models: { value: string; name: string }[];
 }
 
+export interface Assignment {
+  reason?: string | null;
+  target: string;
+  step: string;
+  kind: "choice" | "model" | "skill" | "program" | "setup" | "custom" | "card" | "connector";
+  id: string;
+  revision: string;
+  detail: string;
+  pending: boolean;
+}
+export interface FlowReview { flow: Flow; assignments: Assignment[] }
+
+export type ReachPart = "obscura" | "driver";
+
+export interface ReachState {
+  parts: { part: ReachPart; name: string; ready: boolean; /** What has to be there first. */ needs: string | null }[];
+  /** Whether Freefall is installed. `null` where Noon does not work with it: anywhere but on Windows. */
+  freefall: boolean | null;
+  /** Whether this computer lets Noon work in its apps. Only a Mac asks the person about that. */
+  allowed: boolean;
+}
+
+/** Something the person said yes to in a chat. */
+export interface Allowed {
+  key: string;
+  says: string;
+}
+
+/** A site the person signed in to for Noon's browser, for the work in one folder. */
+export interface SignIn {
+  id: string;
+  site: string;
+  folder: string;
+  at: string;
+}
+
 export const api = {
+  reviewAssignments: (file: string, folder: string, base?: Flow) =>
+    invoke<FlowReview>("review_assignments", { file, folder, base: base ?? null }),
+  installAssignment: (file: string, folder: string, selected: Assignment, base?: Flow) =>
+    invoke<void>("install_assignment", { file, folder, selected, base: base ?? null }),
   defaultFolder: () => invoke<string>("default_folder"),
   /** Opens Windows voice typing, which writes into the box that has the cursor. */
   voiceTyping: () => invoke<void>("voice_typing"),
@@ -575,7 +624,7 @@ export const api = {
   /** What reads skills now, with `chosen` empty for Noon to pick. No model is called. */
   skillReaderNow: (chosen: string) => invoke<ReaderNow>("skill_reader_now", { chosen }),
   /** What Claude Code says it offers, empty when it cannot be asked. No model is called. */
-  claudeModels: () => invoke<ClaudeModel[]>("claude_models"),
+  claudeModels: (refresh = false) => invoke<ClaudeModel[]>("claude_models", { refresh }),
   /** Asks Claude Code what it offers. No model is called. */
   readingModels: () => invoke<ReadingChoices>("reading_models"),
   /** Whether the token saver is downloaded and can run. */
@@ -584,6 +633,22 @@ export const api = {
   saverPrepare: () => invoke<void>("saver_prepare"),
   /** Deletes the token saver and what it learned. */
   saverRemove: () => invoke<void>("saver_remove"),
+  /** The browsers Noon reads the web with. */
+  reachState: () => invoke<ReachState>("reach_state"),
+  /** Opens the page of a Mac's settings where the person lets Noon work in apps. */
+  reachAskToAllow: () => invoke<void>("reach_ask_to_allow"),
+  /** Adds one of them; `installStop` stops it. */
+  reachAdd: (part: ReachPart) => invoke<void>("reach_add", { part }),
+  reachRemove: (part: ReachPart) => invoke<void>("reach_remove", { part }),
+  /** How much is downloaded, in percent. */
+  onReachProgress: (handle: (percent: number) => void) => listen<number>("reach", (event) => handle(event.payload)),
+  /** The pages read and found in a chat. */
+  chatSources: (chat: string) => invoke<Known[]>("chat_sources", { chat }),
+  /** What a chat may do without asking again. */
+  chatAllows: (chat: string) => invoke<Allowed[]>("chat_allows", { chat }),
+  chatTakeBack: (key: string) => invoke<void>("chat_take_back", { key }),
+  reachSignIns: () => invoke<SignIn[]>("reach_sign_ins"),
+  reachForgetSignIn: (id: string) => invoke<void>("reach_forget_sign_in", { id }),
   findStepSkills: (flow: Flow, folder: string, needs: SkillNeed[], userSettings: boolean) =>
     invoke<StepSkills>("find_step_skills", { flow, folder, needs, userSettings }),
   examples: () => invoke<Example[]>("examples"),
@@ -673,10 +738,6 @@ export const api = {
   publishFlow: (flow: Flow, folder: string, isPublic: boolean) =>
     invoke<Published>("github_publish", { flow, folder, public: isPublic }),
   openTokenPage: () => invoke<void>("open_token_page"),
-  /** Whether a Tavily key for searching the web is saved. The key never comes back. */
-  searchKeySaved: () => invoke<boolean>("search_key_state"),
-  searchKeySave: (key: string | null) => invoke<void>("search_key_save", { key }),
-  openSearchKeyPage: () => invoke<void>("open_search_key_page"),
   /** Saves the flow of an approved plan that no card asked about. */
   chatApprovePlan: (folder: string, file: string) => invoke<string>("chat_approve_plan", { folder, file }),
   openGithubLink: (url: string) => invoke<void>("open_github_link", { url }),
@@ -721,12 +782,14 @@ export const api = {
   createSearchAgain: (model: string | null) => invoke<PlanView>("create_search_again", { model }),
   /** The window names skills by id only; Rust knows where they come from. */
   createApprove: (
+    revision: number,
     picks: { step: string; id: string }[],
     toolPicks: { step: string; id: string }[],
     allowRisky: boolean,
     allowUnusual: boolean,
   ) =>
     invoke<{ flow: Flow; notes: string[] }>("create_approve", {
+      revision,
       picks,
       toolPicks,
       allowRisky,
@@ -777,9 +840,15 @@ export const api = {
   /** The address made ready to keep, or what is wrong with it. */
   providerAddressCheck: (provider: string, address: string) =>
     invoke<string>("provider_address_check", { provider, address }),
+  importRoutes: (cards: import("./flow/types").AgentNode[], tools: boolean) =>
+    invoke<({ current: string; reason: string; replacement: string | null; effort: string | null } | null)[]>("import_routes", {
+      cards: cards.map(({ id: _id, type: _type, ...agent }) => agent), tools,
+    }),
   providerModels: (provider: string) => invoke<string[]>("provider_models", { provider }),
   /** The models of a provider with their prices, free or paid, and whether they take tools. */
   providerCatalog: (provider: string) => invoke<ModelInfo[]>("provider_catalog", { provider }),
+  verifyCliModel: (provider: string, model: string, tools: boolean) =>
+    invoke<string>("verify_cli_model", { provider, model, tools }),
   providerTest: (provider: string, model: string) =>
     invoke<ModelTested>("provider_test", { provider, model }),
   /** Looks a tool up in the official registry. Only the typed words leave. */
@@ -818,6 +887,11 @@ export const api = {
   /** Sends a suggested flow back with what the person wants changed. False when it cannot. */
   chatRevise: (id: string, words: string) => invoke<boolean>("chat_revise", { id, words }),
   chatStop: () => invoke<boolean>("chat_stop"),
+  /** Shows Noon's own card over other programs. False where the system's notification is to do it. */
+  cardShow: (notice: { title: string; text: string }) =>
+    invoke<boolean>("card_show", { notice: { title: notice.title, text: notice.text } }),
+  /** The card was pressed, to see what it was about. */
+  onCard: (handle: () => void) => listen("card", handle),
   /** Forgets what Noon kept of chats the person removed. */
   chatForget: (chats: string[]) => invoke<void>("chat_forget", { chats }),
   /** The flows a chat wrote or ran that there is to share. */

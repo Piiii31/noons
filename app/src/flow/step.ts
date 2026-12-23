@@ -1,7 +1,7 @@
 // What a step's panel and its station on the canvas work out from its settings.
 
 import { money } from "./form";
-import { EFFORT_NAMES, modelName, supportsAuto, validEffort, type Effort } from "./models";
+import { effortWords, modelName, supportsAuto, validEffort } from "./models";
 import type { FlowNode } from "./types";
 
 /** A change of model, taking with it whatever the new one cannot do. */
@@ -43,7 +43,7 @@ export function moreSummary(node: FlowNode): string[] {
   switch (node.type) {
     case "agent":
       return [
-        node.effort ? `thinking ${EFFORT_NAMES[node.effort as Effort] ?? node.effort}` : "",
+        effortWords(node.model, node.effort)?.toLowerCase() ?? "",
         node.mode === "auto" ? "Auto" : "",
         node.browser ? "your browser" : "",
         node.budget_usd !== undefined ? `limit ${money(node.budget_usd)}` : "",

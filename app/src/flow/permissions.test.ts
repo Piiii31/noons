@@ -1,9 +1,11 @@
 import { describe, expect, test } from "vitest";
 import {
+  danger,
   groupState,
   groupTools,
   otherTools,
   gained,
+  permissionRows,
   permissionSentence,
   setGroup,
 } from "./permissions";
@@ -68,15 +70,25 @@ test("otherTools is whatever no switch covers", () => {
   ]);
 });
 
+test("each harmful entry says its own harm", () => {
+  expect(danger("Desktop(notepad)")).toBe("can see and control this app");
+  expect(danger("Bash(git log:*)")).toBe("can change files or run commands");
+  expect(danger("Browse")).toBeNull();
+});
+
 describe("permissionSentence", () => {
   test.each([
     [[], "Steps use no tools: they only read and write text."],
     [["Read", "Glob", "Grep"], "Steps may read files."],
     [["Read", "WebSearch"], "Steps may read files and use the web."],
     [["Read", "WebFetch", "Write"], "Steps may read files, use the web and change files."],
-    [["Bash(git log:*)"], "Steps may run commands (only Bash(git log:*))."],
+    [["Bash(git log:*)"], "Steps may run commands (only git log…)."],
     [["Bash(ls)", "Bash"], "Steps may run commands."],
-    [["mcp__github__search"], "Steps may use mcp__github__search."],
+    [["Browse", "Read"], "Steps may read files and open full pages."],
+    [["Browse(shop.example)"], "Steps may open full pages (only shop.example)."],
+    [["mcp__github__search"], "Steps may use search from github."],
+    [["mcp__github", "mcp__drive__*"], "Steps may use everything from github, everything from drive."],
+    [["Read", "Desktop(notepad)"], "Steps may read files and see and control notepad on this computer."],
   ])("%j", (tools, sentence) => {
     expect(permissionSentence(tools)).toBe(sentence);
   });
@@ -84,6 +96,20 @@ describe("permissionSentence", () => {
   test("does not promise no tools when a step can go beyond the list", () => {
     expect(permissionSentence([], true)).toBe("The flow lists no tools.");
     expect(permissionSentence(["Read"], true)).toBe("Steps may read files.");
+  });
+});
+
+describe("the lines a person reads before a flow is opened", () => {
+  test("mark what can do harm, and hide nothing", () => {
+    const rows = permissionRows(["Read", "Bash(git log:*)", "Desktop(notepad)", "mcp__gmail__send", "PowerShell"]);
+    expect(rows.map(({ label, harm }) => [label, harm])).toEqual([
+      ["Read files", false],
+      ["Run commands", true],
+      ["Work in notepad", true],
+      ["Use other tools", true],
+    ]);
+    expect(rows[1].hint).toBe("Only git log…");
+    expect(rows[3].hint).toBe("send from gmail, PowerShell (can change files or run commands)");
   });
 });
 

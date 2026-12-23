@@ -17,12 +17,14 @@ import {
 import type { ChatMode } from "../../flow/chat";
 import { autoHint, chatAuto, chatModel, chatModelGroups } from "../../flow/chatModel";
 import { EFFORT_NAMES, effortsFor, modelName, validEffort } from "../../flow/models";
-import { readsImages } from "../../flow/modelSearch";
+import { readsImages, shortName } from "../../flow/modelSearch";
+import { splitModel } from "../../flow/providers";
 import type { Talk } from "../../useChat";
 import {
   ArrowUp,
   AtSign,
   Check,
+  ChevronDown,
   Cpu,
   FilePen,
   Folder,
@@ -33,6 +35,7 @@ import {
   Paperclip,
   Plus,
   Square,
+  Soundwave,
   SquareSlash,
   Workflow,
   X,
@@ -40,15 +43,17 @@ import {
 } from "../icons";
 import { Menu } from "../kit/Menu";
 import { showToast } from "../kit/toasts";
+import { ModelMark } from "../art";
 import { ModelChooser } from "../pickers";
-import { ModelCatalog, ProviderModels } from "../providerModels";
+import { ModelCatalog, ModelFavorites, ProviderModels } from "../providerModels";
 import type { SkillChoice } from "../Extras";
 import type { CanvasHand } from "./AgentPanel";
+import { ThisComputer, type Place } from "./ThisComputer";
 
 export const MODES: { id: ChatMode; name: string; hint: string; icon: typeof Hand }[] = [
   {
     id: "ask",
-    name: "Manual",
+    name: "Ask me first",
     hint: "Reads this folder on its own. Asks before it changes anything or looks outside it.",
     icon: Hand,
   },
@@ -60,11 +65,11 @@ export const MODES: { id: ChatMode; name: string; hint: string; icon: typeof Han
   },
   {
     id: "plan",
-    name: "Plan mode",
+    name: "Plan first",
     hint: "Looks around and proposes a plan. Changes nothing until you approve it.",
     icon: ListTodo,
   },
-  { id: "auto", name: "Auto", hint: "", icon: Zap },
+  { id: "auto", name: "Approve for me", hint: "", icon: Zap },
 ];
 
 /** A line of the "/" or "@" list. */
@@ -81,10 +86,15 @@ interface Props {
   defaultModel: string;
   canvas?: CanvasHand;
   skills: SkillChoice[];
+  place: Place;
   /** Turns Remote Control on (after asking) or off. */
   onRemote: () => void;
   onNew: () => void;
 }
+
+const VOICE = "Voice typing (Win+H). Windows turns your speech into text.";
+/** The rest of the starred models are in the window with all of them. */
+const MOST_FAVORITES = 7;
 
 /** How full the conversation is. */
 function Ring({ used, window }: { used: number; window: number | null }) {
@@ -113,7 +123,7 @@ const appended = (text: string, addition: string) =>
   text && !/\s$/.test(text) ? `${text} ${addition}` : `${text}${addition}`;
 
 /** The box to write in, and what goes with the message. */
-export function Composer({ talk, folder, defaultModel, canvas, skills, onRemote, onNew }: Props) {
+export function Composer({ talk, folder, defaultModel, canvas, skills, place, onRemote, onNew }: Props) {
   const { chat, options, draft } = talk;
   const box = useRef<HTMLTextAreaElement>(null);
   const [caret, setCaret] = useState(0);
@@ -126,6 +136,7 @@ export function Composer({ talk, folder, defaultModel, canvas, skills, onRemote,
   const [files, setFiles] = useState<{ dir: string; entries: Entry[] } | null>(null);
   const found = useContext(ProviderModels);
   const catalogs = useContext(ModelCatalog);
+  const favorites = useContext(ModelFavorites).list;
   /** The window the model is chosen in is open. */
   const [choosing, setChoosing] = useState(false);
 
@@ -134,7 +145,15 @@ export function Composer({ talk, folder, defaultModel, canvas, skills, onRemote,
   const auto = chatAuto(model);
   const mode = options.mode === "auto" && !auto ? "ask" : options.mode;
   const current = MODES.find((each) => each.id === mode)!;
-  const ModeIcon = current.icon;
+  const levels = effortsFor(model);
+  const effort = validEffort(model, options.effort);
+  /** A provider's own name for a model, where its list was fetched, is shorter than the id. */
+  const nameOf = (id: string) => {
+    const { provider, model: name } = splitModel(id);
+    const one = catalogs[provider]?.find((each) => each.id === name);
+    return one ? shortName(one) : modelName(id);
+  };
+  const voice = voiceTypingHere(navigator.userAgent);
   /** Pictures in the message that the chosen model is known not to see. */
   const unseen = readsImages(model, catalogs) === false ? picturesIn(draft) : [];
   /** What a mode means for this model: Auto is Claude Code's check or Noon's own. */
@@ -205,14 +224,14 @@ export function Composer({ talk, folder, defaultModel, canvas, skills, onRemote,
         setChoosing(true);
       },
     },
-    ...effortsFor(model).map((effort): Choice => ({
-      id: `effort:${effort}`,
-      section: "Thinking",
-      label: EFFORT_NAMES[effort],
-      words: "effort",
-      checked: validEffort(model, options.effort) === effort,
+    ...levels.map((level): Choice => ({
+      id: `effort:${level}`,
+      section: "Effort",
+      label: EFFORT_NAMES[level],
+      words: "effort thinking",
+      checked: effort === level,
       run: (rest) => {
-        talk.change({ effort });
+        talk.change({ effort: level });
         write(rest);
       },
     })),
@@ -436,66 +455,15 @@ export function Composer({ talk, folder, defaultModel, canvas, skills, onRemote,
         </p>
       )}
 
-      <div className="agent-box">
-        <textarea
-          ref={box}
-          aria-label={`Message to ${who.name}`}
-          aria-controls={kind ? "agent-choices" : undefined}
-          aria-activedescendant={kind && listed.length ? `agent-choice-${chosen}` : undefined}
-          placeholder={
-            chat.busy
-              ? `Write the next message. It is sent when ${who.name} is done.`
-              : `Ask ${who.name}… / for commands, @ for files`
-          }
-          rows={2}
-          value={draft}
-          onChange={(e) => {
-            talk.setDraft(e.target.value);
-            setCaret(e.target.selectionStart);
-            setOpened(false);
-          }}
-          onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
-          onBlur={(e) => {
-            if (!e.currentTarget.closest(".agent-composer")?.contains(e.relatedTarget)) setOpened(false);
-          }}
-          onKeyDown={keys}
-        />
-        <div className="agent-foot">
-          <Menu
-            trigger={
-              <button type="button" className="foot-btn" aria-label="Add to the message" title="Add to the message">
-                <Plus size={17} aria-hidden="true" />
-              </button>
-            }
-            entries={[
-              { label: "Mention a file", icon: <AtSign size={16} />, run: () => write(appended(draft, "@")) },
-              { label: "Attach a file…", icon: <Paperclip size={16} />, run: () => attach(draft) },
-              ...(who.byClaude
-                ? [
-                    {
-                      label: options.browser ? "Stop using my Chrome" : "Use my Chrome",
-                      icon: <Globe size={16} />,
-                      run: () => talk.change({ browser: !options.browser }),
-                    },
-                  ]
-                : []),
-            ]}
+      <div>
+        <div className="agent-strip" role="group" aria-label="What the chat works with">
+          <ThisComputer
+            place={place}
+            chat={chat.chat}
+            chrome={who.byClaude ? options.browser : null}
+            onChrome={(browser) => talk.change({ browser })}
           />
-          <button
-            type="button"
-            className="foot-btn"
-            aria-label="Show command menu (/)"
-            title="Show command menu (/)"
-            aria-expanded={opened}
-            onClick={() => {
-              setOpened(!opened);
-              box.current?.focus();
-            }}
-          >
-            <SquareSlash size={17} aria-hidden="true" />
-          </button>
-          {chat.used > 0 && <Ring used={chat.used} window={chat.window} />}
-          <span className="foot-line" aria-hidden="true" />
+          {!canvas && place.folderMenu}
           {canvas &&
             (withFlow ? (
               <span
@@ -516,71 +484,144 @@ export function Composer({ talk, folder, defaultModel, canvas, skills, onRemote,
                 <Plus size={13} aria-hidden="true" /> <span>Add the flow</span>
               </button>
             ))}
-          <span className="grow" />
-          {who.byClaude && options.browser && (
-            <span className="foot-note" title="Claude may use your Chrome. It asks before each thing it does there.">
-              <Globe size={14} aria-hidden="true" />
-              <span className="sr-only">Claude may use your Chrome</span>
-            </span>
-          )}
-          <button
-            type="button"
-            className="foot-mode foot-model"
-            aria-label={`Model: ${modelName(model)}`}
-            aria-haspopup="dialog"
-            title={`${who.name}: ${modelName(model)}. Switch to another model.`}
-            onClick={() => setChoosing(true)}
-          >
-            <Cpu size={15} aria-hidden="true" />
-            <span>{modelName(model)}</span>
-          </button>
-          <Menu
-            trigger={
+        </div>
+        <div className="agent-box">
+          <textarea
+            ref={box}
+            aria-label={`Message to ${who.name}`}
+            aria-controls={kind ? "agent-choices" : undefined}
+            aria-activedescendant={kind && listed.length ? `agent-choice-${chosen}` : undefined}
+            placeholder={
+              chat.busy
+                ? `Write the next message. It is sent when ${who.name} is done.`
+                : canvas
+                  ? "Ask Noon to change this flow…"
+                  : "Do anything"
+            }
+            rows={2}
+            value={draft}
+            onChange={(e) => {
+              talk.setDraft(e.target.value);
+              setCaret(e.target.selectionStart);
+              setOpened(false);
+            }}
+            onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
+            onBlur={(e) => {
+              if (!e.currentTarget.closest(".agent-composer")?.contains(e.relatedTarget)) setOpened(false);
+            }}
+            onKeyDown={keys}
+          />
+          <div className="agent-foot">
+            <Menu
+              trigger={
+                <button type="button" className="foot-btn" aria-label="Add to the message" title="Add to the message">
+                  <Plus size={17} aria-hidden="true" />
+                </button>
+              }
+              entries={[
+                { label: "Mention a file", icon: <AtSign size={16} />, run: () => write(appended(draft, "@")) },
+                { label: "Attach a file…", icon: <Paperclip size={16} />, run: () => attach(draft) },
+                {
+                  label: "Commands…",
+                  keys: "/",
+                  icon: <SquareSlash size={16} />,
+                  run: () => {
+                    write(draft);
+                    setOpened(true);
+                  },
+                },
+              ]}
+            />
+            <Menu
+              trigger={
+                <button
+                  type="button"
+                  className="foot-mode"
+                  aria-label={`Mode: ${current.name}`}
+                  title={`${hintOf(current)} Shift+Tab changes it.`}
+                >
+                  <span>{current.name}</span>
+                  <ChevronDown size={13} aria-hidden="true" />
+                </button>
+              }
+              entries={MODES.map((each) => ({
+                label: each.name,
+                hint: hintOf(each),
+                icon: each.id === mode ? <Check size={16} /> : <each.icon size={16} />,
+                disabled: each.id === "auto" && !auto,
+                run: () => talk.change({ mode: each.id }),
+              }))}
+            />
+            <span className="grow" />
+            {who.byClaude && options.browser && (
+              <span className="foot-note" title="Claude may use your Chrome. It asks before each thing it does there.">
+                <Globe size={14} aria-hidden="true" />
+                <span className="sr-only">Claude may use your Chrome</span>
+              </span>
+            )}
+            {chat.used > 0 && <Ring used={chat.used} window={chat.window} />}
+            <Menu
+              trigger={
+                <button
+                  type="button"
+                  className="foot-mode foot-model"
+                  aria-label={`Model: ${nameOf(model)}${levels.length ? `, effort: ${effort ? EFFORT_NAMES[effort] : "Default"}` : ""}`}
+                  title={`${who.name}: ${nameOf(model)}. Change the model or how hard it thinks.`}
+                >
+                  <span>{nameOf(model)}</span>
+                  {levels.length > 0 && <span className="foot-effort">{effort ? EFFORT_NAMES[effort] : "Default"}</span>}
+                  <ChevronDown size={13} aria-hidden="true" />
+                </button>
+              }
+              entries={[
+                ...(levels.length
+                  ? [
+                      { id: "effort", label: "Effort", head: true, run: () => {} },
+                      ...[undefined, ...levels].map((level) => ({
+                        id: `effort:${level ?? ""}`,
+                        label: level ? EFFORT_NAMES[level] : "Default",
+                        icon: effort === level ? <Check size={16} /> : undefined,
+                        run: () => talk.change({ effort: level ?? "" }),
+                      })),
+                      null,
+                    ]
+                  : []),
+                { id: "model", label: "Model", head: true, run: () => {} },
+                ...[...new Set([model, ...favorites])].slice(0, MOST_FAVORITES).map((each) => ({
+                  id: each,
+                  label: nameOf(each),
+                  icon: each === model ? <Check size={16} /> : <ModelMark model={each} />,
+                  run: () => talk.change({ model: each }),
+                })),
+                { label: "All models…", icon: <Cpu size={16} />, run: () => setChoosing(true) },
+              ]}
+            />
+            {voice && (draft.trim() || chat.busy) && (
+              <button type="button" className="foot-btn" aria-label="Voice typing" title={VOICE} onClick={speak}>
+                <Mic size={17} aria-hidden="true" />
+              </button>
+            )}
+            {chat.busy && !draft.trim() ? (
+              <button type="button" className="foot-send" data-stop aria-label="Stop" title="Stop (Esc)" onClick={talk.stop}>
+                <Square size={13} aria-hidden="true" />
+              </button>
+            ) : voice && !draft.trim() ? (
+              <button type="button" className="foot-send" aria-label="Voice typing" title={VOICE} onClick={speak}>
+                <Soundwave size={18} aria-hidden="true" />
+              </button>
+            ) : (
               <button
                 type="button"
-                className="foot-mode"
-                aria-label={`Mode: ${current.name}`}
-                title={`${hintOf(current)} Shift+Tab changes it.`}
+                className="foot-send"
+                aria-label={chat.busy ? `Send when ${who.name} is done` : "Send"}
+                title={chat.busy ? `Send when ${who.name} is done` : "Send (Enter)"}
+                disabled={!draft.trim() || !folder}
+                onClick={send}
               >
-                <ModeIcon size={15} aria-hidden="true" />
-                <span>{current.name}</span>
+                <ArrowUp size={17} aria-hidden="true" />
               </button>
-            }
-            entries={MODES.map((each) => ({
-              label: each.name,
-              hint: hintOf(each),
-              icon: each.id === mode ? <Check size={16} /> : <each.icon size={16} />,
-              disabled: each.id === "auto" && !auto,
-              run: () => talk.change({ mode: each.id }),
-            }))}
-          />
-          {voiceTypingHere(navigator.userAgent) && (
-            <button
-              type="button"
-              className="foot-btn"
-              aria-label="Voice typing"
-              title="Voice typing (Win+H). Windows turns your speech into text."
-              onClick={speak}
-            >
-              <Mic size={16} aria-hidden="true" />
-            </button>
-          )}
-          {chat.busy && !draft.trim() ? (
-            <button type="button" className="foot-send" data-stop aria-label="Stop" title="Stop (Esc)" onClick={talk.stop}>
-              <Square size={13} aria-hidden="true" />
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="foot-send"
-              aria-label={chat.busy ? `Send when ${who.name} is done` : "Send"}
-              title={chat.busy ? `Send when ${who.name} is done` : "Send (Enter)"}
-              disabled={!draft.trim() || !folder}
-              onClick={send}
-            >
-              <ArrowUp size={17} aria-hidden="true" />
-            </button>
-          )}
+            )}
+          </div>
         </div>
       </div>
       {choosing && (

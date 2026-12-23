@@ -26,6 +26,7 @@ use crate::connectors::ConnectorNote;
 use crate::create::{model_menu, shown_file, ProviderNote};
 use crate::files::editable;
 use crate::library::{Library, SavedFlow};
+use crate::resting::Resting;
 use crate::rights::said;
 use crate::skills::available_skills;
 use crate::takeover::{next_of, normal};
@@ -69,11 +70,11 @@ approving it saves it, so do not write the steps out a second time in words.";
 fn mode_now(mode: ChatMode) -> &'static str {
     match mode {
         ChatMode::Plan => {
-            "Noon's mode now: Plan. Look and plan only: change nothing until the person approves \
+            "Noon's mode now: Plan first. Look and plan only: change nothing until the person approves \
              the plan."
         }
         ChatMode::Ask => {
-            "Noon's mode now: Manual. Plan mode is off. You may make changes: call the tool, and Noon \
+            "Noon's mode now: Ask me first. Plan mode is off. You may make changes: call the tool, and Noon \
              asks the person before each one."
         }
         ChatMode::Edits => {
@@ -81,7 +82,7 @@ fn mode_now(mode: ChatMode) -> &'static str {
              go ahead, and Noon asks before the rest."
         }
         ChatMode::Auto => {
-            "Noon's mode now: Auto. Plan mode is off. Do the job without asking first: you are \
+            "Noon's mode now: Approve for me. Plan mode is off. Do the job without asking first: you are \
              stopped where a yes is needed."
         }
     }
@@ -112,8 +113,21 @@ it, and do not do again what is done already.";
 pub trait Standby: Send + Sync {
     /// The models that could, the best first.
     fn others(&self) -> impl Future<Output = Vec<Candidate>> + Send;
+    /// A production standby verifies the exact route before transferring context.
+    fn check(
+        &self,
+        _one: &Candidate,
+        _tools: bool,
+        _approved: bool,
+    ) -> impl Future<Output = Result<(), String>> + Send {
+        std::future::ready(Ok(()))
+    }
     /// The same in fewer words, by `model`. `None` when that cannot be had.
     fn shorter(&self, model: &str, text: &str) -> impl Future<Output = Option<String>> + Send;
+    /// Whether one that costs nothing more takes over without the person being asked.
+    fn by_itself(&self) -> bool {
+        true
+    }
 }
 
 /// Nobody: a model that fails, fails.
@@ -214,6 +228,10 @@ pub enum ChatUpdate {
     Doing {
         text: String,
     },
+    /// The model could not go on, and another is being looked for.
+    Looking {
+        text: String,
+    },
     /// Claude waits for [`Chat::answer`].
     Ask {
         id: String,
@@ -293,6 +311,8 @@ pub struct Chat {
     questions: Questions,
     /// What happened in each chat, for a model that takes over.
     logs: Logs,
+    /// Models at their limit, as this chat and the flows have found them.
+    resting: Resting,
 }
 
 /// A question the app itself puts to the person, about a tool a model called.
@@ -315,6 +335,8 @@ const MOST_DOING: usize = 200;
 
 /// The tool that searches the web.
 const SEARCH: &str = "WebSearch";
+const EDITS_KEY: &str = "chat:edits";
+const SEARCH_KEY: &str = "chat:search";
 
 #[derive(Default)]
 struct State {
@@ -335,8 +357,6 @@ struct State {
     lives: u64,
     /// What the running turn has said and done that is not yet in the log.
     so_far: SoFar,
-    /// Models at their limit, and when it lifts, in Unix seconds.
-    limited: HashMap<String, u64>,
     /// The models the person let take over when they were asked, with the chat it was
     /// said in.
     let_in: HashSet<(String, String)>,
@@ -348,6 +368,8 @@ struct SoFar {
     chat: String,
     /// The model that has the turn is run by Noon's own agent.
     by_noon: bool,
+    /// The person asked for a plan first.
+    planning: bool,
     answer: String,
     /// The tools that have not ended.
     doing: Vec<Doing>,
@@ -404,7 +426,24 @@ impl Talk {
     }
 }
 
+pub(crate) fn question_keys(input: &Value) -> Option<Vec<String>> {
+    let rows = input.get("questions")?.as_array()?;
+    if !(1..=6).contains(&rows.len()) {
+        return None;
+    }
+    let mut keys = Vec::new();
+    for row in rows {
+        let key = row.get("question")?.as_str()?.trim().to_owned();
+        if key.is_empty() || key.len() > 2000 || keys.contains(&key) {
+            return None;
+        }
+        keys.push(key);
+    }
+    Some(keys)
+}
+
 struct Waiting {
+    questions: Option<Vec<String>>,
     tool: String,
     folder: PathBuf,
     reply: oneshot::Sender<Reply>,
@@ -424,6 +463,11 @@ impl Drop for Turn<'_> {
         state.busy = false;
         state.stop = None;
         state.waiting.clear();
+        let tools = state.toolbox.clone();
+        drop(state);
+        if let Some(tools) = tools {
+            tools.ends();
+        }
     }
 }
 
@@ -438,6 +482,12 @@ impl Chat {
             logs: Logs::in_dir(dir),
             ..Self::default()
         }
+    }
+
+    /// One list of the models at their limit, with the flows that run.
+    pub fn sharing(mut self, resting: Resting) -> Self {
+        self.resting = resting;
+        self
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -517,6 +567,9 @@ impl Chat {
                 if continues(&state, &message, &folder) {
                     let chat = state.so_far.chat.clone();
                     let text = message.text.clone();
+                    if let Some(tools) = &message.toolbox {
+                        tools.begins(&chat, &text);
+                    }
                     self.logs.add(&chat, Entry::Said { text });
                     tell(&mut state, &message, &folder);
                     return Ok(());
@@ -538,6 +591,7 @@ impl Chat {
                 .clone();
             state.so_far = SoFar {
                 chat: talk.chat.clone(),
+                planning: message.mode == ChatMode::Plan,
                 ..SoFar::default()
             };
             (talk, Turn(self))
@@ -550,6 +604,9 @@ impl Chat {
         // A chat's first conversation takes the chat's name.
         let mut unnamed = self.logs.read(&talk.chat).is_empty();
         let text = message.text.clone();
+        if let Some(tools) = &message.toolbox {
+            tools.begins(&talk.chat, &text);
+        }
         self.logs.add(&talk.chat, Entry::Said { text });
         let mut model = message.model.clone();
         // Only who holds the conversation can go on in it.
@@ -560,7 +617,7 @@ impl Chat {
         let mut switched = 0;
         let mut summed = false;
         let mut cost_usd = 0.0;
-        let outcome = loop {
+        let outcome = 'turns: loop {
             message.model = model.clone();
             let keeper = Keeper::of(model.as_deref());
             self.lock().so_far.by_noon = keeper == Keeper::Noon;
@@ -577,8 +634,13 @@ impl Chat {
                     let by = normal(model.as_deref());
                     let carried =
                         self.carried(&talk.chat, &message.text, &by, standby, &mut stopped);
+                    // Said after what was written shorter, so that no job is lost in it.
+                    let standing = message.toolbox.as_ref().and_then(|tools| tools.standing());
                     match carried.await {
-                        Ok(carried) => carried,
+                        Ok(carried) => match (carried, standing) {
+                            (Some(told), Some(standing)) => Some(format!("{told}\n\n{standing}")),
+                            (told, standing) => told.or(standing),
+                        },
                         Err(Halted) => break None,
                     }
                 }
@@ -599,6 +661,7 @@ impl Chat {
                 true => 0.0,
                 false => self.lock().talk.as_ref().map_or(0.0, |t| t.spent),
             };
+            let estimated_context = (text.chars().count() as u64).div_ceil(3) + 512;
             let request = ChatRequest {
                 message: text,
                 spent,
@@ -651,44 +714,101 @@ impl Chat {
                 });
                 continue;
             }
-            if why == Trouble::Limit {
+            if matches!(why, Trouble::Limit | Trouble::Gone) {
                 let until = resets_at.unwrap_or_else(|| unix_now() + DEFAULT_WAIT.as_secs());
-                self.lock().limited.insert(from.clone(), until);
+                let detail = outcome
+                    .as_ref()
+                    .map(|r| r.text.clone())
+                    .unwrap_or_else(|e| e.to_string());
+                self.resting.notice(&from, &detail, until);
             }
             if switched == MOST_SWITCHES {
                 break Some(outcome);
             }
+            // Asking what else there is takes a while, so it is said.
+            let happened = match why {
+                Trouble::Limit => "reached its limit",
+                Trouble::Gone => "could not be had",
+                Trouble::Long => "cannot read this much",
+            };
+            let mut name = model_name(&from, &[]);
+            // Claude's own models go by a bare word, which begins a sentence here.
+            if !from.contains(':') {
+                name[..1].make_ascii_uppercase();
+            }
+            sink(ChatUpdate::Looking {
+                text: format!("{name} {happened}. Looking for another model…"),
+            });
             let others = tokio::select! {
                 biased;
                 _ = &mut stopped => break None,
                 others = standby.others() => others,
             };
-            let Some(next) = self.pick(&others, &tried) else {
-                break Some(outcome);
-            };
+            let mut others = others;
+            let had = others
+                .iter()
+                .find(|one| normal(Some(&one.model)) == from)
+                .and_then(crate::takeover::reads);
             let from_name = model_name(&from, &others);
-            let paid = next.pays == Pays::PerUse;
-            // A chat the person gave to this computer does not leave it unasked.
-            let leaves = stays_here(&tried[0]) && next.pays != Pays::Local;
-            if paid || leaves {
-                let question = json!({
-                    "from": from_name, "model": next.model, "name": next.name, "why": why,
-                    "paid": paid, "leaves": leaves,
-                });
-                let said = self.may_take_over(
-                    &talk.chat,
-                    &folder,
-                    &next,
-                    question,
-                    &mut stopped,
-                    &mut sink,
-                );
-                match said.await {
-                    Ok(true) => {}
-                    Ok(false) => break Some(outcome),
-                    Err(Halted) => break None,
-                }
+            others.retain(|one| {
+                (!message.browser || one.provider == Provider::Claude)
+                    && one.tools != Some(false)
+                    && crate::takeover::reads(one).unwrap_or(8000) >= estimated_context
+            });
+            if why == Trouble::Long && had.is_some() {
+                crate::takeover::reads_more(&mut others, had);
             }
+            let mut skipped = tried.clone();
+            let next = loop {
+                let Some(next) = self.pick(&others, &skipped) else {
+                    break 'turns Some(outcome);
+                };
+                if self.resting.until(&next.model, unix_now()).is_some() {
+                    skipped.push(normal(Some(&next.model)));
+                    continue;
+                }
+                let paid = next.pays == Pays::PerUse;
+                // A chat the person gave to this computer does not leave it unasked.
+                let leaves = stays_here(&tried[0]) && next.pays != Pays::Local;
+                if paid || leaves || !standby.by_itself() {
+                    let question = json!({
+                        "from": from_name, "model": next.model, "name": next.name, "why": why,
+                        "paid": paid, "leaves": leaves,
+                    });
+                    let said = self.may_take_over(
+                        &talk.chat,
+                        &folder,
+                        &next,
+                        question,
+                        &mut stopped,
+                        &mut sink,
+                    );
+                    match said.await {
+                        Ok(true) => {}
+                        Ok(false) => break 'turns Some(outcome),
+                        Err(Halted) => break 'turns None,
+                    }
+                }
+                sink(ChatUpdate::Looking {
+                    text: format!("Checking {} before switching…", next.name),
+                });
+                let checked = tokio::select! {
+                    biased;
+                    _=&mut stopped=>break 'turns None,
+                    result=standby.check(&next,true,paid)=>result,
+                };
+                if let Err(reason) = checked {
+                    sink(ChatUpdate::Looking {
+                        text: format!("{} unavailable. {reason}", next.name),
+                    });
+                    skipped.push(normal(Some(&next.model)));
+                    if skipped.len() >= tried.len() + 5 {
+                        break 'turns Some(outcome);
+                    }
+                    continue;
+                }
+                break next;
+            };
             switched += 1;
             tried.push(normal(Some(&next.model)));
             // A model of the same maker goes on where the last one was, and is told not to
@@ -759,6 +879,7 @@ impl Chat {
             };
             state.so_far = SoFar {
                 chat: talk.chat.clone(),
+                planning: message.mode == ChatMode::Plan,
                 ..SoFar::default()
             };
             state.lives += 1;
@@ -932,7 +1053,11 @@ impl Chat {
                 let stopped = std::mem::take(&mut live.stopped);
                 state.busy = false;
                 state.waiting.clear();
+                let tools = state.toolbox.clone();
                 drop(state);
+                if let Some(tools) = tools {
+                    tools.ends();
+                }
                 self.close_log();
                 let cost_usd = self.cost(session, &result);
                 self.kept_by(session, Keeper::Claude);
@@ -1026,7 +1151,8 @@ impl Chat {
 
     /// Which of the others goes on with this message.
     fn pick(&self, others: &[Candidate], tried: &[String]) -> Option<Candidate> {
-        next_of(others, tried, &self.lock().limited, unix_now()).cloned()
+        let now = unix_now();
+        next_of(others, tried, &self.resting.all(now), now).cloned()
     }
 
     /// Whether `next` may take over, when that is for the person to say: asked once in a chat.
@@ -1047,6 +1173,7 @@ impl Chat {
         let (reply, answer) = oneshot::channel();
         let waiting = Waiting {
             tool: SWITCH.into(),
+            questions: None,
             folder: folder.into(),
             reply,
             allows: Vec::new(),
@@ -1249,8 +1376,30 @@ impl Chat {
                     (Some(tools), Some((name, what))) => tools.wants(name, what),
                     _ => Vec::new(),
                 };
+                // A yes to a site or an app holds for all that is harmless there.
+                let covered = allows.is_empty()
+                    && !state.so_far.planning
+                    && call.is_some_and(|(name, _)| crate::reach::DOES.contains(&name));
+                if covered {
+                    let _ = reply.send(Reply::Allow);
+                    return;
+                }
                 let wants = said(&allows);
+                let questions = if matches!(
+                    tool.as_str(),
+                    "AskUserQuestion" | "mcp__noon__ask_user" | "ask_user"
+                ) {
+                    let Some(keys) = question_keys(&input) else {
+                        let _ = reply
+                            .send(Reply::Deny("Provide one to six distinct questions.".into()));
+                        return;
+                    };
+                    Some(keys)
+                } else {
+                    None
+                };
                 let waiting = Waiting {
+                    questions,
                     tool: tool.clone(),
                     folder: folder.into(),
                     reply,
@@ -1291,6 +1440,33 @@ impl Chat {
         }
     }
 
+    /// What the person has said yes to for good in this chat, apart from the flow tools.
+    pub fn allows(&self, chat: &str) -> Vec<Right> {
+        let state = self.lock();
+        if state.talk.as_ref().is_none_or(|talk| talk.chat != chat) {
+            return Vec::new();
+        }
+        let edits = state.edits_allowed.as_ref().map(|folder| Right {
+            key: EDITS_KEY.into(),
+            says: format!("change files in {} without asking", folder.display()),
+        });
+        let search = state.search_allowed.then(|| Right {
+            key: SEARCH_KEY.into(),
+            says: "search the web without asking".into(),
+        });
+        edits.into_iter().chain(search).collect()
+    }
+
+    /// The person takes back one of those.
+    pub fn take_back(&self, key: &str) {
+        let mut state = self.lock();
+        match key {
+            EDITS_KEY => state.edits_allowed = None,
+            SEARCH_KEY => state.search_allowed = false,
+            _ => {}
+        }
+    }
+
     /// Answers a question. `always` also lets later edits in the folder through.
     /// False when nothing was waiting for it.
     pub fn answer(&self, id: &str, allow: bool, always: bool) -> bool {
@@ -1298,6 +1474,10 @@ impl Chat {
         let Some(waiting) = state.waiting.remove(id) else {
             return false;
         };
+        if allow && waiting.questions.is_some() {
+            state.waiting.insert(id.into(), waiting);
+            return false;
+        }
         if allow && always && EDITS.contains(&waiting.tool.as_str()) {
             state.edits_allowed = Some(waiting.folder);
         }
@@ -1310,7 +1490,12 @@ impl Chat {
             tools.allow(&waiting.allows);
             // What could not be saved is written by the model, which is asked about it.
             if let Some(plan) = &waiting.plan {
-                let _ = tools.save_plan(plan);
+                if let Some(Err(why)) = tools.save_plan(plan) {
+                    let _ = waiting.reply.send(Reply::Deny(format!(
+                        "The plan was not saved: {why}. Resolve the problem before running it."
+                    )));
+                    return false;
+                }
             }
         }
         let reply = match allow {
@@ -1328,6 +1513,27 @@ impl Chat {
         let Some(asked) = state.waiting.get(id) else {
             return false;
         };
+        if let Some(keys) = &asked.questions {
+            if words.len() > 32000 {
+                return false;
+            }
+            let Ok(answers) =
+                serde_json::from_str::<std::collections::BTreeMap<String, String>>(words)
+            else {
+                return false;
+            };
+            if keys.len() != answers.len()
+                || !keys
+                    .iter()
+                    .all(|k| answers.get(k).is_some_and(|a| !a.trim().is_empty()))
+            {
+                return false;
+            }
+            return state
+                .waiting
+                .remove(id)
+                .is_some_and(|w| w.reply.send(Reply::Answers(words.into())).is_ok());
+        }
         let back = match (flow_tool(&asked.tool), &asked.plan) {
             (_, Some(_)) => (
                 "The plan was not approved",
@@ -1525,6 +1731,8 @@ fn dressed(
         // Whoever has the tools for flows is told how to manage them.
         if writes_flows {
             parts.push(guidance("conduct").to_string());
+            parts.push(crate::builtin::planning_guide());
+            parts.push("When a user decision materially changes the plan, call Noon ask_user with concise questions, useful options and multiSelect if needed. Wait for the actual answers. Never use a question as permission to install or act. Decide routine implementation choices yourself.".into());
             parts.extend(saved_list(&message.saved_flows));
             // With a flow open, what follows gives the format and the skills itself.
             if file.is_none() {
@@ -1759,9 +1967,22 @@ fn flow_tool(tool: &str) -> Option<&str> {
         "add_trigger",
         "find_skills",
         "find_programs",
+        "research_council",
         "add_skill",
         "add_program",
         "list_models",
+        "browser_search",
+        "browser_navigate",
+        "browser_extract",
+        "browser_screenshot",
+        "browser_interact",
+        "browser_request_login",
+        "browser_close",
+        "desktop_list_windows",
+        "desktop_observe",
+        "desktop_act",
+        "desktop_launch_app",
+        "desktop_task",
     ]
     .contains(&name)
     .then_some(name)
@@ -1786,6 +2007,7 @@ fn flow_entry(tool: &str, summary: &str, input: &Value) -> Option<Entry> {
 /// What one of those tools is about, in a few words: which flow, and given what.
 fn flow_tool_summary(tool: &str, input: &Value) -> String {
     let text = |key: &str| input[key].as_str().map(str::trim).filter(|t| !t.is_empty());
+    let named = || text("name").map_or("something without a name".into(), |n| format!("\"{n}\""));
     match tool {
         "run_flow" | "start_flow" => {
             let name = text("name").unwrap_or("a flow");
@@ -1827,7 +2049,7 @@ fn flow_tool_summary(tool: &str, input: &Value) -> String {
             }
         }
         "propose_mission" | "continue_mission" => text("name").unwrap_or("a mission").into(),
-        "find_skills" | "find_programs" => match &input["needs"] {
+        "find_skills" | "find_programs" | "research_council" => match &input["needs"] {
             Value::Array(needs) => needs
                 .iter()
                 .filter_map(Value::as_str)
@@ -1837,6 +2059,57 @@ fn flow_tool_summary(tool: &str, input: &Value) -> String {
         },
         "add_skill" | "add_program" => text("id").unwrap_or_default().into(),
         "list_models" => text("search").unwrap_or_default().into(),
+        "browser_search" => text("query").unwrap_or_default().into(),
+        "browser_navigate" | "browser_screenshot" | "browser_request_login" => {
+            text("url").unwrap_or_default().into()
+        }
+        // The name is the page's own: with another one nothing is done.
+        "browser_interact" => {
+            let name = named();
+            let given = crate::reach::quoted(text("text").unwrap_or_default(), 80);
+            match text("action").unwrap_or_default() {
+                "open" => format!("open {}", text("url").unwrap_or_default()),
+                "click" => format!("press {name}"),
+                "type" => format!("type {given} in {name}"),
+                "choose" => format!("choose {given} in {name}"),
+                "enter" => format!("press Enter in {name}"),
+                "read" => "read the page".into(),
+                "scroll" => "scroll down".into(),
+                "back" => "go back".into(),
+                "accept" => "accept what the page asks".into(),
+                "dismiss" => "dismiss what the page asks".into(),
+                other => other.into(),
+            }
+        }
+        "browser_extract" => match (text("url"), text("find")) {
+            (Some(url), Some(find)) => format!("{find}, on {url}"),
+            (url, find) => url.or(find).unwrap_or("the page opened last").into(),
+        },
+        "desktop_task" => match (text("app"), text("task")) {
+            (Some(app), Some(task)) => format!("{app}: {task}"),
+            (app, task) => app.or(task).unwrap_or_default().into(),
+        },
+        "desktop_launch_app" if text("url").is_some() => {
+            let page = text("url").unwrap_or_default();
+            format!("{page} in {}", text("app").unwrap_or("a browser"))
+        }
+        "desktop_observe" | "desktop_launch_app" => text("app").unwrap_or_default().into(),
+        // As with a page, the name is the app's own.
+        "desktop_act" => {
+            let name = named();
+            let given = text("text").unwrap_or_default();
+            let words = crate::reach::quoted(given, 80);
+            let does = match text("action").unwrap_or_default() {
+                "click" => format!("press {name}"),
+                "type" => format!("type {words} in {name}"),
+                "add" => format!("add {words} to {name}"),
+                "key" => format!("press {given}"),
+                "scroll" => format!("scroll {name}"),
+                "focus" => format!("go to {name}"),
+                other => other.into(),
+            };
+            format!("{does}, in {}", text("app").unwrap_or("an app"))
+        }
         "set_piece" | "start_piece" => text("id").unwrap_or_default().into(),
         // The name is in the front matter of the file it is given.
         "write_flow" => text("markdown")
@@ -1918,6 +2191,16 @@ mod tests {
         assert_eq!(
             summary(folder, "add_trigger", &new),
             "Read for new files in in"
+        );
+        let list = json!({"app": "pad", "action": "type", "name": "Text", "text": "Milk\nBread"});
+        assert_eq!(
+            summary(folder, "desktop_act", &list),
+            "type \"Milk Bread\" in \"Text\", in pad"
+        );
+        let nameless = json!({"app": "pad", "action": "click", "name": ""});
+        assert_eq!(
+            summary(folder, "desktop_act", &nameless),
+            "press something without a name, in pad"
         );
         // A long value is cut to its first line.
         let long = json!({"name": "A", "inputs": {"x": "a".repeat(100)}});

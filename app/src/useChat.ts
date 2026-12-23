@@ -2,7 +2,7 @@ import { useEffect, useReducer, useRef, useState } from "react";
 import { api, type ChatMessage } from "./api";
 import { sameFlow } from "./flow/agent";
 import { GO_AHEAD } from "./flow/approve";
-import { chatReducer, EMPTY_CHAT, type About, type ChatMode } from "./flow/chat";
+import { chatReducer, EMPTY_CHAT, type About, type Chat, type ChatAction, type ChatMode } from "./flow/chat";
 import { chatAuto, chatSettings } from "./flow/chatModel";
 import {
   conversationOf,
@@ -58,7 +58,7 @@ const keep = (list: Conversation[]) => keepConversations(localStorage, PAST, lis
 
 /** The conversation, kept while the person looks at other screens. */
 export function useChat() {
-  const [chat, dispatch] = useReducer(chatReducer, EMPTY_CHAT);
+  const [chat, dispatch] = useReducer((chat: Chat, action: ChatAction) => chatReducer(chat, action), EMPTY_CHAT);
   const [options, setOptions] = useState(firstOptions);
   const [draft, setDraft] = useState("");
   const [past, setPast] = useState(() => storedConversations(localStorage.getItem(PAST)));
@@ -163,7 +163,7 @@ export function useChat() {
         flow: context?.flow ?? null,
         step: context?.step ?? null,
       },
-      context?.about,
+      context ? { ...context.about, flowThen: context.flow } : undefined,
     );
   };
 
@@ -232,8 +232,14 @@ export function useChat() {
   /** Sends a suggested flow back with the person's changes. False when it was not taken. */
   const revise = async (id: string, words: string) => {
     const taken = await api.chatRevise(id, words).catch(() => false);
-    if (taken) dispatch({ type: "answered", id, allowed: false, revised: true });
+    if (taken) dispatch({ type: "answered", id, allowed: false, revised: true, words });
     return taken;
+  };
+
+  /** The person made the planned flow themselves, so there is nothing left for this turn to do. */
+  const created = (id: string) => {
+    dispatch({ type: "answered", id, allowed: false, created: true });
+    void api.chatStop();
   };
 
   const remoteOff = () => void api.chatRemoteOff();
@@ -270,6 +276,7 @@ export function useChat() {
     revise,
     planNew,
     approvePlan,
+    created,
     drafts: drafts.current,
     past,
     stop: () => void api.chatStop(),

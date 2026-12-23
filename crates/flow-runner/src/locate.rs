@@ -91,9 +91,19 @@ fn native(name: &str, places: &Places, windows: bool) -> Vec<PathBuf> {
             dirs.push(home.join("AppData/Local/Programs/OpenAI/Codex/bin"));
         }
     }
-    if matches!(name, "codex" | "claude" | "gemini") {
+    if matches!(name, "codex" | "claude" | "gemini" | "agy" | "hermes") {
         if let Some(home) = &places.home {
             dirs.push(home.join(".local/bin"));
+            if name == "hermes" {
+                dirs.push(home.join(if windows {
+                    ".hermes/hermes-agent/venv/Scripts"
+                } else {
+                    ".hermes/hermes-agent/venv/bin"
+                }));
+            }
+            if name == "agy" {
+                dirs.push(home.join(".antigravity/bin"));
+            }
         }
     }
     dirs
@@ -157,6 +167,15 @@ pub fn resolve_cli(name: &str, choice: Option<&str>) -> Result<ResolvedCli, Stri
             let found = if path.is_dir() {
                 executable(&path, name, windows)
             } else {
+                if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                    if ["claude", "codex", "gemini", "agy", "hermes"]
+                        .iter()
+                        .any(|id| stem.eq_ignore_ascii_case(id))
+                        && !stem.eq_ignore_ascii_case(name)
+                    {
+                        return Err(format!("Expected {name}, but the selected file is {stem}."));
+                    }
+                }
                 path.is_file().then_some(path)
             };
             return found

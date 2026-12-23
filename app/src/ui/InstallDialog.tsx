@@ -33,6 +33,8 @@ const NAMES: Record<InstallKind, string> = {
   node: "Node.js",
   gemini: "Gemini CLI",
   codex: "Codex CLI",
+  agy: "Antigravity CLI",
+  hermes: "Hermes Agent",
   ollama: "Ollama",
 };
 
@@ -58,6 +60,7 @@ export function InstallView(props: InstallViewProps) {
     return (
       <Dialog
         title={title}
+        icon={Download}
         onClose={props.onClose}
         actions={
           <button type="button" className="btn" onClick={props.onClose}>
@@ -72,7 +75,7 @@ export function InstallView(props: InstallViewProps) {
 
   const done = phase === "done" ? installDone(plan.kind, props.claude) : null;
   const copy = (
-    <button type="button" className="btn" onClick={props.onCopy}>
+    <button type="button" className="btn mr-auto" onClick={props.onCopy}>
       {props.copied ? <Check size={15} aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}{" "}
       {props.copied ? "Copied" : "Copy the command"}
     </button>
@@ -89,6 +92,14 @@ export function InstallView(props: InstallViewProps) {
     actions = (
       <>
         {done?.next === "sign-in" && (
+          <button type="button" className="btn mr-auto" onClick={props.onRecheck}>
+            Check again
+          </button>
+        )}
+        <button type="button" className={done?.next === "none" ? "btn btn-primary" : "btn"} onClick={props.onClose}>
+          Done
+        </button>
+        {done?.next === "sign-in" && (
           <button type="button" className="btn btn-primary" onClick={props.onSignIn}>
             Sign in
           </button>
@@ -98,33 +109,29 @@ export function InstallView(props: InstallViewProps) {
             Open a terminal to sign in
           </button>
         )}
-        {done?.next === "sign-in" && (
-          <button type="button" className="btn" onClick={props.onRecheck}>
-            Check again
-          </button>
-        )}
-        <button type="button" className={done?.next === "none" ? "btn btn-primary" : "btn"} onClick={props.onClose}>
-          Done
-        </button>
       </>
     );
   } else if (phase === "failed") {
     actions = (
       <>
+        {copy}
+        <button type="button" className="btn" onClick={props.onClose}>
+          Close
+        </button>
         {plan.canRun && (
           <button type="button" className="btn btn-primary" onClick={props.onInstall}>
             Try again
           </button>
         )}
-        {copy}
-        <button type="button" className="btn" onClick={props.onClose}>
-          Close
-        </button>
       </>
     );
   } else {
     actions = (
       <>
+        {plan.command && copy}
+        <button type="button" className="btn" onClick={props.onClose}>
+          Cancel
+        </button>
         {plan.canRun && (
           <button type="button" className="btn btn-primary" onClick={props.onInstall}>
             <Download size={15} aria-hidden="true" /> Install
@@ -140,19 +147,20 @@ export function InstallView(props: InstallViewProps) {
             <ExternalLink size={15} aria-hidden="true" /> Open the download page
           </button>
         )}
-        {plan.command && copy}
-        <button type="button" className="btn" onClick={props.onClose}>
-          Cancel
-        </button>
       </>
     );
   }
 
   return (
-    <Dialog title={title} onClose={phase === "running" ? undefined : props.onClose} actions={actions}>
+    <Dialog
+      title={title}
+      icon={Download}
+      about={plan.about}
+      onClose={phase === "running" ? undefined : props.onClose}
+      actions={actions}
+    >
       {phase === "ask" && (
         <div className="install">
-          <p>{plan.about}</p>
           {plan.command && (
             <>
               <p className="hint">This is what Noon runs for you. It comes from {plan.from}.</p>
@@ -170,7 +178,7 @@ export function InstallView(props: InstallViewProps) {
             </p>
           )}
           {!plan.canRun && !plan.needs && plan.page && (
-            <p className="warn">This one cannot be installed from here. The download page has the installer.</p>
+            <p className="warn">Follow the instructions on the official page, then return here and refresh.</p>
           )}
         </div>
       )}

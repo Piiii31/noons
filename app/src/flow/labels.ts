@@ -1,6 +1,6 @@
 // What the canvas writes on a station, and which line colour it gets.
 
-import { modelName } from "./models";
+import { modelAndEffort, modelName } from "./models";
 import { providerInfo, splitModel } from "./providers";
 import type { FlowNode, NodeType } from "./types";
 
@@ -75,7 +75,7 @@ export { modelName };
 export function detail(node: FlowNode): string {
   switch (node.type) {
     case "agent":
-      return modelName(node.model);
+      return modelAndEffort(node.model, node.effort);
     case "debate":
       return `Debate: ${node.participants.map((p) => modelName(p.model)).join(", ")}`;
     case "split":

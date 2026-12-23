@@ -14,7 +14,7 @@ const shown = (compact: boolean) =>
       claudeChosen={null}
       compact={compact}
       onToggle={() => {}}
-      onView={() => {}}
+      onView={() => {}} onModels={() => {}}
     />,
   );
 
@@ -35,15 +35,25 @@ describe("the menu at the side", () => {
 
   test("still names every place for a screen reader when short", () => {
     const html = shown(true);
-    for (const name of ["New", "Playground", "Skills", "Flows", "Runs", "Schedules", "Settings", "Help"]) {
+    for (const name of ["New chat", "Playground", "Flows", "Skills &amp; tools", "Runs", "Schedules", "Help", "Settings"]) {
       expect(html).toContain(`>${name}</span>`);
     }
   });
 
-  test("has a place for the runs, and none called Flow", () => {
+  test("starts with a new chat, and keeps Help and Settings at the bottom", () => {
     const html = shown(false);
-    expect(html).toContain(">Runs</span>");
-    expect(html).not.toContain(">Flow</span>");
+    const at = ["New chat", "Playground", "Flows", "Skills &amp; tools", "Runs", "Schedules", "Help", "Settings"].map((name) =>
+      html.indexOf(`>${name}</span>`),
+    );
+    expect([...at].sort((a, b) => a - b)).toEqual(at);
+  });
+
+  test("says so when something waits for the person, and only then", () => {
+    const waiting = renderToStaticMarkup(
+      <Rail view="flows" waiting claude={null} claudeChosen={null} compact={false} onToggle={() => {}} onView={() => {}} onModels={() => {}} />,
+    );
+    expect(waiting).toContain("Waiting for you");
+    expect(shown(false)).not.toContain("Waiting for you");
   });
 
   test("puts the button that folds it by the name, above the places, where it is always seen", () => {
@@ -54,7 +64,7 @@ describe("the menu at the side", () => {
   });
 });
 
-describe("the chats under Recent", () => {
+describe("the recent chats", () => {
   const chat = (id: string, title: string, folder = "C:\\work\\shop"): Conversation => ({
     id,
     folder,
@@ -74,7 +84,7 @@ describe("the chats under Recent", () => {
         claudeChosen={null}
         compact={false}
         onToggle={() => {}}
-        onView={() => {}}
+        onView={() => {}} onModels={() => {}}
         chats={chats}
         onChat={() => {}}
         onRemoveChat={() => {}}
@@ -82,13 +92,11 @@ describe("the chats under Recent", () => {
       />,
     );
 
-  test("lists each chat by its title, its folder and how long ago", () => {
+  test("lists each chat by its title and how long ago, under its folder", () => {
     const html = withChats([chat("a", "Sort my invoices"), chat("b", "Morning mail", "/home/me/mail/")]);
-    expect(html).toContain("Recent");
-    expect(html).toContain("Sort my invoices");
-    expect(html).toContain("shop");
-    expect(html).toContain("Morning mail");
-    expect(html).toContain("mail");
+    expect(html).toContain("Recent chats");
+    expect(html).toMatch(/>shop<\/h3>.*Sort my invoices/);
+    expect(html).toMatch(/>mail<\/h3>.*Morning mail/);
     expect(html).toContain("2 minutes ago");
   });
 
@@ -118,7 +126,7 @@ describe("the chats under Recent", () => {
   });
 
   test("leaves the heading out before the first chat", () => {
-    expect(withChats([])).not.toContain("Recent");
+    expect(withChats([])).not.toContain("Recent chats");
   });
 });
 
@@ -149,7 +157,7 @@ describe("the tools at the bottom of the menu", () => {
         providers={providers}
         compact={compact}
         onToggle={() => {}}
-        onView={() => {}}
+        onView={() => {}} onModels={() => {}}
       />,
     );
   const ready: ClaudeStatus = { state: "ready", version: "2.1.0" };

@@ -247,7 +247,7 @@ pub fn gemini_args(req: &ClaudeRequest, model: Option<&str>, resume: Option<&str
         args.extend(["--model".into(), model.into()]);
     }
     match req.mode {
-        StepMode::Auto => args.extend(["--approval-mode".into(), "yolo".into()]),
+        StepMode::Auto => {}
         StepMode::Plan => args.extend(["--approval-mode".into(), "plan".into()]),
         StepMode::Safe => {}
     }
@@ -276,12 +276,12 @@ pub fn codex_args(
     resume: Option<&str>,
     schema: Option<&Path>,
 ) -> Vec<String> {
-    let mut args: Vec<String> = vec!["exec".into()];
+    // The sandbox belongs to exec. The resume subcommand rejects it.
+    let mut args: Vec<String> = vec!["exec".into(), "--sandbox".into(), codex_sandbox(req).into()];
     if let Some(id) = resume {
         args.extend(["resume".into(), id.into()]);
     }
     args.extend(["--json".into(), "--skip-git-repo-check".into()]);
-    args.extend(["--sandbox".into(), codex_sandbox(req).into()]);
     if let Some(model) = model {
         args.extend(["--model".into(), model.into()]);
     }
@@ -316,7 +316,10 @@ pub fn find_program(provider: Provider) -> Result<PathBuf, String> {
 }
 
 pub fn find_program_at(provider: Provider, choice: Option<&str>) -> Result<PathBuf, String> {
-    if !matches!(provider, Provider::Gemini | Provider::Codex) {
+    if !matches!(
+        provider,
+        Provider::Gemini | Provider::Codex | Provider::Hermes | Provider::Antigravity
+    ) {
         return Err("this provider is not a program".into());
     }
     flow_runner::resolve_cli(provider.id(), choice)

@@ -2,6 +2,7 @@
 //! its own: none calls another or waits for it, and one that panics or hangs becomes a
 //! warning while the rest go on. A new check is one new file and one line in [`checks`].
 
+mod cli;
 mod data_folder;
 mod model;
 mod settings_file;
@@ -18,6 +19,7 @@ use serde::Serialize;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Outcome {
     Ok,
+    Info(String),
     /// Noon works, with something the person should know.
     Warn(String),
     /// Something Noon needs is not there.
@@ -29,6 +31,9 @@ pub trait Check: Send + Sync + 'static {
     /// What is being looked at, in a few words.
     fn title(&self) -> &'static str;
     fn run(&self) -> Outcome;
+    fn timed_out(&self) -> Outcome {
+        Outcome::Warn("This took too long to check.".into())
+    }
     /// How long it may take before it is given up on.
     fn limit(&self) -> Duration {
         Duration::from_secs(5)
@@ -57,6 +62,7 @@ impl Report {
 
     fn settle(&mut self, outcome: Outcome) {
         (self.state, self.words) = match outcome {
+            Outcome::Info(words) => ("info", words),
             Outcome::Ok => ("ok", String::new()),
             Outcome::Warn(words) => ("warn", words),
             Outcome::Fail(words) => ("fail", words),
@@ -67,11 +73,13 @@ impl Report {
 /// Every check of a start. `data` is Noon's data folder. Called first of all, so that a
 /// check sees the folder as the last run left it.
 pub fn checks(data: &Path) -> Vec<Arc<dyn Check>> {
-    vec![
+    let mut all: Vec<Arc<dyn Check>> = vec![
         Arc::new(data_folder::DataFolder::new(data)),
         Arc::new(settings_file::SettingsFile::new(data)),
         Arc::new(model::ModelReady::new(data)),
-    ]
+    ];
+    cli::add(data, &mut all);
+    all
 }
 
 /// Runs the checks side by side, telling `on_change` how they stand at the start and
@@ -114,7 +122,7 @@ pub fn run_all(checks: Vec<Arc<dyn Check>>, mut on_change: impl FnMut(&[Report])
                     })
                     .collect();
                 for &at in &late {
-                    reports[at].settle(Outcome::Warn("This took too long to check.".into()));
+                    reports[at].settle(checks[at].timed_out());
                 }
                 waiting.retain(|at| !late.contains(at));
                 if !late.is_empty() {

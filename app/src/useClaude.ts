@@ -18,17 +18,25 @@ export function useClaude(chosen: string | null | undefined) {
       (found) => live && setStatus(found),
       (e) => live && setStatus({ state: "broken", message: String(e) }),
     );
-    // Without a list, the one typed into the app is offered, so a failure says nothing.
-    api.claudeModels().then(
-      (list) => {
-        if (!live) return;
+    let last = Date.now();
+    let serial = 0;
+    const discover = (force: boolean) => {
+      const current = ++serial;
+      last = Date.now();
+      void api.claudeModels(force).catch(() => []).then(list => {
+        if (!live || current !== serial) return;
         hearClaudeModels(list);
-        setHeard((times) => times + 1);
-      },
-      () => {},
-    );
+        setHeard(times => times + 1);
+      });
+    };
+    const refocus = () => {
+      if (Date.now() - last >= 300_000) discover(false);
+    };
+    discover(round > 0);
+    window.addEventListener("focus", refocus);
     return () => {
       live = false;
+      window.removeEventListener("focus", refocus);
     };
   }, [chosen, round]);
 

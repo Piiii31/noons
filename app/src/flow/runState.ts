@@ -1,7 +1,7 @@
 // What a running flow has told us so far.
 
 import { money } from "./form";
-import type { LimitPause, Spend } from "./limits";
+import { troubleWords, type LimitPause, type Spend, type Why } from "./limits";
 
 export type RunStatus = "running" | "succeeded" | "failed" | "cancelled";
 export type NodeStatus = "running" | "done" | "failed" | "skipped" | "stopped";
@@ -42,6 +42,8 @@ export interface NodeRun {
   /** More than one when the node sits in a loop. */
   runs: number;
   helpers: Helper[];
+  /** The model its latest call was made with, when one was named. */
+  model?: string;
 }
 
 export interface Waiting {
@@ -50,6 +52,9 @@ export interface Waiting {
   input: string;
   /** `input` is Claude's plan for the step. */
   plan: boolean;
+  reconciliation?: boolean;
+  /** A yes or no before the step goes on. There is no `input` to change. */
+  question?: boolean;
 }
 
 /** One thing that happened, for the Logs list. */
@@ -74,8 +79,14 @@ export interface RunState {
   /** Steps at a limit, waiting to be told what to do. */
   limits: LimitPause[];
   error?: string;
+  /** The step the person said no to, which ended the run. */
+  declined?: string;
   log: LogLine[];
 }
+
+/** Whether a step ended because the person said no: a checkpoint, or a plan they turned down. */
+export const wasDeclined = (error: string | null | undefined) =>
+  /(^|: )(rejected at the checkpoint|the plan was rejected)$/.test(error ?? "");
 
 interface Finished {
   node: string;
@@ -103,13 +114,14 @@ export type RunEvent =
   | { kind: "doing"; data: { node: string; doing: string } }
   | { kind: "wrote"; data: { node: string; path: string } }
   | { kind: "given"; data: { node: string; text: string } }
-  | { kind: "failed"; data: { node: string; error: string } }
+  | { kind: "failed" | "left_out"; data: { node: string; error: string } }
   | { kind: "finished"; data: Finished }
   | { kind: "helper"; data: HelperEvent }
   | {
       kind: "paused";
-      data: { node: string; resets_at: number | null; reason: string; spend?: Spend | null };
+      data: { node: string; resets_at: number | null; reason: string; spend?: Spend | null; why?: Why };
     }
+  | { kind: "model"; data: { node: string; model: string | null } }
   | { kind: "spent"; data: { spent: number; cap: number | null } }
   | { kind: "resumed"; data: { node: string } }
   | { kind: "session"; data: { node: string; id: string } };
@@ -125,6 +137,7 @@ export type Update =
       reason: string;
       spend?: Spend | null;
       model: string | null;
+      why?: Why;
     }
   | { type: "waiting"; run: string; node: string; until: number }
   | {
@@ -219,12 +232,18 @@ function applyEvent(state: RunState, event: RunEvent): RunState {
         warnings: [...n.warnings, event.data.message],
       }));
     case "failed":
-      return change(resolved(answered(state, event.data.node), event.data.node), event.data.node, () => ({
-        status: "failed",
-        error: event.data.error,
+    case "left_out": {
+      const { node, error } = event.data;
+      const no = wasDeclined(error);
+      const next = change(resolved(answered(state, node), node), node, () => ({
+        status: no ? "stopped" : "failed",
+        error: no ? undefined : error,
         doing: undefined,
         paused: false,
       }));
+      // A Repeat around the step ends after it, with the same words.
+      return no && event.kind === "failed" ? { ...next, declined: state.declined ?? node } : next;
+    }
     case "paused":
       return change(state, event.data.node, () => ({ paused: true, limited: true, doing: undefined }));
     case "resumed":
@@ -233,6 +252,8 @@ function applyEvent(state: RunState, event: RunEvent): RunState {
         limited: false,
         status: "running",
       }));
+    case "model":
+      return change(state, event.data.node, () => ({ model: event.data.model ?? undefined }));
     case "session":
     case "wrote":
       return state;
@@ -277,8 +298,17 @@ function lineFor(state: RunState, event: RunEvent): Omit<LogLine, "at"> | null {
       const { node, message } = event.data;
       return { kind: event.kind, node, text: `${node}: ${message}` };
     }
-    case "failed":
-      return { kind: "failed", node: event.data.node, text: `${event.data.node} failed` };
+    case "failed": {
+      const { node, error } = event.data;
+      if (!wasDeclined(error)) return { kind: "failed", node, text: `${node} failed` };
+      return { kind: "skipped", node, text: `${node} ${state.declined ? "stopped" : "was declined"}` };
+    }
+    case "left_out":
+      return {
+        kind: "warning",
+        node: event.data.node,
+        text: `${event.data.node} failed, and the flow goes on without it`,
+      };
     case "kept":
       return { kind: "done", node: event.data, text: `${event.data} kept from the last run` };
     case "finished":
@@ -286,8 +316,9 @@ function lineFor(state: RunState, event: RunEvent): Omit<LogLine, "at"> | null {
       if (state.nodes[event.data.node]?.kept) return null;
       return { kind: "done", node: event.data.node, text: `${event.data.node} finished` };
     case "paused": {
-      const { node, spend } = event.data;
-      return { kind: "waiting", node, text: `${node} reached ${spend ? "its spending" : "a"} limit` };
+      const { node, spend, why } = event.data;
+      const text = spend ? `${node} reached its spending limit` : troubleWords(node, why ?? "limit");
+      return { kind: "waiting", node, text };
     }
     case "spent": {
       // Said once, when the run first gets near what it may spend.
@@ -306,6 +337,7 @@ function lineFor(state: RunState, event: RunEvent): Omit<LogLine, "at"> | null {
     case "given":
     case "wrote":
     case "session":
+    case "model":
       return null;
     case "helper": {
       const { node, id, news } = event.data;
@@ -360,18 +392,19 @@ export function apply(state: RunState, update: Update, at = Date.now()): RunStat
         log: logged(mine, lineFor(mine, update.event), at),
       };
     case "checkpoint": {
-      const { node, message, input, plan } = update;
+      const { node, message, input, plan, reconciliation, question } = update;
       const line = { kind: "waiting" as const, node, text: `${node} is waiting for you` };
       return {
         ...mine,
-        checkpoints: [...mine.checkpoints, { node, message, input, plan }],
+        checkpoints: [...mine.checkpoints, { node, message, input, plan, reconciliation, question }],
         log: logged(mine, line, at),
       };
     }
     case "paused": {
       const { node, reason, model } = update;
       const spend = update.spend ?? null;
-      const pause: LimitPause = { node, resetsAt: update.resets_at, reason, model, until: null, spend };
+      const why = update.why ?? "limit";
+      const pause: LimitPause = { node, resetsAt: update.resets_at, reason, model, until: null, spend, why };
       return { ...mine, limits: [...mine.limits.filter((l) => l.node !== node), pause] };
     }
     case "waiting":
@@ -386,16 +419,19 @@ export function apply(state: RunState, update: Update, at = Date.now()): RunStat
           node.status === "running" ? { ...node, status: "stopped" as const } : node,
         ]),
       );
+      // The engine counts a no as a failure. It is the person's own choice, unless something else failed too.
+      const no = mine.declined !== undefined && !Object.values(nodes).some((node) => node.status === "failed");
+      const status = no && update.status === "failed" ? "cancelled" : update.status;
       return {
         ...mine,
         nodes,
-        status: update.status,
+        status,
         cost: update.cost_usd ?? mine.cost,
         error: update.error ?? undefined,
         checkpoints: [],
         limits: [],
         // The end of a run is not overtaken by anything.
-        log: [...mine.log, { at, ...ENDED[update.status] }],
+        log: [...mine.log, { at, ...ENDED[status] }],
       };
     }
   }

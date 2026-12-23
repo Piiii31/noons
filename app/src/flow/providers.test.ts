@@ -23,7 +23,7 @@ describe("provider in a model name", () => {
   });
 
   test("joining undoes splitting", () => {
-    for (const name of ["opus", "gemini:2.5-pro", "ollama:llama3.1:8b"]) {
+    for (const name of ["opus", "agy:flash", "hermes:local/model", "gemini:2.5-pro", "ollama:llama3.1:8b"]) {
       const { provider, model } = splitModel(name);
       expect(joinModel(provider, model)).toBe(name);
     }

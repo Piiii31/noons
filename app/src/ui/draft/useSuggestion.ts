@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { api } from "../../api";
+import { useState } from "react";
+import { useAssignments } from "./Assignments";
 import { freshDraft, missionFlow, type Draft } from "../../flow/draft";
 import type { Flow } from "../../flow/types";
 
@@ -9,6 +9,7 @@ export type Source = { file: string } | { mission: Record<string, unknown> } | n
 export interface Suggestion {
   /** The flow as the model meant it; null while it is being read. */
   before: Flow | null;
+  assignments?: ReturnType<typeof useAssignments>;
   /** The flow as the person has it now. */
   draft: Draft | null;
   /** Why it cannot be drawn. */
@@ -24,22 +25,15 @@ export function useSuggestion(source: Source, key: string, drafts?: Map<string, 
   const mission = source && "mission" in source ? source.mission : null;
   const file = source && "file" in source ? source.file : null;
   // A mission is known at once; a file is read by the app.
-  const [before, setBefore] = useState<Flow | null>(() => (mission ? missionFlow(mission) : null));
+  const assignments = useAssignments(file);
+  const [pieces] = useState<Flow | null>(() => mission ? missionFlow(mission) : null);
+  const before = pieces ?? assignments.review?.flow ?? null;
   const [stored, setStored] = useState<Draft | null>(() => drafts?.get(key) ?? null);
-  const [problem, setProblem] = useState("");
-
-  useEffect(() => {
-    if (file === null) return;
-    let current = true;
-    api.parseFlow(file).then(
-      (flow) => current && setBefore(flow),
-      (e) => current && setProblem(String(e)),
-    );
-    return () => void (current = false);
-  }, [file]);
+  const problem = assignments.review ? "" : assignments.problem;
 
   return {
     before,
+    assignments,
     draft: stored ?? (before && freshDraft(before)),
     problem,
     change: (draft) => {

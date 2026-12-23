@@ -133,9 +133,9 @@ describe("how a chat is started for a model", () => {
   });
 
   it("says what follows an approved plan", () => {
-    expect(afterPlan("sonnet")).toContain("Auto");
+    expect(afterPlan("sonnet")).toContain("Approve for me");
     expect(afterPlan("claude-sonnet-4-5")).toContain("asks");
-    expect(afterPlan("ollama:m")).toContain("Auto");
+    expect(afterPlan("ollama:m")).toContain("Approve for me");
     expect(afterPlan("gemini:gemini-2.5-pro")).toBe("");
   });
 });

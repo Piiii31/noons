@@ -1,18 +1,15 @@
-import { useReactFlow, useViewport, useViewportStore } from "@xyflow/react";
+import { useViewport, useViewportStore } from "@xyflow/react";
 import {
   Check,
   CheckCheck,
-  Eye,
+  ChevronDown,
+  Hand,
   LayoutGrid,
   List,
-  Maximize,
-  Minus,
-  PanelLeftClose,
-  PanelLeftOpen,
-  PanelRightClose,
-  PanelRightOpen,
+  MessageSquare,
   Plus,
   Redo2,
+  SlidersHorizontal,
   SquareDashedMousePointer,
   SquarePen,
   Undo2,
@@ -20,7 +17,6 @@ import {
 } from "../ui/icons";
 import { IconButton } from "../ui/kit/IconButton";
 import { Menu } from "../ui/kit/Menu";
-import { FIT } from "./view";
 
 export type Shown = "canvas" | "list";
 
@@ -28,6 +24,8 @@ interface Props {
   /** The flow as a drawing or as a list. */
   shown: Shown;
   onShown: (shown: Shown) => void;
+  /** Opens the list of steps. Left out while the flow cannot change. */
+  onAddStep?: () => void;
   canUndo: boolean;
   canRedo: boolean;
   onUndo: () => void;
@@ -42,45 +40,55 @@ interface Props {
   onArrange: () => void;
   /** Adds a note at a place on the board. Left out while the flow cannot change. */
   onNote?: (at: { x: number; y: number }) => void;
-  /** Whether dragging on empty space draws a box round steps. */
+  /** Whether dragging on empty space draws a box round steps, instead of moving the canvas. */
   selecting: boolean;
   onSelecting: (selecting: boolean) => void;
   onSelectAll: () => void;
-  /** Whether the list of steps at the left is out, and the panel at the right. */
-  palette: boolean;
-  onPalette: () => void;
-  inspector: boolean;
-  onInspector: () => void;
+  /** Brings the chat back. Left out while it shows. */
+  onChat?: () => void;
+  /** Whether the settings for the whole flow are open. */
+  settings: boolean;
+  onSettings: () => void;
 }
 
 /** The tools over the canvas. It needs a `ReactFlowProvider` around it. */
 export function Toolbar(props: Props) {
-  const { zoomIn, zoomOut, zoomTo, fitView } = useReactFlow();
   const { x, y, zoom } = useViewport();
   const width = useViewportStore((s) => s.width);
   const height = useViewportStore((s) => s.height);
   /** In the middle of what is in view, where it will be seen. */
   const addNote = () =>
     props.onNote?.({ x: Math.round((width / 2 - x) / zoom - 110), y: Math.round((height / 2 - y) / zoom - 55) });
+  const drawn = props.shown === "canvas";
 
   return (
     <div className="tools">
+      {props.onChat && (
+        <div className="tool-group">
+          <button
+            type="button"
+            className="btn btn-small btn-quiet"
+            data-panel-toggle="chat"
+            title="Show the chat (Ctrl+E)"
+            onClick={props.onChat}
+          >
+            <MessageSquare size={16} aria-hidden="true" /> Chat
+          </button>
+        </div>
+      )}
       <div className="tool-group">
-        <IconButton
-          label={props.palette ? "Hide the list of steps" : "Show the list of steps"}
-          data-panel-toggle="palette"
-          aria-expanded={props.palette}
-          icon={
-            props.palette ? (
-              <PanelLeftClose size={17} aria-hidden="true" />
-            ) : (
-              <PanelLeftOpen size={17} aria-hidden="true" />
-            )
-          }
-          onClick={props.onPalette}
-        />
-      </div>
-      <div className="tool-group">
+        <button
+          type="button"
+          className="btn btn-small btn-quiet"
+          data-add-step
+          title="Add a step (Ctrl+K)"
+          aria-haspopup="dialog"
+          disabled={!props.onAddStep}
+          onClick={props.onAddStep}
+        >
+          <Plus size={16} aria-hidden="true" /> Add step <ChevronDown size={14} aria-hidden="true" />
+        </button>
+        <span className="tool-line" aria-hidden="true" />
         <IconButton
           label="Undo"
           icon={<Undo2 size={17} aria-hidden="true" />}
@@ -93,87 +101,55 @@ export function Toolbar(props: Props) {
           disabled={!props.canRedo}
           onClick={props.onRedo}
         />
-      </div>
-      {props.shown === "canvas" && (
-      <>
-        <div className="tool-group">
-          <IconButton
-            label="Zoom out"
-            icon={<Minus size={16} aria-hidden="true" />}
-            onClick={() => void zoomOut()}
-          />
-          <button
-            type="button"
-            className="btn btn-small tool-zoom"
-            title="Show at 100%"
-            onClick={() => void zoomTo(1)}
-          >
-            <span className="sr-only">Zoom </span>
-            {Math.round(zoom * 100)}%
-          </button>
-          <IconButton
-            label="Zoom in"
-            icon={<Plus size={16} aria-hidden="true" />}
-            onClick={() => void zoomIn()}
-          />
-          <IconButton
-            label="Fit the whole flow"
-            icon={<Maximize size={16} aria-hidden="true" />}
-            onClick={() => void fitView(FIT)}
-          />
-        </div>
-        <div className="tool-group">
-          <IconButton
-            label={
-              props.selecting
-                ? "Stop selecting by dragging"
-                : "Select by dragging a box over steps (or hold Shift)"
-            }
-            aria-pressed={props.selecting}
-            icon={<SquareDashedMousePointer size={16} aria-hidden="true" />}
-            onClick={() => props.onSelecting(!props.selecting)}
-          />
-          <IconButton
-            label="Select every step (Ctrl+A)"
-            icon={<CheckCheck size={16} aria-hidden="true" />}
-            onClick={props.onSelectAll}
-          />
-          {props.onNote && (
+        {drawn && (
+          <>
+            <span className="tool-line" aria-hidden="true" />
             <IconButton
-              label="Add a note"
-              icon={<SquarePen size={16} aria-hidden="true" />}
-              onClick={addNote}
+              label="Select: drag a box over steps (or hold Shift)"
+              aria-pressed={props.selecting}
+              icon={<SquareDashedMousePointer size={17} aria-hidden="true" />}
+              onClick={() => props.onSelecting(true)}
             />
-          )}
-        </div>
-        <div className="tool-group">
-          <Menu
-            trigger={
-              <button type="button" className="btn btn-small">
-                <Eye size={15} aria-hidden="true" /> <span className="tool-word">View</span>
-              </button>
-            }
-            entries={[
-              {
-                label: props.grid ? "Hide the dots" : "Show dots",
-                icon: props.grid ? <Check size={16} /> : null,
-                run: () => props.onGrid(!props.grid),
-              },
-              {
-                label: props.cards ? "Hide the model and connector cards" : "Show the model and connector cards",
-                icon: props.cards ? <Check size={16} /> : null,
-                run: () => props.onCards(!props.cards),
-              },
-              {
-                label: "Arrange the steps",
-                icon: <LayoutGrid size={16} />,
-                run: props.onArrange,
-              },
-            ]}
-          />
-        </div>
-      </>
-      )}
+            <IconButton
+              label="Pan: drag to move the canvas"
+              aria-pressed={!props.selecting}
+              icon={<Hand size={17} aria-hidden="true" />}
+              onClick={() => props.onSelecting(false)}
+            />
+            <Menu
+              trigger={
+                <button type="button" className="icon-btn" aria-label="More for the canvas" title="More for the canvas">
+                  <SlidersHorizontal size={17} aria-hidden="true" />
+                </button>
+              }
+              entries={[
+                ...(props.onNote
+                  ? [{ label: "Add a note", icon: <SquarePen size={16} />, run: addNote }]
+                  : []),
+                {
+                  label: "Select every step",
+                  keys: "Ctrl+A",
+                  icon: <CheckCheck size={16} />,
+                  run: props.onSelectAll,
+                },
+                { label: "Arrange the steps", icon: <LayoutGrid size={16} />, run: props.onArrange },
+                null,
+                {
+                  label: props.grid ? "Hide the dots" : "Show dots",
+                  icon: props.grid ? <Check size={16} /> : null,
+                  run: () => props.onGrid(!props.grid),
+                },
+                {
+                  label: props.cards ? "Hide the model and connector cards" : "Show the model and connector cards",
+                  icon: props.cards ? <Check size={16} /> : null,
+                  run: () => props.onCards(!props.cards),
+                },
+              ]}
+            />
+          </>
+        )}
+      </div>
+      <span className="grow" />
       <div className="seg tool-group" role="radiogroup" aria-label="Show the flow as">
         {(
           [
@@ -189,26 +165,23 @@ export function Toolbar(props: Props) {
               checked={props.shown === value}
               onChange={() => props.onShown(value)}
             />
-            <span>
+            <span title={name}>
               <Icon size={15} aria-hidden="true" /> <span className="tool-word">{name}</span>
             </span>
           </label>
         ))}
       </div>
       <div className="tool-group">
-        <IconButton
-          label={props.inspector ? "Close the side panel" : "Open the side panel"}
-          data-panel-toggle="settings"
-          aria-expanded={props.inspector}
-          icon={
-            props.inspector ? (
-              <PanelRightClose size={17} aria-hidden="true" />
-            ) : (
-              <PanelRightOpen size={17} aria-hidden="true" />
-            )
-          }
-          onClick={props.onInspector}
-        />
+        <button
+          type="button"
+          className="btn btn-small btn-quiet"
+          data-panel-toggle="details"
+          title="What the flow asks for, may do and may spend"
+          aria-pressed={props.settings}
+          onClick={props.onSettings}
+        >
+          <SlidersHorizontal size={16} aria-hidden="true" /> <span className="tool-word">Run settings</span>
+        </button>
       </div>
     </div>
   );

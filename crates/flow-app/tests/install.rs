@@ -12,6 +12,23 @@ const ALL: Have = Have {
 };
 
 #[test]
+fn acp_installation_is_guided_and_uses_the_selected_cli_for_setup() {
+    for (kind, name, command) in [
+        (Kind::Agy, "agy", "& 'agy'"),
+        (Kind::Hermes, "hermes", "& 'hermes' setup"),
+    ] {
+        let guide = plan(kind, Os::Windows, ALL);
+        assert!(!guide.can_run && guide.command.is_empty() && guide.needs.is_none());
+        assert!(guide
+            .page
+            .unwrap()
+            .starts_with(&format!("https://{}/", guide.from)));
+        let (_, args) = sign_in_terminal(kind, Os::Windows, name).unwrap();
+        assert_eq!(args.last().unwrap(), command);
+    }
+}
+
+#[test]
 fn claude_code_comes_from_the_official_installer_on_every_system() {
     let windows = plan(Kind::Claude, Os::Windows, ALL);
     assert!(windows.can_run);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { modelsNamed, sizeText, startBlank } from "./pack";
+import { lockedCards, remapLocks, modelsNamed, sizeText, startBlank } from "./pack";
 import type { Flow } from "./types";
 
 describe("sizeText", () => {
@@ -34,7 +34,7 @@ describe("modelsNamed", () => {
           type: "loop",
           until: "done",
           judge_model: "openrouter:x/y",
-          body: { nodes: [{ id: "b", type: "agent", prompt: "p", model: "cheap" }], edges: [] },
+          body: { nodes: [{ id: "b", type: "agent", prompt: "p", routing: "locked", model: "agy:flash", on_fail: {model: "hermes:flash"} }], edges: [] },
         },
       ],
       },
@@ -47,6 +47,11 @@ describe("modelsNamed", () => {
         },
       },
     } as unknown as Flow;
-    expect(modelsNamed(flow)).toEqual(["strong", "openrouter:x/y", "cheap", "opus"]);
+    expect(modelsNamed(flow)).toEqual(["strong", "openrouter:x/y", "agy:flash", "hermes:flash", "cheap", "opus"]);
+    const copy = remapLocks(flow, { 0: {current:"agy:flash",replacement:"gemini:flash",effort:null} });
+    expect(lockedCards(copy)[0].model).toBe("gemini:flash");
+    expect(lockedCards(flow)[0].model).toBe("agy:flash");
+    const stale = remapLocks(flow, {0:{current:"old",replacement:"gemini:flash",effort:null}});
+    expect(lockedCards(stale)[0].model).toBe("agy:flash");
   });
 });

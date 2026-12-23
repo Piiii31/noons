@@ -2,34 +2,47 @@
 //! Claude Code offers today.
 
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::time::{Duration, Instant};
+use tokio::sync::Mutex;
 
 use flow_runner::{cheapest, ClaudeCli, ModelInfo};
 use serde::Serialize;
 
-/// The list is asked for once for each Claude Code, since asking starts it.
+struct Catalog {
+    program: PathBuf,
+    fetched: Instant,
+    models: Vec<ModelInfo>,
+}
+
+/// Serialize discovery so simultaneous callers share a single CLI session.
 #[derive(Default)]
 pub struct ModelList {
-    kept: Mutex<Option<(PathBuf, Vec<ModelInfo>)>>,
+    kept: Mutex<Option<Catalog>>,
 }
 
 impl ModelList {
-    /// Empty when Claude Code cannot say; it is then asked again next time.
     pub async fn of(&self, claude: &ClaudeCli) -> Vec<ModelInfo> {
-        if let Some((program, list)) = self.lock().as_ref() {
-            if *program == claude.program {
-                return list.clone();
-            }
-        }
-        let list = claude.list_models().await.unwrap_or_default();
-        if !list.is_empty() {
-            *self.lock() = Some((claude.program.clone(), list.clone()));
-        }
-        list
+        self.load(claude, false).await
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Option<(PathBuf, Vec<ModelInfo>)>> {
-        self.kept.lock().unwrap_or_else(|e| e.into_inner())
+    pub async fn load(&self, claude: &ClaudeCli, refresh: bool) -> Vec<ModelInfo> {
+        let requested = Instant::now();
+        let mut kept = self.kept.lock().await;
+        if let Some(cached) = kept.as_ref() {
+            if cached.program == claude.program
+                && (cached.fetched >= requested
+                    || (!refresh && cached.fetched.elapsed() < Duration::from_secs(300)))
+            {
+                return cached.models.clone();
+            }
+        }
+        let models = claude.list_models().await.unwrap_or_default();
+        *kept = (!models.is_empty()).then(|| Catalog {
+            program: claude.program.clone(),
+            fetched: Instant::now(),
+            models: models.clone(),
+        });
+        models
     }
 }
 

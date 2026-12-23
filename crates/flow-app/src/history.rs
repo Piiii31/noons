@@ -61,6 +61,8 @@ pub enum Trigger {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RunRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_lineage: Option<String>,
     /// Sorts by the time the run started.
     pub id: String,
     pub flow: String,
@@ -122,8 +124,67 @@ impl RunRecord {
     }
 }
 
+/// A compact operational trail shared by live jobs and saved runs. Never
+/// include prompt contents, secrets, model output or tool arguments here.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Activity {
+    pub at: u64,
+    pub label: String,
+}
+
+pub(crate) fn activity(event: &RunEvent) -> Option<(&str, Activity)> {
+    let (node, label) = match event {
+        RunEvent::Started(node) => (node, "Started".to_owned()),
+        RunEvent::Model { node, model } => (
+            node,
+            format!("Using {}", model.as_deref().unwrap_or("default model")),
+        ),
+        RunEvent::Paused { node, why, .. } => (
+            node,
+            match why {
+                flow_runner::Why::Gone => "Model unavailable",
+                flow_runner::Why::Long => "Context limit reached",
+                flow_runner::Why::Limit => "Limit reached",
+            }
+            .to_owned(),
+        ),
+        RunEvent::Resumed { node } => (node, "Resumed".into()),
+        RunEvent::Progress { node, message } if message.starts_with("Requested ") => {
+            (node, message.chars().take(120).collect())
+        }
+        RunEvent::Warning { node, message }
+            if message.contains("Going on with ") || message.starts_with("Program ") =>
+        {
+            (node, message.chars().take(280).collect())
+        }
+        RunEvent::Failed { node, .. } => (node, "Failed".into()),
+        RunEvent::LeftOut { node, .. } => (node, "Left out".into()),
+        RunEvent::Finished { node, .. } => (node, "Completed".into()),
+        _ => return None,
+    };
+    Some((
+        node,
+        Activity {
+            at: now_ms(),
+            label,
+        },
+    ))
+}
+
+pub(crate) fn append_activity(list: &mut Vec<Activity>, item: Activity) {
+    if list.last().is_some_and(|last| last.label == item.label) {
+        return;
+    }
+    if list.len() >= 64 {
+        list.remove(0);
+    }
+    list.push(item);
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NodeRecord {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub activity: Vec<Activity>,
     pub id: String,
     pub status: NodeStatus,
     /// More than one when the node sits in a loop.
@@ -155,6 +216,29 @@ pub struct NodeRecord {
     /// Set while the step is at a limit, and for good if it was given up there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<LimitNote>,
+    /// The model its latest call was made with, when one was named.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// When it first began and last ended, in milliseconds since 1970. A step taken from
+    /// an earlier run has neither.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_ms: Option<u64>,
+}
+
+impl NodeRecord {
+    fn begins(&mut self) {
+        self.started_ms.get_or_insert_with(now_ms);
+        self.ended_ms = None;
+    }
+
+    /// Only what was seen to begin has a time to end.
+    fn ends(&mut self) {
+        if self.started_ms.is_some() {
+            self.ended_ms = Some(now_ms());
+        }
+    }
 }
 
 /// A step stopped because an account's allowance ran out.
@@ -202,6 +286,7 @@ impl History {
         let now = since_1970();
         let random = uuid::Uuid::new_v4().simple().to_string();
         let record = RunRecord {
+            operation_lineage: None,
             id: format!("{:013}-{}", now.as_millis(), &random[..8]),
             flow: run.flow,
             started: now.as_secs(),
@@ -324,7 +409,10 @@ impl History {
         let mut gone = 0;
         for id in ids {
             match fs::remove_file(self.dir.join(format!("{id}.json"))) {
-                Ok(()) => gone += 1,
+                Ok(()) => {
+                    gone += 1;
+                    self.forget_pages(id);
+                }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                 Err(e) => return Err(e),
             }
@@ -343,10 +431,17 @@ impl History {
         for id in self.ids() {
             match fs::remove_file(self.dir.join(format!("{id}.json"))) {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-                _ => {}
+                _ => self.forget_pages(&id),
             }
         }
         Ok(())
+    }
+
+    /// The web pages kept for a run go when it does.
+    fn forget_pages(&self, id: &str) {
+        if let Some(data) = self.dir.parent() {
+            crate::reach::forget(data, id);
+        }
     }
 
     /// Every run's id, oldest first.
@@ -367,6 +462,7 @@ impl History {
         let ids = self.ids();
         for id in &ids[..ids.len().saturating_sub(keep)] {
             let _ = fs::remove_file(self.dir.join(format!("{id}.json")));
+            self.forget_pages(id);
         }
     }
 }
@@ -379,6 +475,10 @@ pub(crate) fn is_id(id: &str) -> bool {
             && random.len() == 8
             && random.bytes().all(|b| b.is_ascii_hexdigit())
     })
+}
+
+fn now_ms() -> u64 {
+    since_1970().as_millis() as u64
 }
 
 fn since_1970() -> std::time::Duration {
@@ -394,11 +494,18 @@ pub struct Recorder {
 }
 
 impl Recorder {
+    pub(crate) fn remember_lineage(&mut self, lineage: String) -> io::Result<()> {
+        self.record.operation_lineage = Some(lineage);
+        self.save()
+    }
     pub fn id(&self) -> &str {
         &self.record.id
     }
 
     pub fn event(&mut self, event: &RunEvent) {
+        if let Some((id, item)) = activity(event) {
+            append_activity(&mut self.node(id).activity, item);
+        }
         match event {
             RunEvent::Started(id) => {
                 let node = self.node(id);
@@ -408,6 +515,7 @@ impl Recorder {
                 node.kept = false;
                 node.fingerprint.clear();
                 node.limit = None;
+                node.begins();
             }
             RunEvent::Kept(id) => {
                 let node = self.node(id);
@@ -442,13 +550,22 @@ impl Recorder {
                 node.output_tokens += output_tokens;
                 node.output = output.clone();
                 node.limit = None;
+                node.ends();
                 self.keep();
             }
             RunEvent::Failed { node, error } => {
                 let node = self.node(node);
                 node.status = NodeStatus::Failed;
                 node.error = Some(error.clone());
+                node.ends();
                 self.refresh_status();
+                self.keep();
+            }
+            RunEvent::LeftOut { node, error } => {
+                let node = self.node(node);
+                node.status = NodeStatus::Failed;
+                node.error = Some(error.clone());
+                node.ends();
                 self.keep();
             }
             RunEvent::Skipped(id) => {
@@ -486,8 +603,10 @@ impl Recorder {
                 self.refresh_status();
                 self.keep();
             }
+            // A loop says which round it is on, and never that it started.
+            RunEvent::Progress { node, .. } => self.node(node).begins(),
+            RunEvent::Model { node, model } => self.node(node).model.clone_from(model),
             RunEvent::Text { .. }
-            | RunEvent::Progress { .. }
             | RunEvent::Doing { .. }
             | RunEvent::Wrote { .. }
             | RunEvent::Spent { .. } => {}
@@ -557,6 +676,7 @@ impl Recorder {
             }
             None => RunStatus::Cancelled,
         };
+        self.close_times();
         self.keep();
         self.record.clone()
     }
@@ -566,6 +686,7 @@ impl Recorder {
             Some(at) => at,
             None => {
                 self.record.nodes.push(NodeRecord {
+                    activity: vec![],
                     id: id.into(),
                     status: NodeStatus::Running,
                     runs: 0,
@@ -582,11 +703,23 @@ impl Recorder {
                     parts: BTreeMap::new(),
                     session: String::new(),
                     limit: None,
+                    model: None,
+                    started_ms: None,
+                    ended_ms: None,
                 });
                 self.record.nodes.len() - 1
             }
         };
         &mut self.record.nodes[at]
+    }
+
+    /// The run is over: a step cut off in the middle ends with it.
+    fn close_times(&mut self) {
+        for node in &mut self.record.nodes {
+            if node.ended_ms.is_none() {
+                node.ends();
+            }
+        }
     }
 
     /// A history that cannot be written is not a reason to stop the run.
@@ -609,6 +742,7 @@ impl Drop for Recorder {
         if matches!(self.record.status, RunStatus::Running | RunStatus::Paused) {
             self.record.finished = Some(since_1970().as_secs());
             self.record.status = RunStatus::Cancelled;
+            self.close_times();
             self.keep();
         }
     }

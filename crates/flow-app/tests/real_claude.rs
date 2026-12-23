@@ -80,6 +80,7 @@ async fn real_claude_runs_a_slow_flow_and_is_asked_before_one_that_runs_commands
             .into(),
         folder: folder.path().to_string_lossy().into_owned(),
         model: Some("haiku".into()),
+        effort: Some("low".into()),
         toolbox: Some(tools),
         mcp_config: Some(bridge.config()),
         ..ChatMessage::default()
@@ -136,6 +137,21 @@ async fn real_claude_runs_a_slow_flow_and_is_asked_before_one_that_runs_commands
     );
 }
 
+// Keep even model-generated mission cards on the small test model.
+struct HaikuOnly(ClaudeCli);
+impl Engine for HaikuOnly {
+    async fn run(
+        &self,
+        mut req: ClaudeRequest,
+        events: UnboundedSender<ClaudeEvent>,
+    ) -> Result<NodeResult, EngineError> {
+        req.model = Some("haiku".into());
+        req.effort = Some("low".into());
+        req.helpers = false;
+        self.0.run(req, events).await
+    }
+}
+
 /// The approved plan's last check: one mission, start to finish, with a real Claude Code as the
 /// manager and for every step. It builds into NOON_REAL_FOLDER, which is kept to be looked at.
 /// Only reading and writing files is approved, and the flows may spend two dollars.
@@ -153,7 +169,7 @@ async fn real_claude_builds_a_small_desktop_as_a_mission() {
     std::fs::create_dir_all(&data).unwrap();
     std::fs::create_dir_all(&folder).unwrap();
     Settings {
-        default_model: Some("sonnet".into()),
+        default_model: Some("haiku".into()),
         reading_model: Some("haiku".into()),
         ..Settings::default()
     }
@@ -164,10 +180,10 @@ async fn real_claude_builds_a_small_desktop_as_a_mission() {
         program: program.into(),
         hide_window: true,
     };
-    let engine = Arc::new(ClaudeCli {
+    let engine = Arc::new(HaikuOnly(ClaudeCli {
         program: claude.program.clone(),
         hide_window: true,
-    });
+    }));
     let runs = Runs::default();
     let launch = {
         let (runs, data) = (runs.clone(), data.clone());
@@ -185,11 +201,12 @@ async fn real_claude_builds_a_small_desktop_as_a_mission() {
                open and close, a file list app, a terminal app with a few commands, and a light and \
                a dark theme. Only HTML, CSS and JavaScript files: no build tools and no shell \
                commands. Run it as a mission with your flow tools: at most 4 pieces, a budget of \
-               $2, and cheap models where they will do. Do not ask me anything; when the mission is \
+               $2, and Haiku only for every step. Do not ask me anything; when the mission is \
                finished, say in a few lines what was built."
             .into(),
         folder: folder.to_string_lossy().into_owned(),
-        model: Some("sonnet".into()),
+        model: Some("haiku".into()),
+        effort: Some("low".into()),
         toolbox: Some(tools),
         mcp_config: Some(bridge.config()),
         ..ChatMessage::default()

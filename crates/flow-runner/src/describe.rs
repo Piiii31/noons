@@ -252,7 +252,7 @@ fn model(name: &Option<String>) -> &str {
 
 /// The folder a skill reference installs as: the last part of its path, or the
 /// repository's name when the skill is the repository itself.
-fn folder_name(source: &SkillRef) -> &str {
+pub(crate) fn folder_name(source: &SkillRef) -> &str {
     let path = source.path.trim_matches('/');
     let path = if path == "." { "" } else { path };
     let from = if path.is_empty() { &source.repo } else { path };

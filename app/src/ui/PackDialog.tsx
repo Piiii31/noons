@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
 import { api, type Pack, type PackChoices, type PackFrom } from "../api";
 import { fileName } from "../flow/form";
+import { modelName } from "../flow/models";
 import { sizeText, startBlank } from "../flow/pack";
-import { Dialog } from "./Dialog";
-import { Copy, Download } from "./icons";
+import { permissionSentence } from "../flow/permissions";
+import { Dialog, Section } from "./Dialog";
+import { Copy, Download, Share2 } from "./icons";
 import { showToast } from "./kit/toasts";
 
 const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -20,22 +22,46 @@ export function PackInside(props: {
   const can = pack.built.filter((file) => file.left_out === null);
   return (
     <>
-      <h3 className="font-extrabold mt-3">What is inside</h3>
-      <ul>
-        <li>
-          {count(pack.steps, "step")}
-          {pack.flows.length > 0 && `, using ${count(pack.flows.length, "flow")} of its own`}
-        </li>
-        {pack.notes > 0 && <li>{count(pack.notes, "note")} on the board</li>}
-        {pack.models.length > 0 && <li>Models it asks for: {pack.models.join(", ")}</li>}
-        {pack.permissions.length > 0 && <li>Its steps may use: {pack.permissions.join(", ")}</li>}
-        {pack.learned && <li>What was learned from its runs</li>}
-        <li>Size: {sizeText(pack.bytes)}</li>
-      </ul>
+      <Section title="What is inside">
+        <dl className="facts">
+          <dt>Steps</dt>
+          <dd>
+            {count(pack.steps, "step")}
+            {pack.flows.length > 0 && `, using ${count(pack.flows.length, "flow")} of its own`}
+          </dd>
+          {pack.models.length > 0 && (
+            <>
+              <dt>Models</dt>
+              <dd>{pack.models.map((one) => modelName(one)).join(", ")}</dd>
+            </>
+          )}
+          {pack.permissions.length > 0 && (
+            <>
+              <dt>Allowed</dt>
+              <dd>{permissionSentence(pack.permissions)}</dd>
+            </>
+          )}
+          {(pack.notes > 0 || pack.learned) && (
+            <>
+              <dt>Also</dt>
+              <dd>
+                {[
+                  pack.notes > 0 && `${count(pack.notes, "note")} on the board`,
+                  pack.learned && "What was learned from its runs",
+                ]
+                  .filter(Boolean)
+                  .join(". ")}
+              </dd>
+            </>
+          )}
+          <dt>Size</dt>
+          <dd>{sizeText(pack.bytes)}</dd>
+        </dl>
+      </Section>
 
       {pack.values.length > 0 && (
-        <fieldset className="mt-3 publish-choice">
-          <legend className="font-extrabold">Values written in it</legend>
+        <fieldset className="mt-5 publish-choice">
+          <legend>Values written in it</legend>
           <p className="hint">Tick one to leave it empty. Whoever opens the file is then asked for it.</p>
           {pack.values.map((value) => (
             <label key={value.name}>
@@ -53,8 +79,8 @@ export function PackInside(props: {
       )}
 
       {pack.built.length > 0 && (
-        <fieldset className="mt-3 publish-choice">
-          <legend className="font-extrabold">Built files</legend>
+        <fieldset className="mt-5 publish-choice">
+          <legend>Built files</legend>
           <label>
             <input
               type="checkbox"
@@ -159,6 +185,8 @@ export function PackDialog(props: { from: PackFrom; onClose: () => void }) {
   return (
     <Dialog
       title="Share as one file"
+      icon={Share2}
+      about="One file that anyone can open in Noon. It never holds your chat, your keys or the folders of this computer."
       onClose={props.onClose}
       actions={
         <>
@@ -182,11 +210,7 @@ export function PackDialog(props: { from: PackFrom; onClose: () => void }) {
         </>
       }
     >
-      <p>
-        One file that anyone can open in Noon. It never holds your chat, your keys or the folders of
-        this computer.
-      </p>
-      {!pack && !error && <p className="hint mt-3">Looking through it…</p>}
+      {!pack && !error && <p className="hint">Looking through it…</p>}
       {pack && (
         <>
           <PackInside
@@ -198,7 +222,7 @@ export function PackDialog(props: { from: PackFrom; onClose: () => void }) {
             }
             onInclude={setInclude}
           />
-          <details className="mt-2">
+          <details className="dialog-more mt-2">
             <summary>Read the whole file</summary>
             <pre className="mono selectable scroll-box" tabIndex={0} aria-label="The file that would be saved">
               {pack.text}

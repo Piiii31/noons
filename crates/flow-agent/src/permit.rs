@@ -2,6 +2,7 @@
 //! permission list (`Read`, `Bash(git *)`, `mcp__server__tool`), the step's mode,
 //! and files kept inside the working folder.
 
+use std::net::{IpAddr, ToSocketAddrs};
 use std::path::{Component, Path, PathBuf};
 
 use flow_core::StepMode;
@@ -69,7 +70,7 @@ impl Rules {
         }
     }
 
-    /// The same, able to search the web when a key is given.
+    /// The same, able to search the web when it is given what searches.
     pub fn searching(mut self, search: Option<Search>) -> Self {
         self.search = search;
         self
@@ -81,7 +82,7 @@ impl Rules {
 
     /// Whether the model is offered this built-in tool at all.
     pub fn offers(&self, tool: &str) -> bool {
-        // With no key there is nothing to search with, whatever was allowed.
+        // With nothing to search with there is no search, whatever was allowed.
         if tool == "WebSearch" && self.search.is_none() {
             return false;
         }
@@ -273,6 +274,11 @@ fn command_matches(pattern: &str, command: &str) -> bool {
 /// Whether the address is one a step may fetch: the web, not this computer or
 /// the network it sits on.
 pub fn check_url(url: &str) -> Verdict {
+    // A browser reads a backslash as a slash and drops line breaks, so the name it would go to is
+    // not the one read here.
+    if url.contains(|c: char| c == '\\' || c.is_whitespace() || c.is_control()) {
+        return Verdict::Deny("the address has a character that does not belong in one".into());
+    }
     let Some((scheme, rest)) = url.split_once("://") else {
         return Verdict::Deny("give a full web address".into());
     };
@@ -290,38 +296,67 @@ pub fn check_url(url: &str) -> Verdict {
         Some(inner) => inner.split(']').next().unwrap_or_default(),
         None => host.split(':').next().unwrap_or_default(),
     };
-    if name.is_empty() || is_private_name(name) {
-        return Verdict::Deny("addresses on this computer or its network are not fetched".into());
+    if name.is_empty() || name.contains('%') || is_private_name(name) {
+        return Verdict::Deny(PRIVATE.into());
     }
     Verdict::Allow
 }
 
+const PRIVATE: &str = "addresses on this computer or its network are not fetched";
+
+/// [`check_url`], and then where the name really leads, since any name can be made to point at
+/// this computer. It waits for the system's name service.
+pub fn check_where(url: &str) -> Verdict {
+    let checked = check_url(url);
+    let host = url
+        .split_once("://")
+        .and_then(|(_, rest)| rest.split(['/', '?', '#']).next())
+        .and_then(|host| host.rsplit('@').next())
+        .unwrap_or_default();
+    let name = match host.rsplit_once(':') {
+        Some((name, port)) if port.bytes().all(|b| b.is_ascii_digit()) => name,
+        _ => host,
+    };
+    // A name that leads nowhere is left for whoever opens it to say.
+    let inside = (name, 0)
+        .to_socket_addrs()
+        .is_ok_and(|mut found| found.any(|at| is_private_ip(at.ip())));
+    match checked {
+        Verdict::Allow if inside => Verdict::Deny(PRIVATE.into()),
+        checked => checked,
+    }
+}
+
 fn is_private_name(name: &str) -> bool {
-    let name = name.to_ascii_lowercase();
+    let name = name.trim_end_matches('.').to_ascii_lowercase();
     if name == "localhost" || name.ends_with(".localhost") || name.ends_with(".local") {
         return true;
     }
-    match name.parse::<std::net::IpAddr>() {
-        Ok(std::net::IpAddr::V4(ip)) => {
+    // Not an address: a name. It could point inside, which `check_where` looks at.
+    name.parse().is_ok_and(is_private_ip)
+}
+
+fn is_private_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => {
+            let [a, b, ..] = ip.octets();
             ip.is_loopback()
                 || ip.is_private()
                 || ip.is_link_local()
                 || ip.is_unspecified()
                 || ip.is_broadcast()
+                // Shared by a provider's own network, and by private ones such as Tailscale.
+                || (a == 100 && b & 0xc0 == 64)
         }
-        Ok(std::net::IpAddr::V6(ip)) => {
+        IpAddr::V6(ip) => {
             let first = ip.segments()[0];
             ip.is_loopback()
                 || ip.is_unspecified()
                 || first & 0xfe00 == 0xfc00
                 || first & 0xffc0 == 0xfe80
                 // An IPv4 address written the IPv6 way.
-                || ip.to_ipv4_mapped().is_some_and(|v4| {
-                    v4.is_loopback() || v4.is_private() || v4.is_link_local()
-                })
+                || ip.to_ipv4_mapped().is_some_and(|v4| is_private_ip(v4.into()))
         }
-        // Not an address: a name. It could point inside, which is checked where it is resolved.
-        Err(_) => false,
     }
 }
 

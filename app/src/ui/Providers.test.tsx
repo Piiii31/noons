@@ -3,7 +3,7 @@ import { describe, expect, test, vi } from "vitest";
 import type { ProviderStatus } from "../api";
 import type { ProviderId } from "../flow/providers";
 import { setServices } from "../flow/services";
-import { AddService, ProviderList, type CardActions } from "./Providers";
+import { AddService, CliCheck, ProviderList, type CardActions } from "./Providers";
 
 const status = (patch: Partial<ProviderStatus> & { id: string }): ProviderStatus => ({
   reach: "server",
@@ -101,6 +101,18 @@ describe("the providers page", () => {
     }
   });
 
+  test("Hermes and Antigravity offer setup before installation and sign-in before verification", () => {
+    for (const id of ["hermes", "agy"] as const) {
+      const card = (installed: boolean) => renderToStaticMarkup(
+        <ProviderList statuses={[status({ id, reach: "program", installed })]} models={{}} defaultModel={null}
+          actions={() => ({ ...actions(), onInstall: vi.fn(), onSignIn: vi.fn() })} open={id} />,
+      );
+      expect(card(false)).toContain("open the setup guide");
+      expect(card(true)).toContain("Open a terminal to sign in");
+      expect(card(true)).toContain(id === "hermes" ? "hermes setup" : "agy");
+    }
+  });
+
   test("a program that is not signed in says what to run, and that the password stays private", () => {
     const html = draw(all, null, "codex");
     expect(html).toContain("Run <code>codex</code> once in a terminal");
@@ -113,7 +125,15 @@ describe("the providers page", () => {
     expect(html).toContain("<code>gemini:gemini-2.5-pro</code> in a flow file");
   });
 
-  test("a program has no list to ask for", () => {
+  test("a CLI probe requires an explicit choice and warns about cost", () => {
+    const html = renderToStaticMarkup(<CliCheck provider="codex" models={["gpt-6-luna"]} />);
+    expect(html).toContain("gpt-6-luna");
+    expect(html).toContain("Choose a model");
+    expect(html).toContain("incur a charge");
+    expect(html).toMatch(/<button[^>]+disabled[^>]*>Test selected model/);
+  });
+
+  test("program catalogs refresh separately from server model lists", () => {
     expect(draw(all, null, "codex")).not.toContain("Find models");
     expect(draw(all, null, "gemini")).not.toContain("Find models");
   });
@@ -254,4 +274,11 @@ describe("adding a service", () => {
     expect(card("groq")).not.toContain("Remove this service");
     setServices([]);
   });
+});
+
+test("ready Claude Code expands in settings, preserving authentication and advanced controls", () => {
+  const html=renderToStaticMarkup(<ProviderList open="claude" statuses={all} models={{}} defaultModel={null} actions={actions}
+    claude={{status:{state:"ready",version:"1"}, onPress:()=>{}, details:<div>Token saver</div>}} />);
+  expect(html).toMatch(/<button[^>]*data-provider="claude"[^>]*aria-expanded="true"/);
+  expect(html).toContain("Token saver");
 });

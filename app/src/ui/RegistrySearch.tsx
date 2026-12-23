@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, type Found } from "../api";
 import { NameArt } from "./art";
-import { Field } from "./fields";
+import { Section } from "./Dialog";
 
 /** Words for how a found server runs and what it asks for. */
 export function foundFacts(one: Found): string {
@@ -46,12 +46,7 @@ export function FoundList(props: { found: Found[]; onPick: (one: Found) => void 
  * leave the computer. Nothing is added from here: a pick goes to `onPick`, where
  * the person sees the settings and gives the key.
  */
-export function RegistrySearch(props: {
-  onPick: (one: Found) => void;
-  start?: string;
-  /** This is the first way in, so it is not "or". */
-  first?: boolean;
-}) {
+export function RegistrySearch(props: { onPick: (one: Found) => void; start?: string }) {
   const [query, setQuery] = useState(props.start ?? "");
   const [found, setFound] = useState<Found[] | null>(null);
   const [looking, setLooking] = useState(false);
@@ -80,31 +75,30 @@ export function RegistrySearch(props: {
   }, []);
 
   return (
-    <>
+    <Section
+      title="Look one up by name"
+      about="Searches the official list at registry.modelcontextprotocol.io. Only the words you typed are sent."
+    >
       <form
+        className="flex gap-2"
         onSubmit={(e) => {
           e.preventDefault();
           if (query.trim() && !looking) look();
         }}
       >
-        <Field label={props.first ? "Look one up by name" : "Or look one up by name"}>
-          <input
-            className="field"
-            placeholder="Gmail, Stripe, Jira…"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-        </Field>
-        <button type="submit" className="btn btn-small mt-2" disabled={!query.trim() || looking}>
+        <input
+          className="field"
+          aria-label="Name of the service"
+          placeholder="Gmail, Stripe, Jira…"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+        />
+        <button type="submit" className="btn" disabled={!query.trim() || looking}>
           {looking ? "Looking…" : "Look it up"}
         </button>
       </form>
-      <p className="hint">
-        Searches the official list at registry.modelcontextprotocol.io. Only the words you typed are
-        sent.
-      </p>
       {error && (
-        <p role="alert" className="text-fail mt-2">
+        <p role="alert" className="text-fail">
           {error}
         </p>
       )}
@@ -112,6 +106,6 @@ export function RegistrySearch(props: {
         {found && found.length === 0 ? "Nothing in the list matches that name." : ""}
       </p>
       {found && found.length > 0 && <FoundList found={found} onPick={props.onPick} />}
-    </>
+    </Section>
   );
 }

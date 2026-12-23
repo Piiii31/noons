@@ -708,6 +708,8 @@ async fn searching_again_looks_for_the_skills_without_planning_again() {
         .unwrap();
 
     assert!(!again.search_failed, "{:?}", again.problems);
+    assert!(planner.reviewed(first.revision).is_err());
+    assert!(planner.reviewed(again.revision).is_ok());
     assert_eq!(again.summary, "one");
     assert_eq!(again.picks.len(), 1);
     // Planned once: the only other call was the reader's, on the model asked for.
@@ -729,4 +731,41 @@ async fn there_is_nothing_to_search_again_before_a_plan() {
         .await
         .unwrap_err();
     assert!(matches!(said, CreateError::NoPlan), "{said}");
+}
+
+#[tokio::test]
+async fn import_planning_applies_shared_native_permissions_before_review() {
+    let folder = tempfile::tempdir().unwrap();
+    let reviewer = flow_app::Conductor::new(
+        folder.path().into(),
+        Arc::new(|_, _| Err("no run".into())),
+        Arc::new(|_| false),
+        Arc::new(|_| {}),
+    );
+    let planner = Planner::default().reviewing(reviewer);
+    let file = FLOW.replace("permissions: [WebSearch]", "bindings:\n  a: {card: search}");
+    let engine = scripted(&[json!({"summary":"Research","flow":file}).to_string()]);
+    let view = planner
+        .turn(
+            turn("upgrade", true, folder.path()),
+            &engine,
+            &hub(),
+            &|_| {},
+        )
+        .await
+        .unwrap();
+    assert!(view
+        .assignments
+        .iter()
+        .any(|a| a.id == "search" && a.step == "a"));
+    assert!(view.flow.meta.bindings.is_empty());
+    assert!(view.flow.meta.permissions.contains(&"WebSearch".into()));
+    assert!(view.flow.meta.permissions.contains(&"WebFetch".into()));
+    let approved = planner
+        .reviewed(view.revision)
+        .unwrap()
+        .approve(&hub(), &[], false)
+        .await
+        .unwrap();
+    assert_eq!(approved.flow, view.flow);
 }

@@ -143,7 +143,15 @@ fn arguments_name_the_model_the_effort_the_session_and_leave_the_prompt_for_the_
         ..Default::default()
     };
     let args = codex_args(&req, Some("gpt-5-codex"), Some("t-1"), None);
-    assert_eq!(&args[..3], ["exec", "resume", "t-1"]);
+    assert_eq!(
+        &args[..5],
+        ["exec", "--sandbox", "workspace-write", "resume", "t-1"]
+    );
+    let safe = codex_args(&ClaudeRequest::default(), None, Some("t-2"), None);
+    assert_eq!(
+        &safe[..5],
+        ["exec", "--sandbox", "read-only", "resume", "t-2"]
+    );
     assert!(args.windows(2).any(|w| w == ["--model", "gpt-5-codex"]));
     assert!(args
         .windows(2)
@@ -154,7 +162,7 @@ fn arguments_name_the_model_the_effort_the_session_and_leave_the_prompt_for_the_
     assert!(args
         .windows(2)
         .any(|w| w == ["--output-format", "stream-json"]));
-    assert!(args.windows(2).any(|w| w == ["--approval-mode", "yolo"]));
+    assert!(!args.iter().any(|s| s == "yolo"));
     assert!(args.windows(2).any(|w| w == ["--resume", "g-1"]));
     // A step that is not auto never gets the "do anything" switch.
     let safe = gemini_args(&ClaudeRequest::default(), None, None);
@@ -262,7 +270,10 @@ async fn a_conversation_goes_on_in_the_programs_own_session() {
     engine.run(again, tx).await.unwrap();
     let logged = std::fs::read_to_string(log.path()).unwrap();
     // The fake said its own id was t-1; that is what Codex is told to resume.
-    assert!(logged.starts_with("exec\nresume\nt-1\n"), "{logged}");
+    assert!(
+        logged.starts_with("exec\n--sandbox\nread-only\nresume\nt-1\n"),
+        "{logged}"
+    );
 }
 
 #[tokio::test]
@@ -411,4 +422,34 @@ async fn a_step_on_a_removed_provider_says_so_and_asks_nobody() {
         "{}",
         result.text
     );
+}
+
+#[tokio::test]
+async fn acp_agents_negotiate_the_model_and_refuse_unattended_actions() {
+    let _turn = TURN.lock().await;
+    let path = std::path::Path::new(env!("CARGO_BIN_EXE_fake-cli"));
+    assert_eq!(flow_agent::acp::catalog(path).unwrap()[0].id, "flash");
+    for provider in [
+        flow_runner::Provider::Hermes,
+        flow_runner::Provider::Antigravity,
+    ] {
+        let mut e = any(None);
+        e.agent
+            .program_paths
+            .insert(provider, path.display().to_string());
+        let tmp = tempfile::tempdir().unwrap();
+        for model in ["flash", "unknown"] {
+            let (tx, _) = unbounded_channel();
+            let mut request = req(&format!("{}:{model}", provider.id()), "test");
+            request.cwd = tmp.path().into();
+            request.timeout = Some(std::time::Duration::from_secs(10));
+            let result = e.run(request, tx).await.unwrap();
+            if model == "flash" {
+                assert_eq!(result.text, "declined safely");
+                assert_eq!(result.input_tokens, 12);
+            } else {
+                assert!(result.is_error && result.text.contains("not advertised"));
+            }
+        }
+    }
 }

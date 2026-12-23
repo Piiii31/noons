@@ -3,10 +3,11 @@
 
 use std::collections::BTreeMap;
 
-use flow_runner::{removed, split_model, Provider};
+use flow_runner::{removed, split_model, unix_now, Provider};
 
 use crate::chooser::{provider_of, ranked, usable, Candidate, Connected, Job, Pays, Wishes};
 use crate::create::{nearest, offers};
+use crate::resting::Resting;
 use crate::settings::{ModelCost, Settings};
 
 /// How many of one provider's models are listed, and how many in all.
@@ -24,6 +25,8 @@ pub struct Offered {
     pub cost: ModelCost,
     pub default_model: Option<String>,
     pub favorites: Vec<String>,
+    /// Models at their limit just now.
+    pub resting: Resting,
 }
 
 impl Offered {
@@ -52,16 +55,24 @@ impl Offered {
             cost: wishes.cost,
             default_model: wishes.default_model.map(String::from),
             favorites: wishes.favorites.to_vec(),
+            resting: Resting::default(),
         }
     }
 
-    fn ranked(&self, job: Job) -> Vec<Candidate> {
+    pub(crate) fn ranked(&self, job: Job) -> Vec<Candidate> {
         let wishes = Wishes {
             cost: self.cost,
             default_model: self.default_model.as_deref(),
             favorites: &self.favorites,
         };
-        ranked(&self.models, job, &wishes)
+        let mut ranked = ranked(&self.models, job, &wishes);
+        // One at its limit is still there, after all that can be asked now.
+        ranked.sort_by_key(|one| self.is_resting(&one.model));
+        ranked
+    }
+
+    fn is_resting(&self, model: &str) -> bool {
+        self.resting.until(model, unix_now()).is_some()
     }
 
     /// The best three of all there is, to end a refusal with.
@@ -159,7 +170,10 @@ impl Offered {
                 *count <= PER_PROVIDER
             })
             .take(MOST_LISTED)
-            .map(line)
+            .map(|one| match self.is_resting(&one.model) {
+                true => format!("{}, at its limit now", line(one)),
+                false => line(one),
+            })
             .collect();
         if lines.is_empty() {
             return "No model matches. Call list_models without `search` to see what is there."
@@ -197,4 +211,39 @@ fn line(one: &Candidate) -> String {
         .map(|room| format!(", reads {}k", room / 1000))
         .unwrap_or_default();
     format!("- {}: {pays}{tools}{reads}", one.model)
+}
+
+#[cfg(test)]
+mod tests {
+    use flow_runner::unix_now;
+
+    use super::*;
+
+    #[test]
+    fn the_list_of_models_says_who_is_at_its_limit() {
+        let one = |model: &str| Candidate {
+            model: model.into(),
+            provider: split_model(Some(model)).provider,
+            name: model.into(),
+            pays: Pays::Free,
+            tools: Some(true),
+            context: None,
+            price: None,
+        };
+        let offered = Offered {
+            models: vec![one("openrouter:a/one"), one("openrouter:b/two")],
+            ..Default::default()
+        };
+        offered.resting.put("openrouter:a/one", unix_now() + 3600);
+        let said = offered.said(None, None);
+        assert!(
+            said.contains("- openrouter:a/one: free, uses tools, at its limit now"),
+            "{said}"
+        );
+        // The one that can be asked comes first.
+        assert!(
+            said.find("b/two").unwrap() < said.find("a/one").unwrap(),
+            "{said}"
+        );
+    }
 }

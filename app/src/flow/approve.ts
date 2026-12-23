@@ -19,6 +19,18 @@ export function answerParts(text: string, pasted: boolean) {
 /** A card that asks to save a flow: the plan's own, or the tool that writes one. */
 const ASKS = /^ExitPlanMode$|(^|__)write_flow$/;
 
+/** Only the newest graph occupies the split view. Previous proposals stay in chat. */
+export function previewAt(items: ChatItem[]): number {
+  return items.findLastIndex(item => {
+    if (item.type === "job") return !!item.job.proposal;
+    if (item.type === "ask") return !item.answer && ASKS.test(item.tool) &&
+      (item.tool === "ExitPlanMode" ? !!flowFileIn(String(item.input.plan ?? "")) : !!item.input.markdown);
+    if (item.type !== "claude") return false;
+    const {parts, file} = answerParts(item.text, true);
+    return !!(parts.file || file);
+  });
+}
+
 /**
  * Where the plan of the last turn can be approved by hand: the answer that holds it, and
  * its flow. `null` when there is nothing to approve, or a card asked already.
@@ -41,9 +53,26 @@ export function approvableAt(items: ChatItem[], busy: boolean): { at: number; fi
   return found;
 }
 
+/**
+ * Where a card holds a flow to approve: a council's proposal, once the turn is over and
+ * nothing was said since. `null` when there is none, or a card asked already.
+ */
+export function proposedAt(items: ChatItem[], busy: boolean): number | null {
+  if (busy) return null;
+  for (let at = items.length - 1; at >= 0; at--) {
+    const item = items[at];
+    if (item.type === "you" || (item.type === "ask" && ASKS.test(item.tool))) return null;
+    if (item.type === "job" && item.job.proposal) return at;
+  }
+  return null;
+}
+
 /** What is asked of a new chat that is to plan a flow. */
 export const planWords = (description: string, connectors: string[]): string =>
   connectors.length ? `${description}\n\nUse these connectors: ${connectors.join(", ")}.` : description;
 
 /** What is said for the person when they approve a plan that no card asked about. */
 export const GO_AHEAD = "I approve the plan, and its flow is saved. Go ahead now.";
+
+/** What is said for the person when they want a flow of what was done in a chat. */
+export const MAKE_FLOW = "Make a flow of what was done here, so that I can run it again or share it. Show it to me: I open it in the Playground with the button Create flow, and save it there.";

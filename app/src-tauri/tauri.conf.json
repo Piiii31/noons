@@ -10,6 +10,7 @@
     "frontendDist": "../dist"
   },
   "app": {
+    "macOSPrivateApi": true,
     "windows": [
       {
         "label": "splash",
@@ -42,6 +43,7 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "resources": ["THIRD_PARTY_NOTICES.md", "agent-policy.json"],
     "category": "Productivity",
     "shortDescription": "Draw a job as a flow, run it on any AI, share it as one file.",
     "longDescription": "Noon turns a job you would give an AI into a flow: a few steps you can see, change, run again and send as one file. It runs on Claude Code, Gemini, Codex or a model on your own computer, keeps its place when an account reaches its limit, and stops spending when you say.",

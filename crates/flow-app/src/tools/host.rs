@@ -53,6 +53,7 @@ pub fn with_tools(
         }
     }
     options.tools = Some(ToolHost {
+        lineage: Some(uuid::Uuid::new_v4().to_string()),
         program,
         dir: tools_dir(data),
         env,

@@ -53,11 +53,11 @@ export function ClaudeBanner(props: Props) {
           Check again
         </button>
         <button type="button" className="btn btn-small" onClick={props.onChoose}>
-          Choose the claude program
+          Locate it
         </button>
         {props.chosen && (
           <button type="button" className="btn btn-small" onClick={props.onFindAutomatically}>
-            Find it automatically
+            Detect automatically
           </button>
         )}
       </div>

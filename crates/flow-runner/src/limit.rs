@@ -1,6 +1,7 @@
-//! A step that stops because the account's allowance ran out, or because the
-//! service is too busy. It is not a failure of the step: what the step did so far
-//! is worth keeping, so the run pauses and a person (or a rule) says what next.
+//! A step that stops because of its model: the account's allowance ran out, the
+//! service is too busy or not there to be had, or there is more to read than the
+//! model takes. It is not a failure of the step: what the step did so far is worth
+//! keeping, so the run pauses and a person (or a rule) says what next.
 
 use std::future::Future;
 use std::path::PathBuf;
@@ -32,6 +33,57 @@ const PHRASES: [&str; 11] = [
     "429",
 ];
 
+/// Words in an error that mean the model was given more than it can read.
+const LONG: [&str; 6] = [
+    "prompt is too long",
+    "context length",
+    "context_length",
+    "maximum context",
+    "context window",
+    "request too large",
+];
+
+/// Words in an error that mean this model cannot be had now, whatever is asked of it.
+const GONE: [&str; 24] = [
+    "could not reach",
+    "refused the key",
+    "no credits left",
+    "credit balance is too low",
+    "cannot use tools",
+    "will not use this model",
+    "has no model called",
+    "does not know that model",
+    "no endpoints found",
+    "model not found",
+    "model_not_found",
+    "not_found_error",
+    "requested entity was not found",
+    "issue with the selected model",
+    "invalid api key",
+    "authentication_error",
+    "please run /login",
+    "not signed in",
+    "is not installed",
+    "answered with nothing",
+    "answered 5",
+    "api error: 5",
+    "service unavailable",
+    "bad gateway",
+];
+
+/// Why a model did not get on with what it was asked, when another might.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Why {
+    /// At its limit, or too busy.
+    #[default]
+    Limit,
+    /// Not there, or not to be used.
+    Gone,
+    /// There is more to read than it takes.
+    Long,
+}
+
 /// What a `rate_limit_event` line said.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RateLimit {
@@ -58,6 +110,8 @@ pub struct Limit {
     /// Set when the stop is a spending limit, not an account's: only a person can
     /// lift it, by allowing more.
     pub spend: Option<Spend>,
+    /// Only a `Why::Limit` passes by itself.
+    pub why: Why,
 }
 
 /// Whether a finished call stopped on a limit. `seen` is the last rate limit
@@ -76,6 +130,7 @@ pub fn of_result(result: &NodeResult, seen: Option<RateLimit>) -> Option<Limit> 
             .or_else(|| stamp_in(&result.text)),
         reason: reason(&result.text, "the account's limit was reached"),
         spend: None,
+        why: Why::Limit,
     })
 }
 
@@ -86,8 +141,67 @@ pub fn of_error(error: &EngineError) -> Option<Limit> {
             resets_at: stamp_in(stderr),
             reason: reason(stderr, "the service is too busy"),
             spend: None,
+            why: Why::Limit,
         }),
         _ => None,
+    }
+}
+
+/// Whether a finished call went wrong in a way another model might not: what
+/// `of_result` finds, a model that is not there to be had, or one that cannot
+/// read as much as it was given.
+pub fn trouble_of_result(result: &NodeResult, seen: Option<RateLimit>) -> Option<Limit> {
+    // The limits a person put on the step are not the model's trouble.
+    let own = matches!(
+        result.subtype.as_str(),
+        "error_max_budget_usd" | "error_max_turns"
+    );
+    if !result.is_error || own {
+        return None;
+    }
+    // Before the limit: a request too large for a minute's allowance says both.
+    if says(&result.text, &LONG) {
+        return Some(trouble(Why::Long, &result.text));
+    }
+    of_result(result, seen)
+        .or_else(|| says(&result.text, &GONE).then(|| trouble(Why::Gone, &result.text)))
+}
+
+/// The same for a call that ended without a result.
+pub fn trouble_of_error(error: &EngineError) -> Option<Limit> {
+    match error {
+        // A guard and a time limit are the step's own, Remote Control is no model, and a
+        // program that cannot be started is this computer's matter: the step says so.
+        EngineError::Guard(_)
+        | EngineError::Timeout(_)
+        | EngineError::Remote(_)
+        | EngineError::NotFound
+        | EngineError::Spawn(_) => None,
+        EngineError::NoResult { stderr, .. } => of_error(error).or_else(|| {
+            // A crash nothing is known about stays the step's failure.
+            let why = if says(stderr, &LONG) {
+                Why::Long
+            } else if says(stderr, &GONE) {
+                Why::Gone
+            } else {
+                return None;
+            };
+            Some(trouble(why, stderr))
+        }),
+    }
+}
+
+fn says(text: &str, words: &[&str]) -> bool {
+    let text = text.to_lowercase();
+    words.iter().any(|word| text.contains(word))
+}
+
+fn trouble(why: Why, text: &str) -> Limit {
+    Limit {
+        resets_at: None,
+        reason: reason(text, "the model could not be had"),
+        spend: None,
+        why,
     }
 }
 
@@ -151,6 +265,8 @@ pub struct Switch {
     pub account: AccountChange,
     /// The model to use in place of the one that ran out.
     pub model: Option<String>,
+    /// The model was taken without asking, because it adds nothing to the bill.
+    pub costs_nothing_more: bool,
 }
 
 /// What to do about a limit.
@@ -174,6 +290,13 @@ pub enum LimitChoice {
 /// What a person is told about a paused step.
 #[derive(Debug, Clone)]
 pub struct Paused {
+    pub model_locked: bool,
+    /// Estimated room for the request and a short reply.
+    pub min_context: u64,
+    pub needs_tools: bool,
+    pub needs_connectors: bool,
+    pub needs_programs: bool,
+    pub needs_browser: bool,
     pub node: String,
     pub limit: Limit,
     pub model: Option<String>,
@@ -201,8 +324,9 @@ impl LimitGate {
         Self::new(move |paused| {
             let waited = waited.clone();
             async move {
-                // Nobody is there to say that more money may be spent.
-                if paused.limit.spend.is_some() {
+                // Nobody is there to say that more money may be spent, and a model
+                // that is gone or too small does not come right by waiting.
+                if paused.limit.spend.is_some() || paused.limit.why != Why::Limit {
                     return LimitChoice::Stop;
                 }
                 let wait = wait_for(paused.limit.resets_at, unix_now());
@@ -224,5 +348,44 @@ impl LimitGate {
 impl std::fmt::Debug for LimitGate {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("LimitGate")
+    }
+}
+
+/// Until when a model is at its limit, as far as is known: Unix seconds, or `None`.
+type Until = dyn Fn(Option<&str>) -> Option<u64> + Send + Sync;
+
+/// Asked before a call, so that a model known to be at its limit is not asked again
+/// only to hear it. `None` is the usual model.
+type Verify = dyn Fn(flow_core::AgentNode, bool) -> Pin<Box<dyn Future<Output = Result<String, String>> + Send>>
+    + Send
+    + Sync;
+#[derive(Clone)]
+pub struct RestingGate(Arc<Until>, Option<Arc<Verify>>);
+
+impl RestingGate {
+    pub fn new(until: impl Fn(Option<&str>) -> Option<u64> + Send + Sync + 'static) -> Self {
+        RestingGate(Arc::new(until), None)
+    }
+
+    pub fn with_routes<F, Fut>(mut self, choose: F) -> Self
+    where
+        F: Fn(flow_core::AgentNode, bool) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<String, String>> + Send + 'static,
+    {
+        self.1 = Some(Arc::new(move |agent, tools| Box::pin(choose(agent, tools))));
+        self
+    }
+    pub async fn select(&self, agent: flow_core::AgentNode, tools: bool) -> Result<String, String> {
+        self.1.as_ref().ok_or("Model verification unavailable")?(agent, tools).await
+    }
+
+    pub fn until(&self, model: Option<&str>) -> Option<u64> {
+        (self.0)(model)
+    }
+}
+
+impl std::fmt::Debug for RestingGate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RestingGate")
     }
 }

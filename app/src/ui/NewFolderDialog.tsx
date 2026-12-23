@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { api } from "../api";
 import { Dialog } from "./Dialog";
 import { Field } from "./fields";
+import { FolderPlus } from "./icons";
 
 /** Makes a folder to work in. */
 export function NewFolderDialog(props: { onMade: (folder: string) => void; onClose: () => void }) {
@@ -22,6 +23,8 @@ export function NewFolderDialog(props: { onMade: (folder: string) => void; onClo
   return (
     <Dialog
       title="New folder"
+      icon={FolderPlus}
+      about="A place for your steps to work in."
       onClose={props.onClose}
       actions={
         <>

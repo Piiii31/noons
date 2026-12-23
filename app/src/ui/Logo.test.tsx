@@ -56,13 +56,13 @@ describe("the mark and the name", () => {
           claudeChosen={null}
           compact={compact}
           onToggle={() => {}}
-          onView={() => {}}
+          onView={() => {}} onModels={() => {}}
         />,
       );
     for (const compact of [false, true]) {
       const html = rail(compact);
-      expect(html).toContain('aria-label="Noon"');
-      expect(html).toContain("brand-mark");
+      expect(html).toContain('<span class="brand-text">Noon</span>');
+      expect(html).toContain("<svg");
       expect(html).not.toContain("FlowAgent");
     }
   });

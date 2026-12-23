@@ -1,15 +1,22 @@
-import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { ConnectorNeed, SkillNeed } from "../../flow/agent";
-import { answerParts, approvableAt } from "../../flow/approve";
+import { answerParts, approvableAt, previewAt, proposedAt } from "../../flow/approve";
 import type { About, ChatItem } from "../../flow/chat";
+import type { Flow } from "../../flow/types";
 import type { Talk } from "../../useChat";
-import { api } from "../../api";
+import { api, type LimitAnswer } from "../../api";
 import { Answer } from "../Answer";
-import { Check, LoaderCircle, Smartphone } from "../icons";
+import { Copy, LoaderCircle, Smartphone, WandSparkles } from "../icons";
+import { WrittenChoice } from "../Questions";
 import { PermissionCard } from "../PermissionCard";
+import { LatestProposal } from "../draft/Workspace";
 import { JobCard } from "./JobCard";
-import { toolTitle } from "../../flow/chat";
+import { answersAt, askedAbout, couldBeFlow, foldsOf, onlyAsks } from "../../flow/actions";
+import { showToast } from "../kit/toasts";
+import { Action, ActionLine } from "./ActionLine";
 import { canKeep, type FlowJob } from "../../flow/jobs";
+import { sourcesUnder, usesWeb, type Known, type SourceRow } from "../../flow/sources";
+import { Sources } from "../Sources";
 
 interface Props {
   talk: Talk;
@@ -20,17 +27,21 @@ interface Props {
   /** What is shown before anything is said. */
   welcome: ReactNode;
   /** Draws a flow file found in an answer. */
-  proposal: (file: string, about: About | undefined) => ReactNode;
+  proposal: (file: string, about: About | undefined, approval?: (blocked: boolean) => ReactNode) => ReactNode;
   /** Draws the skills an answer asked for. */
   skills: (needs: SkillNeed[], about: About | undefined) => ReactNode;
   /** Draws the connectors an answer asked for. */
   connectors?: (needs: ConnectorNeed[], about: About | undefined) => ReactNode;
   /** Draws the keys an answer said are needed. */
   keys?: (providers: string[]) => ReactNode;
-  /** Opens the file of a flow the model ran. */
-  onOpenFlow?: (path: string) => void;
+  /** Opens the file of a flow the model ran, and follows it there. */
+  onOpenFlow?: (path: string, job?: FlowJob) => void;
   /** Keeps what the model did as one flow. */
   onKeep?: () => void;
+  /** Asks the model for a flow of what it did without one. */
+  onMakeFlow?: () => void;
+  /** Opens a planned flow on the canvas, and then calls `made`. Nothing runs. */
+  onCreate?: (flow: Flow, made: () => void) => void;
   /** Whether a whole flow file written into an answer is drawn too, not only a marked one. */
   pasted?: boolean;
   /** Says something more about a flow that was suggested. */
@@ -42,8 +53,6 @@ interface Props {
   /** Opens the window the model is chosen in. */
   onModel?: () => void;
 }
-
-const TOOL_STATE = { running: "running", ok: "done", failed: "not done" };
 
 /** Everything said and done, the latest at the bottom. */
 export function Transcript({
@@ -57,13 +66,15 @@ export function Transcript({
   keys,
   onOpenFlow,
   onKeep,
+  onMakeFlow,
+  onCreate,
   pasted,
   onFollowUp,
   onApprove,
   onRetry,
   onModel,
 }: Props) {
-  const { items, busy } = talk.chat;
+  const { items, busy, chat } = talk.chat;
   const latest = items.at(-1);
   const failed = !busy && latest?.type === "note" && latest.again === true;
   const log = useRef<HTMLDivElement>(null);
@@ -91,12 +102,48 @@ export function Transcript({
     return () => watching.disconnect();
   }, []);
 
+  const web = usesWeb(items);
+  const [read, setRead] = useState<{ chat: string; known: Known[] } | null>(null);
+  useEffect(() => {
+    if (busy || !chat || !web) return;
+    let here = true;
+    // Without it, no sources are shown: none is called unread by mistake.
+    api.chatSources(chat).then((known) => here && setRead({ chat, known }), () => {});
+    return () => {
+      here = false;
+    };
+  }, [busy, chat, web]);
+  const sources: Map<number, SourceRow[]> = read && read.chat === chat ? sourcesUnder(items, read.known, busy) : new Map();
+
   const stopJob = (job: FlowJob) => void api.jobStop(job.id);
   const answerJob = (job: FlowJob, node: string, answer: string | null) =>
     api.answerCheckpoint(job.id, node, answer);
+  const limitJob = (job: FlowJob, node: string, answer: LimitAnswer) => api.chooseLimit(job.id, node, answer);
   const finished = canKeep(items.flatMap((item) => (item.type === "job" ? [item.job] : [])));
 
   const approvable = onApprove ? approvableAt(items, busy) : null;
+  // A flow the model wrote into its answer is its last word, and is approved there.
+  const proposed = onApprove && !approvable ? proposedAt(items, busy) : null;
+
+  const preview = pasted ? previewAt(items) : -1;
+
+  const approval = (at: number, file: string) => {
+    if (!onApprove || (approvable?.at !== at && proposed !== at)) return;
+    return (blocked: boolean) => (
+      <div className="draft-buttons">
+        <button type="button" className="btn btn-small" disabled={blocked} onClick={() => onApprove(file)}>
+          Create and go ahead
+        </button>
+        <span className="hint">Saves it in the folder. {goesOn}</span>
+      </div>
+    );
+  };
+
+  const pairs = askedAbout(items);
+  const folds = foldsOf(items, pairs, busy);
+  const answers = answersAt(items, busy);
+  /** Drawn elsewhere: with the question about it, or in the line its turn folded into. */
+  const elsewhere = new Set([...pairs.values(), ...[...folds.values()].flatMap((fold) => fold.parts)]);
 
   /** The flow the last message was about, for the answers that follow it. */
   let about: About | undefined;
@@ -118,11 +165,11 @@ export function Transcript({
       case "claude": {
         const { asked, wanted, keyed, parts, file } = answerParts(item.text, pasted === true);
         return (
-          <div key={at} className="agent-step" data-dot="claude">
+          <div key={at} className="agent-answer">
             {file ? (
               <>
                 {file.before && <Answer text={file.before} />}
-                {proposal(file.file, about)}
+                {proposal(file.file, about, approval(at, file.file))}
                 {file.after && <Answer text={file.after} />}
               </>
             ) : (
@@ -133,7 +180,7 @@ export function Transcript({
                 <LoaderCircle size={14} aria-hidden="true" /> Writing the changed flow…
               </p>
             )}
-            {parts.file !== null && proposal(parts.file, about)}
+            {parts.file !== null && proposal(parts.file, about, approval(at, parts.file))}
             {parts.after && <Answer text={parts.after} />}
             {asked.writing && (
               <p className="hint proposal-wait">
@@ -148,12 +195,21 @@ export function Transcript({
             )}
             {wanted.needs.length > 0 && connectors?.(wanted.needs, about)}
             {keyed.providers.length > 0 && keys?.(keyed.providers)}
-            {approvable?.at === at && (
-              <div className="draft-buttons">
-                <button type="button" className="btn btn-small btn-primary" onClick={() => onApprove!(approvable.file)}>
-                  <Check size={14} aria-hidden="true" /> Approve and go ahead
-                </button>
-              </div>
+            {sources.has(at) && <Sources rows={sources.get(at)!} />}
+            {answers.has(at) && !parts.file && !file && item.text.trim() && (
+              <button
+                type="button"
+                className="btn btn-small btn-quiet agent-copy"
+                onClick={() => {
+                  void navigator.clipboard.writeText(item.text);
+                  showToast({ kind: "done", text: "Answer copied." });
+                }}
+              >
+                <Copy size={14} aria-hidden="true" /> Copy answer
+              </button>
+            )}
+            {!busy && at === items.length - 1 && onFollowUp && !parts.file && !file && (
+              <WrittenChoice message={item.text} who={who ?? "Noon"} send={onFollowUp} />
             )}
           </div>
         );
@@ -161,29 +217,41 @@ export function Transcript({
       case "tool":
         return (
           <div key={at} className="agent-step" data-dot={item.state}>
-            <p className="agent-tool">
-              <span className="sr-only">{TOOL_STATE[item.state]}: </span>
-              <strong>{toolTitle(item.name)}</strong>
-              <span className="mono selectable">{item.summary}</span>
-            </p>
+            <Action tool={item} />
             {item.doing && <p className="hint agent-doing selectable">{item.doing}</p>}
           </div>
         );
       case "job":
-        return <JobCard key={item.job.id} job={item.job} onOpen={onOpenFlow} onStop={stopJob} onAnswer={answerJob} />;
-      case "ask":
         return (
-          <PermissionCard
-            key={at}
-            ask={item}
-            who={who}
-            goesOn={goesOn}
-            onAnswer={talk.answer}
-            drafts={talk.drafts}
-            onRevise={talk.revise}
-            onFollowUp={onFollowUp}
-          />
+          <div key={item.job.id} className="job">
+            <JobCard job={item.job} onOpen={onOpenFlow} onStop={stopJob} onAnswer={answerJob} onLimit={limitJob} />
+            {item.job.proposal && proposal(item.job.proposal, about, approval(at, item.job.proposal))}
+          </div>
         );
+      case "ask": {
+        const found = items[pairs.get(at) ?? -1];
+        const tool =
+          found?.type === "tool"
+            ? found
+            : { name: item.tool, summary: item.summary, state: item.answer === "allowed" ? ("ok" as const) : ("failed" as const) };
+        const step = item.answer !== null && !onlyAsks(item.tool);
+        return (
+          <div key={at} className={step ? "agent-step" : undefined} data-dot={step ? tool.state : undefined}>
+            <PermissionCard
+              ask={item}
+              who={who}
+              goesOn={goesOn}
+              line={step && <ActionLine tool={tool} answer={item.answer} />}
+              onAnswer={talk.answer}
+              drafts={talk.drafts}
+              onRevise={talk.revise}
+              onCreate={onCreate && ((flow) => onCreate(flow, () => talk.created(item.id)))}
+              onFollowUp={onFollowUp}
+            />
+            {found?.type === "tool" && found.doing && <p className="hint agent-doing selectable">{found.doing}</p>}
+          </div>
+        );
+      }
       case "note":
         return (
           <p key={at} className={item.tone === "bad" ? "bad selectable" : "hint"}>
@@ -214,7 +282,22 @@ export function Transcript({
     >
       <div ref={said} className="agent-said">
         {!items.length && welcome}
-        {items.map(draw)}
+        {items.map((item, at) => {
+          const fold = folds.get(at);
+          if (!fold && elsewhere.has(at)) return null;
+          return (
+            <LatestProposal.Provider key={at} value={at === preview}>
+              {fold ? (
+                <details className="agent-worked">
+                  <summary>{fold.words}</summary>
+                  <div>{fold.parts.map((part) => draw(items[part], part))}</div>
+                </details>
+              ) : (
+                draw(item, at)
+              )}
+            </LatestProposal.Provider>
+          );
+        })}
         {failed && onRetry && (
           <div className="agent-again">
             <button type="button" className="btn btn-small" onClick={onRetry}>
@@ -234,6 +317,18 @@ export function Transcript({
             </button>
             <p className="hint">Opens the flows it ran, joined in order, so you can run them again without a model.</p>
           </div>
+        )}
+        {onMakeFlow && !busy && couldBeFlow(items) && (
+          <section className="flow-idea" aria-label="Make a flow of this">
+            <WandSparkles size={18} aria-hidden="true" />
+            <div>
+              <strong>Do this again another time?</strong>
+              <p className="hint">Noon can make a flow of it, to run again or to share. You see it before it is saved.</p>
+            </div>
+            <button type="button" className="btn btn-small" onClick={onMakeFlow}>
+              Make a flow
+            </button>
+          </section>
         )}
         {busy && (
           <p className="agent-working" data-waiting={talk.waiting || undefined}>

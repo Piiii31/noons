@@ -1,11 +1,21 @@
 import { describe, expect, it } from "vitest";
 import type { ChatItem } from "./chat";
-import { approvableAt, planWords } from "./approve";
+import { approvableAt, planWords, previewAt } from "./approve";
 
 const file = "---\nflowagent: 1\nname: Report\n---\n\n```flow\nnodes:\n  - { id: a, type: agent, prompt: write }\nedges: []\n```";
 const planned: ChatItem = { type: "you", text: "make a report", planning: true };
 const answer: ChatItem = { type: "claude", text: `Here is the plan.\n\n${file}\n\nShall I?` };
 const ask = (tool: string): ChatItem => ({ type: "ask", id: "q", tool, summary: "", wants: [], input: {}, risky: false, answer: null });
+
+describe("the automatic flow preview", () => {
+  it("leaves regular chat alone and follows the latest actual proposal", () => {
+    expect(previewAt([planned, {type:"claude", text:"Thinking"}])).toBe(-1);
+    expect(previewAt([planned, answer, ask("ExitPlanMode")])).toBe(1);
+    const draft = {...ask("mcp__noon__write_flow"), input:{markdown:file}};
+    expect(previewAt([planned, answer, draft])).toBe(2);
+    expect(previewAt([planned, draft, answer])).toBe(2);
+  });
+});
 
 describe("a plan written into an answer", () => {
   it("can be approved where no card asked about it", () => {

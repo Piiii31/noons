@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { EMPTY_CHAT, type Chat } from "./chat";
-import { conversationOf, forget, keepConversations, remember, storedConversations, type Conversation } from "./talks";
+import { byFolder, conversationOf, forget, keepConversations, remember, storedConversations, type Conversation } from "./talks";
 
 const chat = (more: Partial<Chat>): Chat => ({
   ...EMPTY_CHAT,
@@ -66,6 +66,24 @@ describe("a conversation worth keeping", () => {
   });
 });
 
+describe("a chat brought back", () => {
+  it("keeps what was said to an action with the action", () => {
+    const about = { id: "t", summary: "x.txt" };
+    const saved = conversationOf(
+      chat({
+        items: [
+          { type: "you", text: "write it" },
+          { type: "tool", ...about, name: "Write", state: "ok" },
+          { type: "ask", ...about, tool: "Write", input: { content: "secret" }, risky: false, wants: [], answer: "allowed" },
+        ],
+      }),
+      5,
+    )!;
+
+    expect(saved.items.slice(1)).toEqual([{ type: "tool", ...about, name: "Write", state: "ok", answer: "allowed" }]);
+  });
+});
+
 describe("the list of past conversations", () => {
   it("puts the latest first and replaces the one it already had", () => {
     const list = remember(remember([one("a"), one("b")], one("c", 3)), one("b", 4));
@@ -107,9 +125,33 @@ describe("the list of past conversations", () => {
     expect(() => keepConversations(storage, "k", list)).not.toThrow();
   });
 
+  it("leaves out the flow a message was about, which is only for while the app is open", () => {
+    const about = { name: "News", path: null, flowThen: { big: true } as never };
+    let written = "";
+    keepConversations({ setItem: (_, text) => void (written = text) }, "k", [
+      { ...one("a"), items: [{ type: "you", text: "hi", about }] },
+    ]);
+    expect(written).toContain("News");
+    expect(written).not.toContain("flowThen");
+  });
+
   it("reads back only what is shaped like a conversation", () => {
     expect(storedConversations(JSON.stringify([one("a"), { id: 2 }, null]))).toEqual([one("a")]);
     expect(storedConversations("not json")).toEqual([]);
     expect(storedConversations(null)).toEqual([]);
+  });
+});
+
+describe("the chats in the menu", () => {
+  it("stand under their folder, the one used last first", () => {
+    const list = [
+      { ...one("old", 1), folder: "C:/shop" },
+      { ...one("newest", 9), folder: "C:/shop" },
+      { ...one("middle", 5), folder: "C:/mail" },
+    ];
+    expect(byFolder(list).map(({ folder, chats }) => [folder, chats.map((chat) => chat.id)])).toEqual([
+      ["C:/shop", ["newest", "old"]],
+      ["C:/mail", ["middle"]],
+    ]);
   });
 });

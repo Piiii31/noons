@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use clap::{Parser, Subcommand};
 use flow_app::providers::engine_for;
+use flow_app::reach::with_reach;
 use flow_app::tools::with_tools;
 use flow_app::{
     bridged, data_dir, fill_roles, global_skills, run_recorded, web_hub, History, Keychain,
@@ -261,6 +262,7 @@ async fn run(
     fill_roles(&mut ready, &Settings::load(&data_dir()));
     // The tools the flow carries, and the values saved for them.
     let options = with_tools(&Keychain, &data_dir(), &ready, options);
+    let options = with_reach(&data_dir(), &ready, "", None, options);
 
     let values = match preflight(&ready, &options) {
         Ok(values) => values,
@@ -272,14 +274,31 @@ async fn run(
     }
 
     let recorder = record(&flow, file, &options, values);
+    let options = match &recorder {
+        Some(recorder) => with_reach(&data_dir(), &ready, recorder.id(), None, options),
+        None => options,
+    };
     // Without Claude Code, a flow that only uses other providers still runs;
     // a Claude step then says that it could not start.
-    let claude = ClaudeCli::discover().unwrap_or_else(|_| ClaudeCli {
-        program: "claude".into(),
-        hide_window: false,
-    });
     let data = data_dir();
-    let engine = engine_for(&data, &Settings::load(&data), claude);
+    let settings = Settings::load(&data);
+    let claude = ClaudeCli {
+        program: settings.claude_program().unwrap_or_default(),
+        hide_window: false,
+    };
+    let engine = engine_for(&data, &settings, claude);
+    let mut options = options;
+    let others = flow_app::others_now(
+        data.clone(),
+        None,
+        false,
+        Default::default(),
+        Default::default(),
+    );
+    options.resting = Some(flow_app::routing::route_gate(
+        &flow_app::Resting::in_dir(&data),
+        Some(others),
+    ));
     let mut printer = Printer::new(std::io::stdout());
     let outcome = {
         let running = run_recorded(&ready, Arc::new(engine), options, recorder, |event| {

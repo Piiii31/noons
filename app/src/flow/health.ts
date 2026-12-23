@@ -1,8 +1,9 @@
 // "Check my setup": everything Noon needs, each as a line that says whether it works,
 // and a button to fix it when it does not. Nothing here costs anything or starts a run.
 
-import type { ProviderStatus, ToolState } from "../api";
+import type { Description, ProviderStatus, ToolState } from "../api";
 import { claudeNotice, type ClaudeStatus } from "./claude";
+import { testResult } from "./connectors";
 import { SAYS, type ConnectorState } from "./connectorStatus";
 import { providerInfo, PROVIDERS, type ProviderId } from "./providers";
 import { readiness } from "./providerState";
@@ -11,9 +12,9 @@ export type CheckTone = "ok" | "problem" | "quiet";
 
 /** What the button on a line does: the screen that fixes it. */
 export interface CheckFix {
-  kind: "settings" | "folder" | "github" | "connector" | "program" | "claude";
+  kind: "settings" | "browser" | "folder" | "github" | "connector" | "program" | "claude" | "skill";
   label: string;
-  /** The connector or program, when the fix is about one. */
+  /** The connector, program or skill, when the fix is about one. */
   name?: string;
 }
 
@@ -35,6 +36,10 @@ export interface CheckInput {
   /** What the open flow uses, with how each connector answered. */
   connectors: { name: string; state: ConnectorState | undefined }[];
   programs: ToolState[];
+  /** Whether Noon's own browser is there. `null` when the open flow does not need it. */
+  browser: boolean | null;
+  /** Whether apps can be worked in here. `null` when the open flow works in none. */
+  desktop: boolean | null;
 }
 
 /** Claude Code has a line of its own, so it is not one of the other providers. */
@@ -120,9 +125,9 @@ function connectorCheck({ name, state }: CheckInput["connectors"][number]): Chec
         fix,
       };
     case "needs-auth":
-      return { id, tone: "problem", title: `${name} needs you to sign in`, about: "Needs sign-in.", fix };
+      return { id, tone: "problem", title: `${name} needs you to sign in`, about: testResult(status).text, fix };
     case "failed":
-      return { id, tone: "problem", title: `${name} does not start`, about: "It did not answer.", fix };
+      return { id, tone: "problem", title: `${name} does not start`, about: testResult(status).text, fix };
     case "app-removed":
       return { id, tone: "problem", title: `${name} was removed`, about: "Apps were taken out of Noon.", fix };
     default:
@@ -134,7 +139,7 @@ function programCheck(program: ToolState): Check {
   const id = `program:${program.name}`;
   const fix: CheckFix = { kind: "program", label: "Set it up", name: program.name };
   if (!program.installed) {
-    return { id, tone: "problem", title: `${program.name} is not installed`, about: "Not installed yet.", fix };
+    return { id, tone: "problem", title: `${program.name} is not installed`, about: "A program from GitHub that the flow runs.", fix };
   }
   const lacking = program.env.filter((one) => !one.set).map((one) => one.name);
   if (lacking.length > 0) {
@@ -142,6 +147,56 @@ function programCheck(program: ToolState): Check {
   }
   return { id, tone: "ok", title: `${program.name} is installed`, about: "The flow can run it." };
 }
+
+/** A skill the open flow uses that is not on this computer. */
+export const missingSkill = ({ name, source }: Description["skills"][number]): Check => ({
+  id: `skill:${name}`,
+  tone: "problem",
+  title: `${name} is not installed`,
+  about: source ? `A skill from ${source.repo}.` : "The flow does not say where to get this skill. Look for it under Discover.",
+  fix: source ? { kind: "skill", label: "Review and install", name } : undefined,
+});
+
+/** Said where a flow reads full pages and there is nothing to read them with. */
+export const NO_BROWSER = "This flow opens full pages. Add a browser for that in Settings, under Web and apps.";
+
+const browserCheck = (ready: boolean): Check =>
+  ready
+    ? { id: "browser", tone: "ok", title: "Noon has a browser of its own", about: "The flow can read full pages with it." }
+    : {
+        id: "browser",
+        tone: "problem",
+        title: "No browser to open full pages with",
+        about: "The flow reads pages with a browser of Noon’s own.",
+        fix: { kind: "browser", label: "Add one" },
+      };
+
+/** The same for a flow that works in an app. */
+export const NO_DESKTOP = "This flow works in an app on this computer. Turn that on in Settings, under Web and apps.";
+
+const desktopCheck = (ready: boolean): Check =>
+  ready
+    ? { id: "desktop", tone: "ok", title: "Work in apps is on", about: "The flow can work in the apps it names." }
+    : {
+        id: "desktop",
+        tone: "problem",
+        title: "Work in apps is off",
+        about: "The flow works in one, and Noon may not do that yet.",
+        fix: { kind: "browser", label: "Turn it on" },
+      };
+
+/** What the open flow works with, each with how it stands. */
+export const toolChecks = ({
+  connectors,
+  programs,
+  browser,
+  desktop,
+}: Pick<CheckInput, "connectors" | "programs" | "browser" | "desktop">): Check[] => [
+  ...connectors.map(connectorCheck),
+  ...programs.map(programCheck),
+  ...(browser === null ? [] : [browserCheck(browser)]),
+  ...(desktop === null ? [] : [desktopCheck(desktop)]),
+];
 
 export function checkSetup(input: CheckInput): Check[] {
   const name = input.folder.split(/[\\/]/).filter(Boolean).pop() ?? input.folder;
@@ -166,8 +221,7 @@ export function checkSetup(input: CheckInput): Check[] {
           about: "Only needed to publish a flow as a link. Finding skills and programs needs no account.",
           fix: { kind: "github", label: "Connect" },
         },
-    ...input.connectors.map(connectorCheck),
-    ...input.programs.map(programCheck),
+    ...toolChecks(input),
   ];
 }
 

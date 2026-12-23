@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use flow_app::{Conductor, FlowJob, JobState, Library, Runs};
+use flow_app::{Conductor, FlowJob, JobState, Library, Runs, StepState};
 use flow_runner::{ClaudeEvent, ClaudeRequest, Engine, EngineError, NodeResult, Session, Toolbox};
 use serde_json::{json, Value};
 use tokio::sync::mpsc::UnboundedSender;
@@ -1403,9 +1403,9 @@ async fn asking_to_run_a_flow_that_searches_says_when_a_step_cannot() {
         let said: Vec<String> = rights.into_iter().map(|right| right.says).collect();
         said.join("; ")
     };
-    // Nothing is known about a key, so nothing is said of it.
+    // Nothing is known about a search, so nothing is said of it.
     assert!(said().contains("search the web"), "{}", said());
-    assert!(!said().contains("Tavily"), "{}", said());
+    assert!(!said().contains("cannot search"), "{}", said());
 
     bench.conductor.searching(false, None);
     assert!(
@@ -1415,5 +1415,264 @@ async fn asking_to_run_a_flow_that_searches_says_when_a_step_cannot() {
     );
 
     bench.conductor.searching(true, None);
-    assert!(!said().contains("Tavily"), "{}", said());
+    assert!(!said().contains("cannot search"), "{}", said());
+    assert!(said().contains("api.keenable.ai"), "{}", said());
+}
+
+/// Fails a step that is asked anything with `BAD` in it.
+struct Picky;
+
+impl Engine for Picky {
+    async fn run(
+        &self,
+        req: ClaudeRequest,
+        _events: UnboundedSender<ClaudeEvent>,
+    ) -> Result<NodeResult, EngineError> {
+        let bad = req.prompt.contains("BAD");
+        Ok(NodeResult {
+            subtype: if bad { "error" } else { "success" }.into(),
+            is_error: bad,
+            text: if bad { "it broke" } else { "fine" }.into(),
+            ..Default::default()
+        })
+    }
+}
+
+const SPARED: &str = "nodes:\n  - { id: good, type: agent, prompt: GOOD work }\n  - { id: bad, type: agent, prompt: BAD work, on_fail: { leave_out: true } }\nedges: []";
+const LONE: &str = "nodes:\n  - { id: bad, type: agent, prompt: BAD work, on_fail: { leave_out: true } }\nedges: []";
+
+#[tokio::test]
+async fn a_job_with_a_step_left_out_still_succeeds() {
+    let (bench, _) = bench(Picky, Duration::from_secs(10));
+    bench.save("spared.md", &file("Spared", "", SPARED));
+    let said = bench
+        .call("run_flow", json!({"name": "Spared"}))
+        .await
+        .unwrap();
+    assert_eq!(json_of(&said)["state"], "succeeded", "{said}");
+}
+
+#[tokio::test]
+async fn a_job_whose_only_step_was_left_out_says_why_it_failed() {
+    let (bench, _) = bench(Picky, Duration::from_secs(10));
+    bench.save("lone.md", &file("Lone", "", LONE));
+    let said = bench
+        .call("run_flow", json!({"name": "Lone"}))
+        .await
+        .unwrap();
+    let done = json_of(&said);
+    assert_eq!(done["state"], "failed", "{said}");
+    assert!(said.contains("bad: it broke"), "{said}");
+}
+
+/// At its limit on the first call, and answers from then on.
+#[derive(Default)]
+struct FullOnce(std::sync::atomic::AtomicBool);
+
+impl Engine for FullOnce {
+    async fn run(
+        &self,
+        req: ClaudeRequest,
+        _events: UnboundedSender<ClaudeEvent>,
+    ) -> Result<NodeResult, EngineError> {
+        let first = !self.0.swap(true, std::sync::atomic::Ordering::SeqCst);
+        Ok(NodeResult {
+            subtype: "success".into(),
+            is_error: first,
+            text: match first {
+                true => "You've hit your limit".into(),
+                false => format!("out:{}", req.prompt),
+            },
+            ..Default::default()
+        })
+    }
+}
+
+/// The job once it says what it waits for.
+async fn at_its_limit(bench: &Bench) -> FlowJob {
+    for _ in 0..200 {
+        let held = bench
+            .conductor
+            .jobs()
+            .into_iter()
+            .find(|j| !j.limits.is_empty());
+        if let Some(job) = held {
+            return job;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("no job came to a limit");
+}
+
+#[tokio::test]
+async fn a_job_says_which_limit_it_waits_at_until_it_is_answered() {
+    let (bench, _) = bench(FullOnce::default(), Duration::from_secs(10));
+    bench.save("one.md", &file("One", TOPIC, ONE));
+    let started = bench
+        .call(
+            "start_flow",
+            json!({"name": "One", "inputs": {"topic": "solar"}}),
+        )
+        .await
+        .unwrap();
+    let id = json_of(&started)["job"].as_str().unwrap().to_string();
+
+    let held = at_its_limit(&bench).await;
+
+    assert_eq!(held.state, JobState::Paused);
+    assert_eq!(held.limits[0].node, "a");
+    assert_eq!(held.limits[0].why, flow_runner::Why::Limit);
+    assert_eq!(held.limits[0].until, None);
+    assert!(held.limits[0].spend.is_none());
+
+    assert!(bench.runs.choose(&id, "a", flow_runner::LimitChoice::Now));
+    let done = bench.call("wait_flow", json!({"job": id})).await.unwrap();
+    assert_eq!(json_of(&done)["state"], "succeeded", "{done}");
+    assert!(bench.conductor.jobs()[0].limits.is_empty());
+}
+
+#[tokio::test]
+async fn a_model_taking_over_is_told_of_the_flows_still_going() {
+    let gate = Arc::new(Semaphore::new(0));
+    let (bench, _) = bench(Gated(gate.clone()), Duration::from_secs(10));
+    bench.save("one.md", &file("One", TOPIC, ONE));
+    assert_eq!(bench.tools.standing(), None);
+    let started = bench
+        .call(
+            "start_flow",
+            json!({"name": "One", "inputs": {"topic": "solar"}}),
+        )
+        .await
+        .unwrap();
+    let id = json_of(&started)["job"].as_str().unwrap().to_string();
+
+    let told = bench.tools.standing().expect("a flow is going");
+    assert!(told.contains(&id) && told.contains("One"), "{told}");
+    assert!(told.contains("Do not start"), "{told}");
+
+    // Ended, and nobody has read what it made: it is still to be read, not run again.
+    gate.add_permits(1);
+    for _ in 0..200 {
+        if bench.conductor.jobs()[0].state.is_over() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let told = bench.tools.standing().expect("its result is unread");
+    assert!(told.contains(&id) && told.contains("wait_flow"), "{told}");
+
+    bench.call("wait_flow", json!({"job": id})).await.unwrap();
+    assert_eq!(
+        bench.tools.standing(),
+        None,
+        "read, there is nothing to tell"
+    );
+}
+
+#[tokio::test]
+async fn a_job_shows_what_each_step_was_asked_answered_and_which_model_is_on_it() {
+    let (bench, _) = bench(Echo::default(), Duration::from_secs(10));
+    bench.save("two.md", &file("Two", TOPIC, TWO));
+    bench
+        .call(
+            "run_flow",
+            json!({"name": "two", "inputs": {"topic": "solar"}, "model": "haiku"}),
+        )
+        .await
+        .unwrap();
+
+    let job = bench.conductor.jobs().remove(0);
+    // The step that only shows the result is not one a person looks into.
+    let ids: Vec<&str> = job.steps.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids, ["a", "b"]);
+    let first = &job.steps[0];
+    assert_eq!(first.title, "A");
+    assert_eq!(first.state, StepState::Done);
+    assert_eq!(first.model.as_deref(), Some("haiku"));
+    assert_eq!(first.asked.as_deref(), Some("hello solar"));
+    assert_eq!(first.answer.as_deref(), Some("out:hello solar"));
+    assert!((first.cost_usd - 0.25).abs() < 1e-9);
+    assert!(first.started.is_some() && first.ended >= first.started);
+
+    // Nothing of it goes to the model with the job.
+    let said = bench.call("flow_status", json!({})).await.unwrap();
+    assert!(!said.contains("asked"), "{said}");
+}
+
+#[tokio::test]
+async fn a_step_that_was_never_reached_is_said_to_be_skipped() {
+    let (bench, _) = bench(Flaky::new("hello", false), Duration::from_secs(10));
+    bench.save("two.md", &file("Two", TOPIC, TWO));
+    bench
+        .call(
+            "run_flow",
+            json!({"name": "two", "inputs": {"topic": "solar"}}),
+        )
+        .await
+        .unwrap();
+
+    let job = bench.conductor.jobs().remove(0);
+
+    assert_eq!(job.steps[0].state, StepState::Failed);
+    assert!(job.steps[0].error.is_some(), "{:?}", job.steps[0]);
+    assert_eq!(job.steps[1].state, StepState::Skipped);
+    assert_eq!(job.steps[1].asked, None);
+}
+
+/// Agrees when a judge asks, and answers with the prompt otherwise.
+#[derive(Default)]
+struct Judging(Echo);
+
+impl Engine for Judging {
+    async fn run(
+        &self,
+        req: ClaudeRequest,
+        events: UnboundedSender<ClaudeEvent>,
+    ) -> Result<NodeResult, EngineError> {
+        let judged = req.json_schema.is_some();
+        let mut result = self.0.run(req, events).await?;
+        result.structured = judged.then(|| json!({"agreed": true, "conclusion": "agreed"}));
+        Ok(result)
+    }
+}
+
+/// The whole of a job that needs research side by side on the web, a debate and a yes, built
+/// from Noon's own steps.
+#[tokio::test]
+async fn research_side_by_side_a_debate_and_an_approval_are_steps_of_one_flow() {
+    const GRAPH: &str = "nodes:\n  - { id: market, type: agent, prompt: \"search the market for {{inputs.topic}}\" }\n  - { id: tools, type: agent, prompt: \"search for tools for {{inputs.topic}}\" }\n  - { id: weigh, type: debate, max_rounds: 1, stop: rounds, participants: [{role: For}, {role: Against}], prompt: \"weigh {{market.output}} and {{tools.output}}\" }\n  - { id: yes, type: checkpoint, message: Go ahead? }\n  - { id: shown, type: output }\nedges:\n  - market -> weigh\n  - tools -> weigh\n  - weigh -> yes\n  - yes -> shown";
+    let (bench, _) = bench(Judging::default(), Duration::from_secs(10));
+    let flow = file(
+        "Study",
+        &format!("{TOPIC}permissions: [WebSearch]\n"),
+        GRAPH,
+    );
+    bench
+        .call("write_flow", json!({"markdown": flow}))
+        .await
+        .unwrap();
+    bench.tools.allow(&bench.tools.wants(
+        "start_flow",
+        &json!({"name": "Study", "inputs": {"topic": "solar"}}),
+    ));
+
+    let started = bench
+        .call(
+            "start_flow",
+            json!({"name": "Study", "inputs": {"topic": "solar"}}),
+        )
+        .await
+        .unwrap();
+    let id = json_of(&started)["job"].as_str().unwrap().to_string();
+    let job = waiting_for_a_person(&bench, &id).await;
+
+    let state = |step: &str| job.steps.iter().find(|s| s.id == step).unwrap().state;
+    for done in ["market", "tools", "weigh"] {
+        assert_eq!(state(done), StepState::Done, "{done}");
+    }
+    assert_eq!(state("yes"), StepState::Paused);
+
+    assert!(bench.runs.answer(&id, "yes", Some("yes".into())));
+    let said = bench.call("wait_flow", json!({"job": id})).await.unwrap();
+    assert_eq!(json_of(&said)["state"], "succeeded", "{said}");
 }

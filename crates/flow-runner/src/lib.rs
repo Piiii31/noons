@@ -12,6 +12,7 @@ mod limit;
 mod locate;
 mod manage;
 mod models;
+pub mod operations;
 mod preflight;
 mod provider;
 mod skills;
@@ -28,14 +29,15 @@ pub use events::{parse_line, ClaudeEvent, NodeResult};
 pub use executor::{run_flow, HelperNews, RunEvent, RunReport, MOST_MODELS_AT_ONCE};
 pub use hooked::Hooked;
 pub use limit::{
-    of_error, of_result, unix_now, wait_for, AccountChange, Limit, LimitChoice, LimitGate, Paused,
-    RateLimit, Spend, Switch, DEFAULT_WAIT,
+    of_error, of_result, trouble_of_error, trouble_of_result, unix_now, wait_for, AccountChange,
+    Limit, LimitChoice, LimitGate, Paused, RateLimit, RestingGate, Spend, Switch, Why,
+    DEFAULT_WAIT,
 };
 pub use locate::{locate, locate_in, resolve_cli, Places, ResolvedCli};
 pub use models::{cheapest, ModelInfo};
 pub use preflight::{
     check, is_removed_app, preflight, Approver, Checkpoint, Kept, PreflightError, Ready,
-    RunOptions, Serve, ToolHost,
+    RunOptions, Serve, StepOf, StepTools, ToolHost, OWN,
 };
 pub use provider::{join_model, removed, split_model, Provider, Reach, Service, Target, CUSTOM};
 pub use skills::{build_plugin, find_skill, skill_search_dirs, SkillError, PLUGIN_NAME};

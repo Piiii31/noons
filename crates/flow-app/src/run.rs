@@ -18,6 +18,8 @@ use crate::connectors::{with_saved_keys, Keychain};
 use crate::history::{History, NewRun, Recorder, RunRecord, Trigger};
 use crate::library::Library;
 use crate::providers::engine_for;
+use crate::reach::with_reach;
+use crate::resting::Resting;
 use crate::roles::fill_roles;
 use crate::schedule::{ScheduleError, Schedules};
 use crate::settings::Settings;
@@ -51,6 +53,19 @@ pub async fn run_recorded<E: Engine>(
     let (sender, mut receiver) = unbounded_channel();
     // Every run comes through here: from the app, the command line or a schedule.
     let options = with_saved_keys(&Keychain, flow, options);
+    if let (Some(writer), Some(id)) = (
+        &mut recorder,
+        options.tools.as_ref().and_then(|host| host.lineage.clone()),
+    ) {
+        if let Err(error) = writer.remember_lineage(id) {
+            let error =
+                PreflightError::Recovery(format!("cannot save program recovery state: {error}"));
+            return Outcome {
+                record: recorder.map(|r| r.fail(error.to_string())),
+                report: Err(error),
+            };
+        }
+    }
     let running = run_flow(flow, engine, options, sender);
     tokio::pin!(running);
     let report = loop {
@@ -81,20 +96,16 @@ pub async fn run_scheduled(
         .load(id)?
         .claude
         .filter(|path| path.is_file());
-    let claude = match saved {
-        Some(program) => ClaudeCli {
-            program,
-            hide_window,
-        },
-        // If there is none, the nodes fail and the history says so.
-        None => ClaudeCli::discover().unwrap_or_else(|_| ClaudeCli {
-            program: "claude".into(),
-            hide_window,
-        }),
-    };
+    let settings = Settings::load(data);
+    let program =
+        if settings.claude_path.is_some() || std::env::var_os("FLOWAGENT_CLAUDE").is_some() {
+            settings.claude_program().ok()
+        } else {
+            saved.or_else(|| settings.claude_program().ok())
+        };
     let claude = ClaudeCli {
+        program: program.unwrap_or_default(),
         hide_window,
-        ..claude
     };
     // Who takes over a step whose model is at its limit.
     let program = Some(claude.program.clone());
@@ -107,7 +118,14 @@ pub async fn run_scheduled(
     );
     // Claude Code runs the Claude steps; the rest go where their model names say.
     let engine = engine_for(data, &Settings::load(data), claude);
-    run_scheduled_standing_by(data, id, Arc::new(engine), Some(others)).await
+    scheduled(
+        data,
+        id,
+        Arc::new(engine),
+        Some(others),
+        Resting::in_dir(data),
+    )
+    .await
 }
 
 pub async fn run_scheduled_with<E: Engine>(
@@ -125,6 +143,17 @@ pub async fn run_scheduled_standing_by<E: Engine>(
     engine: Arc<E>,
     others: Option<Others>,
 ) -> Result<RunRecord, ScheduleError> {
+    let resting = Resting::in_dir(data).with_engine(engine.clone());
+    scheduled(data, id, engine, others, resting).await
+}
+
+async fn scheduled<E: Engine>(
+    data: &Path,
+    id: &str,
+    engine: Arc<E>,
+    others: Option<Others>,
+    resting: Resting,
+) -> Result<RunRecord, ScheduleError> {
     let schedules = Schedules::new(data);
     let schedule = schedules.load(id)?;
     let text = std::fs::read_to_string(schedules.flow_file(id))
@@ -139,7 +168,15 @@ pub async fn run_scheduled_standing_by<E: Engine>(
         by: Trigger::Scheduled,
     };
     let recorder = alone.recorder(data)?;
-    let (record, result) = run_alone(data, alone, recorder, engine.clone(), others.clone()).await;
+    let (record, result) = run_alone(
+        data,
+        alone,
+        recorder,
+        engine.clone(),
+        others.clone(),
+        resting.clone(),
+    )
+    .await;
 
     // What is to start after it runs here too, while this program is up.
     let mut next: VecDeque<_> = match result {
@@ -152,7 +189,8 @@ pub async fn run_scheduled_standing_by<E: Engine>(
         let Ok(recorder) = alone.recorder(data) else {
             continue;
         };
-        let ran = run_alone(data, alone, recorder, engine.clone(), others.clone()).await;
+        let (others, resting) = (others.clone(), resting.clone());
+        let ran = run_alone(data, alone, recorder, engine.clone(), others, resting).await;
         if let (_, Some(result)) = ran {
             next.extend(Triggers::new(data).after(&flow, &result, depth));
         }
@@ -178,10 +216,12 @@ pub(crate) fn alone_options(
         timeout: None,
         connectors: Default::default(),
         on_limit: None,
+        resting: None,
         keep_sessions: true,
         resume: Default::default(),
         tools: None,
         serve: Some(crate::bridged()),
+        own: None,
     }
 }
 
@@ -219,6 +259,7 @@ pub(crate) async fn run_alone<E: Engine>(
     recorder: Recorder,
     engine: Arc<E>,
     others: Option<Others>,
+    resting: Resting,
 ) -> (RunRecord, Option<String>) {
     let flow = alone
         .text
@@ -236,9 +277,10 @@ pub(crate) async fn run_alone<E: Engine>(
     let patient = LimitGate::patient(Duration::from_secs(patience * 60));
     let options = RunOptions {
         timeout: Some(CALL_TIMEOUT),
+        resting: Some(crate::routing::route_gate(&resting, others.clone())),
         on_limit: Some(match others {
-            Some(others) => moving_on(others, patient),
-            None => patient,
+            Some(others) if settings.switch_models => moving_on(others, resting, patient),
+            _ => patient,
         }),
         ..alone_options(
             alone.inputs,
@@ -248,6 +290,7 @@ pub(crate) async fn run_alone<E: Engine>(
         )
     };
     let options = with_tools(&Keychain, data, &flow, options);
+    let options = with_reach(data, &flow, recorder.id(), None, options);
     let outcome = run_recorded(&flow, engine, options, Some(recorder), |_| {}).await;
     let result = match &outcome.report {
         Ok(report) if report.failed.is_empty() => Some(result_of(&flow.graph, &report.outputs)),

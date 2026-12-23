@@ -25,6 +25,35 @@ use crate::repair::{repair_json, written_calls};
 use crate::tools;
 use crate::words;
 
+// OpenAI strict structured output requires a closed object at every depth.
+// Keep flexible schemas in the prompt instead of changing their meaning.
+fn codex_schema(raw: &str) -> Option<Vec<u8>> {
+    fn close(v: &mut Value) -> Option<()> {
+        if v["type"] == "object" {
+            if !v["additionalProperties"].is_null() && v["additionalProperties"] != false {
+                return None;
+            }
+            let props = v["properties"].as_object()?;
+            let required = v["required"].as_array()?;
+            if props.len() != required.len()
+                || !props.keys().all(|k| required.iter().any(|r| r == k))
+            {
+                return None;
+            }
+            v["additionalProperties"] = json!(false);
+            for child in v["properties"].as_object_mut()?.values_mut() {
+                close(child)?;
+            }
+        } else if v["type"] == "array" {
+            close(v.get_mut("items")?)?;
+        }
+        Some(())
+    }
+    let mut schema: Value = serde_json::from_str(raw).ok()?;
+    close(&mut schema)?;
+    serde_json::to_vec(&schema).ok()
+}
+
 /// Why a program asks for Noon's tools in words.
 const WHY_IN_WORDS: &str = "These are not among your own tools: Noon runs them for you.";
 
@@ -127,14 +156,18 @@ impl Offered<'_> {
     }
 }
 
-/// Starts Noon's own connector for a step that runs flows. Any other connector
-/// is one these programs cannot be given.
+/// Only start the toolbox and verified program servers attached by the runner.
 async fn for_step(req: &ClaudeRequest, label: &str) -> Result<Offered<'static>, String> {
     let others: Vec<&str> = req
         .mcp_allow
         .iter()
         .map(String::as_str)
-        .filter(|name| *name != TOOLBOX_SERVER)
+        .filter(|name| {
+            *name != TOOLBOX_SERVER
+                && !(name.starts_with("tool-")
+                    && req.mode != StepMode::Plan
+                    && req.program_servers.iter().any(|program| program == name))
+        })
         .collect();
     if !others.is_empty() {
         return Err(format!(
@@ -145,22 +178,38 @@ async fn for_step(req: &ClaudeRequest, label: &str) -> Result<Offered<'static>, 
     if req.mcp_allow.is_empty() {
         return Ok(Offered::Nothing);
     }
-    let ours = req
+    let config = req
         .mcp_config
         .as_deref()
-        .and_then(|text| serde_json::from_str::<Value>(text).ok())
-        .map(|config| {
-            json!({ "mcpServers": { TOOLBOX_SERVER: config["mcpServers"][TOOLBOX_SERVER] } })
-                .to_string()
-        });
-    let (pool, problems) = Pool::start(ours.as_deref(), &req.cwd).await;
+        .and_then(|s| serde_json::from_str::<Value>(s).ok())
+        .ok_or("Missing connector settings")?;
+    let mut servers = serde_json::Map::new();
+    for name in &req.mcp_allow {
+        let server = config["mcpServers"]
+            .get(name)
+            .ok_or_else(|| format!("Missing connector {name}"))?;
+        servers.insert(name.clone(), server.clone());
+    }
+    let ours = json!({"mcpServers":servers}).to_string();
+    let (pool, problems) = Pool::start(Some(&ours), &req.cwd).await;
     if !problems.is_empty() || pool.is_empty() {
         return Err(format!(
             "The step could not reach Noon's flows. {}",
             problems.join(" ")
         ));
     }
-    let allowed = [TOOLBOX_SERVER.to_string()];
+    // Explicit per-method grants narrow access just as they do in Claude Code.
+    let allowed: Vec<_> = req
+        .mcp_allow
+        .iter()
+        .filter(|name| {
+            let method = format!("mcp__{name}__");
+            !req.permissions
+                .iter()
+                .any(|right| right.starts_with(&method))
+        })
+        .cloned()
+        .collect();
     let rules = Rules::new(
         &req.permissions,
         req.mode,
@@ -182,7 +231,7 @@ impl Engine for AnyEngine {
             return Ok(failed(why));
         }
         let mut target = split_model(req.model.as_deref());
-        if target.provider == Provider::Claude && self.stand_in.is_some() {
+        if !req.model_locked && target.provider == Provider::Claude && self.stand_in.is_some() {
             req.model.clone_from(&self.stand_in);
             target = split_model(req.model.as_deref());
         }
@@ -192,7 +241,7 @@ impl Engine for AnyEngine {
                 req.model = target.model;
                 self.claude.run(req, events).await
             }
-            Provider::Gemini | Provider::Codex => {
+            Provider::Gemini | Provider::Codex | Provider::Hermes | Provider::Antigravity => {
                 let limit = req.timeout;
                 let work =
                     self.program(req, target.provider, target.model, events, NODE_ROLE, None);
@@ -232,6 +281,8 @@ impl AnyEngine {
             Err(text) => return Ok((failed(text), 0)),
         };
         let label = match provider {
+            Provider::Hermes => "Hermes Agent",
+            Provider::Antigravity => "Antigravity CLI",
             Provider::Gemini => "Gemini CLI",
             _ => "Codex CLI",
         };
@@ -257,6 +308,19 @@ impl AnyEngine {
         let schemas = schemas_of(&definitions);
 
         let mut first = format!("{role}\n\n{}", req.prompt);
+        if let Some(dir) = &req.plugin_dir {
+            for skill in &req.skills {
+                let name = skill
+                    .split_once(':')
+                    .map_or(skill.as_str(), |(_, name)| name);
+                if !flow_core::is_skill_name(name)
+                    || std::fs::read_to_string(dir.join("skills").join(name).join("SKILL.md"))
+                        .is_err()
+                {
+                    return Ok((failed(format!("Cannot read attached skill {name}")), 0));
+                }
+            }
+        }
         first.push_str(&skills_text(&req));
         if let Some(schema) = &req.json_schema {
             first.push_str(&format!(
@@ -273,7 +337,7 @@ impl AnyEngine {
                 return Ok((failed(text), 0));
             }
         }
-        if !definitions.is_empty() && !has_list {
+        if !definitions.is_empty() && (!has_list || talk.is_none()) {
             let why = match offered {
                 Offered::Chat(..) => WHY_IN_A_CHAT,
                 _ => WHY_IN_WORDS,
@@ -304,6 +368,7 @@ impl AnyEngine {
                     prompt,
                     &events,
                     turn == 0,
+                    talk,
                 )
                 .await?;
             let latest = result.input_tokens;
@@ -400,16 +465,38 @@ impl AnyEngine {
         prompt: String,
         events: &UnboundedSender<ClaudeEvent>,
         first: bool,
+        talk: Option<&Talk>,
     ) -> Result<(NodeResult, String), EngineError> {
         let memory = self.agent.memory.as_ref();
         let resume = their_session(req, memory);
         let session = memory.zip(ours);
 
+        if matches!(provider, Provider::Antigravity | Provider::Hermes) {
+            let reply = crate::acp::turn(
+                program,
+                &req.cwd,
+                model,
+                resume.as_deref(),
+                &prompt,
+                events,
+                talk,
+            )
+            .await;
+            return Ok(match reply {
+                Ok((result, id)) => {
+                    if let (Some((mem, key)), Some(id)) = (session, id) {
+                        mem.link(key, &id)
+                    }
+                    (result, String::new())
+                }
+                Err(e) => (failed(e), String::new()),
+            });
+        }
         // Codex wants the shape of the answer in a file.
-        let schema_file = match (provider, &req.json_schema) {
+        let schema_file = match (provider, req.json_schema.as_deref().and_then(codex_schema)) {
             (Provider::Codex, Some(schema)) => {
                 let mut file = tempfile::Builder::new().suffix(".json").tempfile()?;
-                std::io::Write::write_all(&mut file, schema.as_bytes())?;
+                std::io::Write::write_all(&mut file, &schema)?;
                 Some(file.into_temp_path())
             }
             _ => None,
@@ -465,4 +552,16 @@ impl AnyEngine {
             }
         }
     }
+}
+
+#[test]
+fn strict_codex_objects_include_nested_programs() {
+    let raw = json!({"type":"object","properties":{"tools":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}}},"required":["tools"]});
+    let value: Value = serde_json::from_slice(&codex_schema(&raw.to_string()).unwrap()).unwrap();
+    assert_eq!(value["additionalProperties"], false);
+    assert_eq!(
+        value["properties"]["tools"]["items"]["additionalProperties"],
+        false
+    );
+    assert!(codex_schema(r#"{"type":"object"}"#).is_none());
 }

@@ -320,6 +320,7 @@ fn alone(name: &str, worker: &Worker) -> Flow {
             description: worker.description.clone(),
             inputs: worker.inputs.clone(),
             requires: Requires::default(),
+            bindings: BTreeMap::new(),
             styles: BTreeMap::new(),
             permissions: Vec::new(),
             budget_usd: None,

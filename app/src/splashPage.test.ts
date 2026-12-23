@@ -28,15 +28,18 @@ function drawn(reports: unknown[]) {
 }
 
 describe("the launch window", () => {
-  it("shows one line for each check, with what is wrong under it", () => {
+  it("hides internal checks and missing agents and shows real updates", () => {
     const lines = drawn([
-      { id: "data", title: "Saving your work", state: "ok", words: "" },
-      { id: "model", title: "An AI model", state: "warn", words: "No AI model is ready yet." },
+      { id: "data", title: "Saving your work", state: "ok" },
+      { id: "settings", title: "Your settings", state: "checking" },
+      { id: "model", title: "An AI model", state: "warn", words: "Not ready" },
+      { id: "agy", state: "ok" },
+      { id: "codex", title: "Codex", state: "info", words: "1.2.0 · Up to date" },
+      { id: "claude", state: "warn", words: "Claude Code update available · 1.1.0 → 1.2.0" },
+      { id: "gemini", state: "checking" },
     ]);
-    expect(lines.map((line) => line.dataset.state)).toEqual(["ok", "warn"]);
-    expect(lines.map((line) => line.children.map((part) => part.textContent))).toEqual([
-      ["Saving your work"],
-      ["An AI model", "No AI model is ready yet."],
+    expect(lines.map(line => line.textContent)).toEqual([
+      "Codex · 1.2.0 · Up to date", "Claude Code update available · 1.1.0 → 1.2.0", "Checking CLI versions…",
     ]);
   });
 

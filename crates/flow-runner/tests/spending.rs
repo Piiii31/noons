@@ -298,6 +298,12 @@ async fn the_run_tells_what_it_has_spent_and_of_what() {
 async fn nobody_is_asked_to_spend_money_in_a_run_nobody_watches() {
     let gate = LimitGate::patient(Duration::from_secs(3600));
     let spending = Paused {
+        model_locked: false,
+        min_context: 0,
+        needs_tools: false,
+        needs_connectors: false,
+        needs_programs: false,
+        needs_browser: false,
         node: "a".into(),
         limit: Limit {
             resets_at: None,
@@ -306,6 +312,7 @@ async fn nobody_is_asked_to_spend_money_in_a_run_nobody_watches() {
                 spent: 0.5,
                 cap: 0.5,
             }),
+            why: Why::Limit,
         },
         model: None,
     };

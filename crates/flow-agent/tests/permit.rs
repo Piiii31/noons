@@ -1,4 +1,6 @@
-use flow_agent::permit::{check_url, inside, Rules, Verdict};
+use std::net::ToSocketAddrs;
+
+use flow_agent::permit::{check_url, check_where, inside, Rules, Verdict};
 use flow_core::StepMode;
 use serde_json::json;
 
@@ -181,9 +183,28 @@ fn only_the_web_is_fetched_not_this_computer() {
         "ftp://example.com",
         "example.com",
         "http://printer.local/",
+        "http://localhost./",
+        "http://100.101.102.103/",
+        // What a browser would read as 127.0.0.1, whatever stands after it.
+        "http://127.0.0.1\\@example.com/",
+        "http://127.0.0.1\t/",
+        "http://%31%32%37.0.0.1/",
     ] {
         assert!(!allowed(check_url(url)), "{url}");
     }
+}
+
+#[test]
+fn a_name_that_leads_to_this_computer_is_seen_for_what_it_is() {
+    let this = "http://localhost:8080/";
+    assert!(!allowed(check_where(this)));
+    // Written as one number, which only the name service reads as an address.
+    assert!(allowed(check_url("http://2130706433/")));
+    if ("2130706433", 0).to_socket_addrs().is_ok() {
+        assert!(!allowed(check_where("http://2130706433:80/x")));
+    }
+    // One that leads nowhere is not refused here: opening it says what is wrong.
+    assert!(allowed(check_where("https://nobody.invalid/")));
 }
 
 #[test]

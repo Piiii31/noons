@@ -15,6 +15,8 @@ export function ShareList(props: {
   return (
     <Dialog
       title="Share this chat's flows"
+      icon={Share2}
+      about="Each one is saved as one file, with the flows it uses inside."
       onClose={props.onClose}
       actions={
         <button type="button" className="btn" onClick={props.onClose}>
@@ -29,29 +31,26 @@ export function ShareList(props: {
       ) : flows === null ? (
         <p className="hint">Looking for its flows…</p>
       ) : flows.length === 0 ? (
-        <p>This chat has not made or run a flow, so there is nothing to share yet.</p>
+        <p>This chat has no saved flow yet. Press Make a flow under an answer, then Create flow. Share is at the top of the window then.</p>
       ) : (
-        <>
-          <p>Each one is saved as one file, with the flows it uses inside.</p>
-          <ul className="share-flows">
-            {flows.map((flow) => (
-              <li key={flow.path}>
-                <span>
-                  <strong>{flow.name}</strong>
-                  <span className="hint">{flow.description}</span>
-                </span>
-                <button
-                  type="button"
-                  className="btn btn-small"
-                  aria-label={`Share ${flow.name}`}
-                  onClick={() => props.onPick(flow)}
-                >
-                  <Share2 size={15} aria-hidden="true" /> Share…
-                </button>
-              </li>
-            ))}
-          </ul>
-        </>
+        <ul className="dialog-rows">
+          {flows.map((flow) => (
+            <li key={flow.path}>
+              <span>
+                <strong>{flow.name}</strong>
+                <span className="hint block">{flow.description}</span>
+              </span>
+              <button
+                type="button"
+                className="btn btn-small"
+                aria-label={`Share ${flow.name}`}
+                onClick={() => props.onPick(flow)}
+              >
+                <Share2 size={15} aria-hidden="true" /> Share…
+              </button>
+            </li>
+          ))}
+        </ul>
       )}
     </Dialog>
   );

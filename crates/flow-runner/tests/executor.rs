@@ -18,6 +18,7 @@ struct FakeEngine {
     /// Which judge call says yes; zero never does.
     yes_on: usize,
     judged: Mutex<usize>,
+    missing_conclusion: bool,
     /// Lets a step told to `hold` carry on once another is told to `release`.
     gate: tokio::sync::Notify,
     /// How many steps are being answered now, and the most there ever were.
@@ -43,6 +44,9 @@ impl FakeEngine {
     fn judge(&self, schema: &str) -> Value {
         let schema: Value = serde_json::from_str(schema).unwrap();
         let fields = schema["properties"].as_object().unwrap();
+        if self.missing_conclusion && fields.contains_key("agreed") {
+            return json!({"agreed": true});
+        }
         if fields.contains_key("agreed") || fields.contains_key("done") {
             let mut judged = self.judged.lock().unwrap();
             *judged += 1;
@@ -561,6 +565,24 @@ async fn debate_by_rounds_is_judged_once_at_the_end() {
     let ran = run(flow("", &graph), &[]).await;
     assert_eq!(ran.engine.requests().len(), 2 * 2 + 1);
     assert_eq!(ran.warned("agreement"), 0);
+}
+
+#[tokio::test]
+async fn only_an_optional_fixed_challenge_can_forward_unjudged_positions() {
+    let missing = || FakeEngine {
+        missing_conclusion: true,
+        ..Default::default()
+    };
+    let required = DEBATE.replace("max_rounds: 3", "max_rounds: 1, stop: rounds");
+    let ran = run_with(missing(), flow("", &required), &[], |_| {}).await;
+    assert!(ran.report().failed[0].1.contains("no conclusion"));
+
+    let optional = required.replace("stop: rounds", "stop: rounds, leave_out: true");
+    let ran = run_with(missing(), flow("", &optional), &[], |_| {}).await;
+    assert_eq!(ran.warned("Unresolved debate"), 1);
+    for part in ["no verdict", "Purist", "answer 1", "answer 2"] {
+        assert!(ran.output("d").contains(part), "missing {part}");
+    }
 }
 
 const LOOP: &str = "nodes:\n  - id: l\n    type: loop\n    max_iterations: 3\n    until: it is good\n    body:\n      nodes: [{id: y, type: agent, prompt: '[{{l.output}}][{{l.feedback}}]'}]\n  - {id: after, type: agent, prompt: 'got {{l.output}}'}\nedges: [l -> after]";
@@ -1328,10 +1350,11 @@ async fn a_kept_split_hands_each_branch_the_same_part_as_before() {
 }
 
 const TOOL_FRONT: &str = "requires: {tools: [{name: leads, repo: someone/lead-finder, ref: 0123456789abcdef0123456789abcdef01234567, run: python main.py, env: [LEADS_KEY]}]}";
-const TOOL_STEPS: &str = "nodes: [{id: a, type: agent, prompt: find, tools: [leads]},{id: b, type: agent, prompt: plain}]";
+const TOOL_STEPS: &str = "nodes: [{id: a, type: agent, prompt: find, tools: [leads], on_fail: {retry: 1, leave_out: true}},{id: b, type: agent, prompt: plain}]";
 
 fn tool_host(dir: &std::path::Path) -> ToolHost {
     ToolHost {
+        lineage: None,
         program: "C:/flow/flowagent.exe".into(),
         dir: dir.into(),
         env: BTreeMap::from([(
@@ -1344,8 +1367,103 @@ fn tool_host(dir: &std::path::Path) -> ToolHost {
 fn installed_tool(dir: &std::path::Path) -> PathBuf {
     let folder = dir.join("leads-0123456");
     fs::create_dir_all(&folder).unwrap();
-    fs::write(folder.join(flow_core::TOOL_READY), "").unwrap();
+    fs::write(
+        folder.join(flow_core::TOOL_READY),
+        serde_json::to_vec(&flow(TOOL_FRONT, TOOL_STEPS).meta.requires.tools[0]).unwrap(),
+    )
+    .unwrap();
     folder
+}
+
+#[tokio::test]
+async fn program_install_requires_the_entire_approved_pin_and_command() {
+    let dir = tempfile::tempdir().unwrap();
+    installed_tool(dir.path());
+    let host = tool_host(dir.path());
+    let mut pin = flow(TOOL_FRONT, TOOL_STEPS).meta.requires.tools[0].clone();
+    assert!(host.has(&pin));
+    pin.git_ref.replace_range(7..8, "b");
+    assert!(!host.has(&pin));
+    pin.git_ref.replace_range(7..8, "7");
+    pin.run = "node something.js".into();
+    assert!(!host.has(&pin));
+}
+
+#[tokio::test]
+async fn unresolved_program_holds_only_its_branch_until_reconciled() {
+    let dir = tempfile::tempdir().unwrap();
+    installed_tool(dir.path());
+    let mut host = tool_host(dir.path());
+    host.lineage = Some("lineage".into());
+    let flow=flow(TOOL_FRONT,"nodes: [{id: a, type: agent, prompt: find, tools: [leads]},{id: b, type: agent, prompt: plain},{id: joined, type: merge, strategy: combine}]\nedges: [a -> joined,b -> joined]");
+    let opts = RunOptions {
+        tools: Some(host.clone()),
+        ..Default::default()
+    };
+    let key = operations::key((
+        "lineage",
+        ["a"],
+        &flow.meta.requires.tools[0],
+        &flow.meta.permissions,
+        &opts.inputs,
+        &opts.workdir,
+    ));
+    let journal = operations::Journal::new(&host.dir, &key).unwrap();
+    journal.run(&[], || Err("lost receipt".into())).unwrap_err();
+    let (tx, _) = unbounded_channel();
+    let rejected = run_flow(
+        &flow,
+        Arc::new(FakeEngine::default()),
+        RunOptions {
+            tools: Some(host.clone()),
+            approve: Some(Approver::new(|_| async { None })),
+            ..Default::default()
+        },
+        tx,
+    )
+    .await
+    .unwrap();
+    assert_eq!(rejected.failed[0].0, "a");
+    assert!(rejected.outputs.contains_key("b"));
+    assert!(!rejected.outputs.contains_key("joined"));
+    assert!(rejected.left_out.is_empty());
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let wait = gate.clone();
+    let (tx, mut rx) = unbounded_channel();
+    let opts = RunOptions {
+        approve: Some(Approver::new(move |point| {
+            assert_eq!(point.node, "a");
+            assert!(point.reconciliation);
+            let wait = wait.clone();
+            async move {
+                wait.notified().await;
+                Some("verified".into())
+            }
+        })),
+        ..opts
+    };
+    let work = run_flow(&flow, Arc::new(FakeEngine::default()), opts, tx);
+    let observe = async {
+        while let Some(e) = rx.recv().await {
+            match e {
+                RunEvent::Finished { node, .. } if node == "b" => {
+                    gate.notify_one();
+                    return;
+                }
+                RunEvent::Started(node) if node == "joined" => panic!("early merge"),
+                _ => {}
+            }
+        }
+        panic!("independent branch never completed");
+    };
+    let (report, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(work, observe)
+    })
+    .await
+    .unwrap();
+    let report = report.unwrap();
+    assert!(report.outputs.contains_key("joined"), "{report:?}");
+    assert_eq!(journal.run(&[], || panic!("repeated")).unwrap(), "verified");
 }
 
 #[tokio::test]
@@ -1418,6 +1536,15 @@ async fn a_changed_run_line_is_a_changed_step() {
     let print = |front: String| {
         let f = flow(&front, TOOL_STEPS);
         let tools = tools.path().to_path_buf();
+        // Simulate a reviewed reinstall. A changed flow alone is now rejected.
+        let updated = &f.meta.requires.tools[0];
+        fs::write(
+            tools
+                .join(updated.folder_name())
+                .join(flow_core::TOOL_READY),
+            serde_json::to_vec(updated).unwrap(),
+        )
+        .unwrap();
         async move {
             let ran = run_with(FakeEngine::default(), f, &[], |o| {
                 o.tools = Some(tool_host(&tools))

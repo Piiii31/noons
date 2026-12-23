@@ -30,7 +30,7 @@ const NOT_CHAT: [&str; 12] = [
     "rerank",
     "ocr",
 ];
-/// OpenRouter's own pick among its free models, so that one busy model stops nothing.
+/// A random route cannot prove which individual model passed a check.
 const ROUTER: &str = "openrouter/free";
 /// Less than this cannot hold a skill and the question about it.
 const READS_AT_LEAST: u64 = 8_000;
@@ -132,7 +132,11 @@ pub fn candidates(connected: &Connected) -> Vec<Candidate> {
                 model: format!("{}:", provider.id()),
                 provider,
                 name: format!("{}'s own choice", provider.id()),
-                pays: Pays::Plan,
+                pays: if matches!(provider, Provider::Hermes | Provider::Antigravity) {
+                    Pays::PerUse
+                } else {
+                    Pays::Plan
+                },
                 tools: Some(true),
                 context: None,
                 price: None,
@@ -141,7 +145,9 @@ pub fn candidates(connected: &Connected) -> Vec<Candidate> {
         let list = connected.lists.iter().find(|(of, _)| *of == provider);
         for model in list.iter().flat_map(|(_, list)| list) {
             let id = model.id.to_lowercase();
-            if NOT_CHAT.iter().any(|word| id.contains(word)) {
+            if NOT_CHAT.iter().any(|word| id.contains(word))
+                || (provider == Provider::OpenRouter && id.starts_with("scaledown/toolcall-"))
+            {
                 continue;
             }
             found.push(Candidate {
@@ -167,7 +173,13 @@ pub(crate) fn provider_of(status: &ProviderStatus) -> Option<Provider> {
 pub(crate) fn usable(status: &ProviderStatus) -> bool {
     match status.reach {
         "program" if status.id == Provider::Claude.id() => status.installed == Some(true),
-        "program" => status.installed == Some(true) && status.signed_in == Some(true),
+        "program" => {
+            status.installed == Some(true)
+                && (status.signed_in == Some(true)
+                    || (matches!(status.id.as_str(), "agy" | "hermes")
+                        && status.signed_in.is_none()
+                        && status.detection.diagnostic.is_none()))
+        }
         _ => !status.needs_key || status.has_key,
     }
 }
@@ -229,7 +241,13 @@ fn pays_of(provider: Provider, model: &probe::ModelInfo) -> Pays {
         _ => match model.input_price {
             Some(price) if price > 0.0 => Pays::PerUse,
             // Gemini runs on a key, which pays by use for what is not free.
-            None if provider == Provider::Gemini => Pays::PerUse,
+            None if matches!(
+                provider,
+                Provider::Gemini | Provider::Hermes | Provider::Antigravity
+            ) =>
+            {
+                Pays::PerUse
+            }
             _ => Pays::Plan,
         },
     }
@@ -240,6 +258,11 @@ pub fn ranked(candidates: &[Candidate], job: Job, wishes: &Wishes<'_>) -> Vec<Ca
     let mut fits: Vec<&Candidate> = candidates
         .iter()
         .filter(|one| allowed(wishes.cost, one.pays))
+        .filter(|one| {
+            !one.model.ends_with(ROUTER)
+                || wishes.default_model == Some(one.model.as_str())
+                || wishes.favorites.contains(&one.model)
+        })
         .filter(|one| match job {
             Job::ReadSkills => one.context.is_none_or(|room| room >= READS_AT_LEAST),
             Job::TakeOver => one.tools != Some(false),
@@ -269,12 +292,13 @@ pub fn ranked(candidates: &[Candidate], job: Job, wishes: &Wishes<'_>) -> Vec<Ca
                 _ => 1,
             };
             (
+                one.pays == Pays::PerUse,
+                wishes.default_model != Some(one.model.as_str()),
+                favorite(one),
                 class,
                 family,
                 cost_of(one),
-                !one.model.ends_with(ROUTER),
                 one.tools != Some(true),
-                favorite(one),
                 std::cmp::Reverse(one.context.unwrap_or(0)),
             )
         }),
@@ -298,15 +322,27 @@ pub fn ranked(candidates: &[Candidate], job: Job, wishes: &Wishes<'_>) -> Vec<Ca
                 class,
                 family,
                 one.tools != Some(true),
-                !one.model.ends_with(ROUTER),
                 std::cmp::Reverse(one.context.unwrap_or(0)),
             )
         }),
     }
+    // Use the requested provider before a different unmetered provider.
+    // A paid route never jumps ahead of a no-extra-cost one.
+    if let Some(preferred) = wishes.default_model.filter(|m| !m.is_empty()) {
+        let provider = split_model(Some(preferred)).provider;
+        fits.sort_by_key(|one| {
+            (
+                one.pays == Pays::PerUse,
+                one.model != preferred,
+                favorite(one),
+                one.provider != provider,
+            )
+        });
+    }
     fits.into_iter().cloned().collect()
 }
 
-fn allowed(cost: ModelCost, pays: Pays) -> bool {
+pub(crate) fn allowed(cost: ModelCost, pays: Pays) -> bool {
     match cost {
         ModelCost::Any => true,
         ModelCost::Free => matches!(pays, Pays::Free | Pays::Local),
@@ -437,10 +473,11 @@ pub fn connected_now(
             providers::running_models(settings, &Keychain, provider)?;
         }
         let name = format!(
-            "{}|{}|{}",
+            "{}|{}|{}|{:?}",
             status.id,
             status.address.as_deref().unwrap_or_default(),
             status.has_key,
+            status.detection.location,
         );
         lists.get(&name, Instant::now(), || {
             providers::catalog_of(settings, &Keychain, provider).ok()
@@ -475,6 +512,13 @@ pub struct Lists {
 }
 
 impl Lists {
+    pub fn clear(&self) {
+        self.kept
+            .lock()
+            .unwrap_or_else(|held| held.into_inner())
+            .clear();
+    }
+
     /// The list kept under `name`, or what `fetch` gets now. A list that cannot be had is
     /// asked for again the next time.
     pub fn get(
@@ -502,6 +546,7 @@ pub struct Fallback<E> {
     engine: E,
     models: Vec<String>,
     at: Mutex<usize>,
+    checks: Option<(crate::Resting, Vec<Candidate>)>,
     /// Told when one model is given up for the next.
     tell: Option<Arc<dyn Fn(String) + Send + Sync>>,
 }
@@ -512,8 +557,15 @@ impl<E: Engine> Fallback<E> {
             engine,
             models,
             at: Mutex::new(0),
+            checks: None,
             tell: None,
         }
+    }
+
+    /// Test only readers actually needed. The backup may never have to run.
+    pub fn checking(mut self, checks: crate::Resting, all: Vec<Candidate>) -> Self {
+        self.checks = Some((checks, all));
+        self
     }
 
     /// Says when it moves to another model, which a person waiting wants to know.
@@ -539,6 +591,27 @@ impl<E: Engine> Engine for Fallback<E> {
             let mut one = req.clone();
             if let Some(model) = self.models.get(at) {
                 one.model = Some(model.clone());
+            }
+            if let Some((checks, all)) = &self.checks {
+                let current = &self.models[at];
+                if let Some(tell) = &self.tell {
+                    tell(format!("Checking {current} before reading"));
+                }
+                let check = match all.iter().find(|c| &c.model == current) {
+                    Some(c) => checks.verify(c, false, false).await,
+                    None => Err("Not in the connected catalog.".into()),
+                };
+                if let Err(reason) = check {
+                    if let Some(tell) = &self.tell {
+                        tell(format!("{current} skipped. {reason}"));
+                    }
+                    if at + 1 >= self.models.len() {
+                        return Err(EngineError::Guard(format!("No verified reader. {reason}")));
+                    }
+                    at += 1;
+                    *self.at.lock().unwrap_or_else(|held| held.into_inner()) = at;
+                    continue;
+                }
             }
             let form = one.json_schema.is_some();
             // One that never answers is like one that fails: the call's own limit holds,
@@ -733,10 +806,23 @@ mod tests {
     }
 
     #[test]
+    fn the_selected_cli_precedes_the_free_router_when_reading() {
+        let mut connected = everything();
+        connected.statuses.push(status("codex", "program"));
+        let wishes = Wishes {
+            default_model: Some("codex:"),
+            ..Default::default()
+        };
+        let ranked = ranked(&candidates(&connected), Job::ReadSkills, &wishes);
+        assert_eq!(ranked[0].model, "codex:");
+    }
+
+    #[test]
     fn skills_are_read_by_what_costs_least() {
         let all = candidates(&everything());
         let order = models(ranked(&all, Job::ReadSkills, &Wishes::default()));
-        assert_eq!(order[0], "openrouter:openrouter/free", "{order:?}");
+        assert_eq!(order[0], "gemini:flash", "{order:?}");
+        assert!(!order.contains(&"openrouter:openrouter/free".to_string()));
         assert!(place(&order, "gemini:flash") < place(&order, "haiku"));
         assert!(place(&order, "haiku") < place(&order, "sonnet"));
         assert!(place(&order, "sonnet") < place(&order, "ollama:qwen3:8b"));
@@ -811,7 +897,7 @@ mod tests {
         assert_eq!(chosen.unwrap(), ["openrouter:vendor/big"]);
         // Chosen as "Automatic" in an older settings file.
         let automatic = readers(Some(""), &all, &Wishes::default(), None).unwrap();
-        assert_eq!(automatic[0], "openrouter:openrouter/free");
+        assert_eq!(automatic[0], "gemini:flash");
         assert_eq!(automatic.len(), 3, "enough to move on to");
     }
 
@@ -825,7 +911,7 @@ mod tests {
             &Wishes::default(),
             None,
         );
-        assert_eq!(found.unwrap()[0], "openrouter:openrouter/free");
+        assert_eq!(found.unwrap()[0], "gemini:flash");
     }
 
     #[test]

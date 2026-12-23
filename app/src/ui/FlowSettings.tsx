@@ -3,14 +3,14 @@ import { api } from "../api";
 import { addConnector } from "../flow/connectors";
 import { serverSummary, terminalCommand } from "../flow/developer";
 import { dropMcpServer } from "../flow/graph";
-import { groupState, groupTools, otherTools, setGroup, SWITCHES } from "../flow/permissions";
+import { appsOf, groupState, groupTools, otherTools, setGroup, SWITCHES } from "../flow/permissions";
 import type { Flow, InputSpec, McpServer, Meta } from "../flow/types";
 import { NameArt } from "./art";
 import { ConnectorDialog } from "./ConnectorDialog";
 import { Developer } from "./developer";
 import { Dialog } from "./Dialog";
 import { Check, CommitText, Field, NumberField } from "./fields";
-import { Plus } from "./icons";
+import { Plus, TriangleAlert } from "./icons";
 import { Switch } from "./kit/controls";
 
 interface Props {
@@ -18,10 +18,12 @@ interface Props {
   /** The file it was last saved to. */
   path: string | null;
   folder: string;
+  /** Whether work in apps is switched on, so that one can be allowed. */
+  apps: boolean;
   onChange: (flow: Flow) => void;
 }
 
-function Allowed(props: { tools: string[]; onChange: (tools: string[]) => void }) {
+function Allowed(props: { tools: string[]; apps: boolean; onChange: (tools: string[]) => void }) {
   const developer = useContext(Developer);
   const [confirming, setConfirming] = useState(false);
   const { tools, onChange } = props;
@@ -71,6 +73,17 @@ function Allowed(props: { tools: string[]; onChange: (tools: string[]) => void }
         </>
       )}
       <p className="hint">Steps can do nothing else.</p>
+      {props.apps && (
+        <>
+          <p className="hint mt-2">Steps can also work in an app on this computer. Name it as its program is called.</p>
+          <AddByName
+            label="app"
+            example="e.g. notepad"
+            taken={appsOf(tools)}
+            onAdd={(app) => onChange([...tools, `Desktop(${app.toLowerCase()})`])}
+          />
+        </>
+      )}
       {developer && (
         <div className="mt-2">
           <span className="label">Exact tool list, one per line</span>
@@ -94,6 +107,9 @@ function Allowed(props: { tools: string[]; onChange: (tools: string[]) => void }
       {confirming && (
         <Dialog
           title="Let steps run commands?"
+          icon={TriangleAlert}
+          tone="danger"
+          about="Steps will be able to run any command on this computer, as you: change or delete files, install programs and send data over the internet. A run does not stop to ask first."
           onClose={() => setConfirming(false)}
           actions={
             <>
@@ -112,12 +128,7 @@ function Allowed(props: { tools: string[]; onChange: (tools: string[]) => void }
               </button>
             </>
           }
-        >
-          <p>
-            Steps will be able to run any command on this computer, as you: change or delete files,
-            install programs and send data over the internet. A run does not stop to ask first.
-          </p>
-        </Dialog>
+        />
       )}
     </fieldset>
   );
@@ -213,7 +224,7 @@ function AddByName(props: {
   );
 }
 
-export function FlowSettings({ flow, path, folder, onChange }: Props) {
+export function FlowSettings({ flow, path, folder, apps, onChange }: Props) {
   const developer = useContext(Developer);
   const [adding, setAdding] = useState(false);
   const [keysOf, setKeysOf] = useState<McpServer | null>(null);
@@ -232,8 +243,6 @@ export function FlowSettings({ flow, path, folder, onChange }: Props) {
 
   return (
     <div>
-      <h2 className="side-title">This flow</h2>
-      <p className="hint">Settings for every run of this flow.</p>
       <Field label="What it does">
         <textarea
           className="field"
@@ -253,7 +262,7 @@ export function FlowSettings({ flow, path, folder, onChange }: Props) {
         />
       </Field>
 
-      <Allowed tools={meta.permissions ?? []} onChange={(permissions) => setMeta({ permissions })} />
+      <Allowed tools={meta.permissions ?? []} apps={apps} onChange={(permissions) => setMeta({ permissions })} />
 
       <span className="label">Asked before each run</span>
       <ul className="grid gap-2">

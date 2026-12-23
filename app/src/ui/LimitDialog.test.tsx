@@ -12,14 +12,22 @@ const pause = (over: Partial<LimitPause> = {}): LimitPause => ({
   model: "opus",
   until: null,
   spend: null,
+  why: "limit",
   ...over,
 });
 const own: AccountView = { id: "own", name: "Your Claude Code", own: true };
 const work: AccountView = { id: "work", name: "Work Pro", own: false };
 
-const shown = (p: LimitPause, accounts: AccountView[] = [own], keyed: ProviderAccountsView[] = []) =>
+const shown = (
+  p: LimitPause,
+  accounts: AccountView[] = [own],
+  keyed: ProviderAccountsView[] = [],
+  more: { done?: number; locked?: boolean } = {},
+) =>
   renderToStaticMarkup(
     <LimitDialog
+      done={0}
+      {...more}
       pause={p}
       accounts={accounts}
       providerAccounts={keyed}
@@ -34,6 +42,13 @@ const routerOf = (accounts: { id: string; name: string }[], active: string | nul
 ];
 
 describe("a step at its limit", () => {
+  test("says how many steps are complete, and that a locked step asks before its model changes", () => {
+    const html = shown(pause(), [own], [], { done: 2, locked: true });
+    expect(html).toContain("2 steps are complete");
+    expect(html).toContain("Switching needs your approval");
+    expect(shown(pause())).not.toContain("needs your approval");
+  });
+
   test("says which step, that nothing is lost, and when it lifts", () => {
     const html = shown(pause());
     expect(html).toContain("write");
@@ -76,6 +91,40 @@ describe("a step at its limit", () => {
   test("shows Claude's words as text, never as markup", () => {
     const html = shown(pause({ reason: "<img src=x onerror=alert(1)>" }));
     expect(html).not.toContain("<img");
+  });
+});
+
+describe("a step whose model cannot be had", () => {
+  const gone = () =>
+    pause({
+      why: "gone",
+      resetsAt: null,
+      model: "openrouter:vendor/one",
+      reason: "OpenRouter has no model called vendor/one.",
+    });
+
+  test("says so, without waiting for a limit to lift", () => {
+    const html = shown(gone());
+    expect(html).toContain("write cannot use its model");
+    expect(html).toContain("OpenRouter has no model called vendor/one.");
+    expect(html).toMatch(/nothing is lost/i);
+    expect(html).not.toContain("Wait and carry on");
+    expect(html).not.toMatch(/lifts/);
+    expect(html).toContain("Try again now");
+    expect(html).toContain("Stop for now");
+  });
+
+  test("offers another model of any company", () => {
+    const html = shown(gone());
+    expect(html).toContain("Carry on with another model");
+    expect(html).toContain("Choose a model");
+  });
+
+  test("says when the step is more than the model can read", () => {
+    const html = shown(pause({ why: "long", resetsAt: null }));
+    expect(html).toContain("write has more to read than its model takes");
+    expect(html).toContain("Carry on with another model");
+    expect(html).not.toContain("Wait and carry on");
   });
 });
 

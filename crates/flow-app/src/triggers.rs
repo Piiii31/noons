@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::history::Trigger;
 use crate::library::Library;
+use crate::reach::with_reach;
 use crate::roles::fill_roles;
 use crate::run::{alone_options, Alone};
 use crate::schedule::{renewed, same_name};
@@ -240,15 +241,13 @@ impl Triggers {
             inputs.insert(input.clone(), "what it is given".into());
         }
         fill_roles(&mut flow, &Settings::load(&self.data));
-        preflight(
-            &flow,
-            &alone_options(
-                inputs,
-                trigger.workdir.clone(),
-                trigger.user_settings,
-                false,
-            ),
-        )?;
+        let options = alone_options(
+            inputs,
+            trigger.workdir.clone(),
+            trigger.user_settings,
+            false,
+        );
+        preflight(&flow, &with_reach(&self.data, &flow, "", None, options))?;
         Ok(trigger)
     }
 

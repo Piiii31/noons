@@ -124,6 +124,18 @@ pub struct Settings {
     pub provider_models: BTreeMap<String, Vec<String>>,
     /// Models the person starred, listed first wherever a model is chosen.
     pub favorite_models: Vec<String>,
+    /// Whether a big job is weighed by a few models before the flow is drawn.
+    pub council: bool,
+    /// How many of them weigh it side by side: 2 to 4.
+    pub council_helpers: u8,
+    /// Whether a chat or a run moves to another model by itself when one fails and another
+    /// costs nothing more. Off, the person is asked.
+    pub switch_models: bool,
+    /// Whether models may do tasks in the apps of this computer through Freefall, when it is
+    /// installed.
+    pub freefall: bool,
+    /// Whether models may read and use them through Noon itself.
+    pub windows_apps: bool,
 }
 
 impl Default for Settings {
@@ -156,6 +168,11 @@ impl Default for Settings {
             model_prices: BTreeMap::new(),
             provider_models: BTreeMap::new(),
             favorite_models: Vec::new(),
+            council: true,
+            council_helpers: 3,
+            switch_models: true,
+            freefall: false,
+            windows_apps: false,
         }
     }
 }
@@ -216,7 +233,7 @@ impl Settings {
     pub fn resolve_program(&self, provider: Provider) -> Result<flow_runner::ResolvedCli, String> {
         let choice = match provider {
             Provider::Claude => self.claude_path.as_deref(),
-            Provider::Gemini | Provider::Codex => {
+            Provider::Gemini | Provider::Codex | Provider::Hermes | Provider::Antigravity => {
                 self.program_paths.get(provider.id()).map(String::as_str)
             }
             _ => return Err("Not a CLI provider".into()),

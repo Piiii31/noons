@@ -35,7 +35,7 @@ const WORDS: [string, string[]][] = [
   ["kind of step", ["type"]],
   ["what it is told", ["prompt", "message", "until", "description"]],
   ["model", ["model", "judge_model", "participants.model"]],
-  ["thinking", ["effort", "participants.effort"]],
+  ["effort", ["effort", "participants.effort"]],
   ["how it works", ["mode", "browser", "helpers", "manage", "check", "on_fail"]],
   ["skills", ["skills", "participants.skills"]],
   ["connectors", ["mcp", "participants.mcp"]],
@@ -104,3 +104,9 @@ export function diffFlows(before: Flow, after: Flow): FlowDiff {
     empty: !added.length && !removed.length && !changed.length && !rewired && !allows.length && !asks.length,
   };
 }
+
+const touched = (diff: FlowDiff) => [...diff.added, ...diff.removed, ...diff.changed.map(({ id }) => id)];
+
+/** The steps edited since a change was asked for (`since`) that applying it would write over. */
+export const overwritten = (since: FlowDiff, change: FlowDiff): string[] =>
+  touched(since).filter((id) => touched(change).includes(id));

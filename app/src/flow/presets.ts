@@ -1,11 +1,12 @@
+import cards from "../../../crates/flow-app/builtin/cards.json";
 // The ready-made step cards. A card makes ordinary steps: nothing about it is
-// kept in the flow file, and it never changes what steps are allowed to do.
+// granted by its label. Specialized agents retain their palette identity.
 
 import { allIds, edge, freeId, graphAt, withGraph, type Path } from "./graph";
 import { groupState, type Group } from "./permissions";
 import type { Flow, FlowNode } from "./types";
 
-export type PresetId = "assistant" | "code" | "search" | "files" | "parallel" | "approval";
+export type PresetId = "assistant" | "code" | "search" | "research" | "files" | "parallel" | "approval";
 
 export interface Preset {
   id: PresetId;
@@ -15,24 +16,7 @@ export interface Preset {
   needs: Group[];
 }
 
-export const PRESETS: Preset[] = [
-  { id: "assistant", name: "AI Assistant", about: "Ask the AI to do anything", needs: [] },
-  {
-    id: "code",
-    name: "Write or Review Code",
-    about: "Reads and fixes the code in your folder",
-    needs: ["read", "write"],
-  },
-  { id: "search", name: "Search the Web", about: "Finds answers with their sources", needs: ["web"] },
-  {
-    id: "files",
-    name: "Work with Files",
-    about: "Reads and changes files in your folder",
-    needs: ["read", "write"],
-  },
-  { id: "parallel", name: "Work in Parallel", about: "Shares a job between two steps", needs: [] },
-  { id: "approval", name: "Ask for Approval", about: "Waits until you say yes", needs: [] },
-];
+export const PRESETS = cards as Preset[];
 
 /** The switches a card needs that the flow does not have on. */
 export const missing = (flow: Flow, preset: Preset): Group[] =>
@@ -80,6 +64,7 @@ export function addPreset(
   const agent = (base: string, prompt: string): FlowNode => ({
     id: name(base),
     type: "agent",
+    ...(preset === "files" || preset === "code" || preset === "search" || preset === "research" ? {preset} : {}),
     prompt,
     model,
   });
@@ -100,6 +85,15 @@ export function addPreset(
       nodes = [
         agent("search", `Search the web and answer this, with the addresses of the pages you used:\n\n${what}`),
       ];
+      break;
+    }
+    case "research": {
+      const what = source("topic", "What should it find out?");
+      const job =
+        "Research this on the web. Open every page you rely on: a line in a search result is not enough. " +
+        "After each fact give the full address of the page and the date the page itself shows, or say that it " +
+        "shows none. End with what you could not confirm.";
+      nodes = [agent("research", `${job}\n\n${what}`)];
       break;
     }
     case "files": {

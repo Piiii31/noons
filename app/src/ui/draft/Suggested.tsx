@@ -1,10 +1,13 @@
+import { Assignments } from "./Assignments";
 import { useEffect, useState, type ReactNode } from "react";
 import { api } from "../../api";
-import { followUpWords, draftWords, type Draft, type Noun } from "../../flow/draft";
+import { followUpWords, draftWords, hasWork, type Draft, type Noun } from "../../flow/draft";
 import type { Flow } from "../../flow/types";
-import { WandSparkles } from "../icons";
+import { Pencil } from "../icons";
 import { showToast } from "../kit/toasts";
 import { DraftDialog } from "./DraftDialog";
+import { ProposalCard } from "./ProposalCard";
+import { ProposalPicture } from "./Workspace";
 import { FlowPicture } from "./FlowPicture";
 import { useSuggestion, type Suggestion } from "./useSuggestion";
 
@@ -14,8 +17,10 @@ interface Props {
   who: string;
   /** Sends the changes back. False when they were not taken. Left out where they cannot be. */
   onSend?: (draft: Draft) => Promise<boolean>;
-  /** Opens the flow, as the person has it, on the canvas. */
-  onKeep?: (flow: Flow) => void;
+  /** Opens the flow, as the person has it, on the canvas. Nothing runs. */
+  onCreate?: (flow: Flow) => void;
+  /** The button that puts the suggestion away, where there is no other. */
+  discard?: ReactNode;
   /** Whether to draw it now. A picture drawn where nothing shows cannot be measured. */
   picture?: boolean;
   /** What it says in words, in full, kept one press away. */
@@ -60,18 +65,23 @@ export function Suggested(props: Props) {
         </p>
       )}
       {draft?.flow.meta.description && <p className="selectable">{draft.flow.meta.description}</p>}
-      {draft && picture && <FlowPicture flow={draft.flow} pieces={noun === "piece"} />}
+      {draft && picture && (noun === "piece" ? <FlowPicture flow={draft.flow} pieces /> : <ProposalPicture suggestion={suggestion} />)}
       {!draft && !problem && <p className="hint">Drawing the flow…</p>}
-      {problem && <p className="hint selectable">It cannot be drawn: {problem}</p>}
       <div className="draft-buttons">
-        <button type="button" className="btn btn-small" disabled={!draft} onClick={() => setOpen(true)}>
-          <WandSparkles size={14} aria-hidden="true" /> Preview and change
-        </button>
-        {props.onKeep && draft && (
-          <button type="button" className="btn btn-small btn-quiet" onClick={() => props.onKeep!(draft.flow)}>
-            Open on the canvas
+        {props.onCreate && (
+          <button
+            type="button"
+            className="btn btn-small btn-primary"
+            disabled={!draft || suggestion.assignments?.blocked}
+            onClick={() => props.onCreate!(draft!.flow)}
+          >
+            Create flow
           </button>
         )}
+        <button type="button" className="btn btn-small" disabled={!draft || suggestion.assignments?.blocked} onClick={() => setOpen(true)}>
+          <Pencil size={14} aria-hidden="true" /> Edit plan
+        </button>
+        {props.discard}
       </div>
       <details>
         <summary className="hint">{props.wordsLabel}</summary>
@@ -96,33 +106,43 @@ export function Suggested(props: Props) {
 /** A flow file written into an answer. What is changed on it goes back as the next message. */
 export function SuggestedAnswer(props: {
   file: string;
+  approval?: (blocked: boolean) => ReactNode;
   who: string;
   drafts: Map<string, Draft>;
   onFollowUp: (words: string) => void;
-  onKeep?: (flow: Flow) => void;
+  onCreate?: (flow: Flow) => void;
 }) {
   const suggestion = useSuggestion({ file: props.file }, props.file, props.drafts);
   return (
-    <section className="proposal" aria-label="A suggested flow">
-      <p className="proposal-title">
-        <WandSparkles size={15} aria-hidden="true" /> A flow
-      </p>
-      <Suggested
-        suggestion={suggestion}
-        noun="step"
-        who={props.who}
-        onKeep={props.onKeep}
-        onSend={async (draft) => {
-          const { before } = suggestion;
-          if (!before) return false;
-          props.onFollowUp(followUpWords(before.meta.name, draftWords(before, draft), false));
-          suggestion.reset();
-          showToast({ kind: "info", text: `Your changes were sent to ${props.who}.` });
-          return true;
-        }}
-        wordsLabel="Show the file"
-        words={<pre className="mono selectable scroll-box">{props.file}</pre>}
-      />
-    </section>
+    <ProposalCard file={props.file} label="A suggested flow" title="New flow">
+      {(discard) => (
+        <>
+          {suggestion.assignments && <Assignments state={suggestion.assignments} revise={props.onFollowUp} />}
+          <Suggested
+            suggestion={suggestion}
+            noun="step"
+            who={props.who}
+            onCreate={props.onCreate}
+            discard={discard}
+            onSend={async (draft) => {
+              const { before } = suggestion;
+              if (!before) return false;
+              props.onFollowUp(followUpWords(before.meta.name, draftWords(before, draft), false));
+              suggestion.reset();
+              showToast({ kind: "info", text: `Your changes were sent to ${props.who}.` });
+              return true;
+            }}
+            wordsLabel="Show the file"
+            words={<pre className="mono selectable scroll-box">{props.file}</pre>}
+          />
+          {props.approval?.(
+            !!suggestion.assignments?.blocked ||
+              !suggestion.draft ||
+              !suggestion.before ||
+              hasWork(suggestion.before, suggestion.draft),
+          )}
+        </>
+      )}
+    </ProposalCard>
   );
 }

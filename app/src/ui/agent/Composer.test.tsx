@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { Talk } from "../../useChat";
 import { ModelCatalog } from "../providerModels";
 import { Composer } from "./Composer";
+import { reachWords } from "./ThisComputer";
 
 const talk = {
   chat: { items: [], queue: [], busy: false, used: 0, window: null, remote: { state: "off" } },
@@ -10,19 +11,56 @@ const talk = {
   draft: "",
 } as unknown as Talk;
 
-describe("the model button under the message box", () => {
-  it("opens a window to choose in, not a menu at the side", () => {
-    const html = renderToStaticMarkup(
+const off = { windowsApps: false, freefall: false };
+const place = { control: off, onSetUp: () => {} };
+
+describe("the message box", () => {
+  const box = (defaultModel: string, more: Partial<Talk> = {}) =>
+    renderToStaticMarkup(
       <Composer
-        talk={talk}
+        talk={{ ...talk, ...more } as Talk}
         folder="work"
-        defaultModel="ollama:qwen3:8b"
+        defaultModel={defaultModel}
         skills={[]}
+        place={{ ...place, folderMenu: <button type="button">work</button> }}
         onRemote={() => {}}
         onNew={() => {}}
       />,
     );
-    expect(html).toMatch(/aria-label="Model: qwen3:8b"[^>]*aria-haspopup="dialog"/);
+
+  it("says the model with how hard it thinks, and nothing of it for a model with no levels", () => {
+    expect(box("haiku")).toContain('aria-label="Model: Haiku, effort: High"');
+    expect(box("ollama:qwen3:8b")).toContain('aria-label="Model: qwen3:8b"');
+  });
+
+  it("names the mode in plain words, and shows the folder over the box", () => {
+    expect(box("haiku")).toContain('aria-label="Mode: Ask me first"');
+    expect(box("haiku")).toMatch(/This computer.*>work<.*<textarea/s);
+  });
+
+  it("can be sent only once something is written", () => {
+    expect(box("haiku")).toMatch(/aria-label="Send"[^>]*disabled/);
+    expect(box("haiku", { draft: "hello" })).not.toMatch(/aria-label="Send"[^>]*disabled/);
+  });
+});
+
+describe("what the chat can use on this computer", () => {
+  const parts = [{ part: "obscura" as const, name: "Obscura", ready: true, needs: null }];
+
+  it("is said as it is", () => {
+    expect(reachWords({ parts, freefall: true, allowed: true }, off).pages).toContain("Obscura");
+    expect(reachWords({ parts: [{ ...parts[0], ready: false }], freefall: true, allowed: true }, off).pages).toBe("Not set up");
+    expect(reachWords({ parts, freefall: true, allowed: true }, off).apps).toBe("Off");
+    // Noon's own control needs nothing else, and Freefall has to be there.
+    expect(reachWords({ parts, freefall: false, allowed: true }, { ...off, windowsApps: true }).apps).toContain("On");
+    expect(reachWords({ parts, freefall: true, allowed: true }, { ...off, freefall: true }).apps).toContain("On");
+    expect(reachWords({ parts, freefall: false, allowed: true }, { ...off, freefall: true }).apps).toBe("Off");
+  });
+
+  it("says when a Mac has not let Noon work in apps", () => {
+    const mac = { parts, freefall: null, allowed: false };
+    expect(reachWords(mac, { ...off, windowsApps: true }).apps).toContain("does not let Noon");
+    expect(reachWords(mac, off).apps).toBe("Off");
   });
 });
 
@@ -37,6 +75,7 @@ describe("a picture mentioned to a model that cannot see", () => {
           folder="work"
           defaultModel={model}
           skills={[]}
+          place={place}
           onRemote={() => {}}
           onNew={() => {}}
         />

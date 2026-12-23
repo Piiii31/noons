@@ -10,32 +10,83 @@
 //!   `tools/list` and `tools/call`.
 //!
 //! The tools are those of the conversation that is going on: the app sets them before each turn.
+//!
+//! The same door, with the same checks, lends a model to Freefall (see `reach::desktop`).
 
-use std::net::SocketAddr;
+use std::future::Future;
 use std::sync::{Arc, Mutex};
 
 use flow_runner::{Kept, Serve, Toolbox, TOOLBOX_SERVER};
 use serde_json::{json, Value};
-use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 
 /// More than any call to a tool needs.
 const MOST_BODY: usize = 1 << 20;
 const MOST_HEAD: usize = 16 * 1024;
 const PROTOCOL: &str = "2025-03-26";
 
-pub struct Bridge {
-    address: SocketAddr,
-    token: String,
-    current: Arc<Mutex<Option<Arc<dyn Toolbox>>>>,
+/// What is behind a door: where it is asked for, how it answers, and the most it is sent.
+#[derive(Clone, Copy)]
+pub(crate) struct Behind {
+    pub path: &'static str,
+    pub kind: &'static str,
+    pub most: usize,
+}
+
+/// An address on this computer that answers whoever has its secret. Closing it ends what is
+/// being answered.
+pub(crate) struct Door {
+    pub port: u16,
+    pub token: String,
     task: JoinHandle<()>,
 }
 
-impl Drop for Bridge {
+impl Drop for Door {
     fn drop(&mut self) {
         self.task.abort();
     }
+}
+
+impl Door {
+    /// Starts listening. `answer` is given what was sent, and gives nothing for a mere notice.
+    pub(crate) async fn open<F, Fut>(behind: Behind, answer: F) -> std::io::Result<Door>
+    where
+        F: Fn(Vec<u8>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Option<String>> + Send,
+    {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+        let port = listener.local_addr()?.port();
+        // Two random ids make a secret nobody can guess.
+        let token = format!(
+            "{}{}",
+            uuid::Uuid::new_v4().simple(),
+            uuid::Uuid::new_v4().simple()
+        );
+        let task = tokio::spawn({
+            let (answer, token) = (Arc::new(answer), token.clone());
+            async move {
+                let mut callers = JoinSet::new();
+                loop {
+                    let stream = tokio::select! {
+                        Ok((stream, _)) = listener.accept() => stream,
+                        Some(_) = callers.join_next() => continue,
+                    };
+                    let (answer, token) = (answer.clone(), token.clone());
+                    callers.spawn(async move {
+                        let _ = serve(stream, port, &token, behind, answer.as_ref()).await;
+                    });
+                }
+            }
+        });
+        Ok(Door { port, token, task })
+    }
+}
+
+pub struct Bridge {
+    door: Door,
+    current: Arc<Mutex<Option<Arc<dyn Toolbox>>>>,
 }
 
 /// The longest Claude Code is to wait for one call.
@@ -44,34 +95,22 @@ const MOST_CALL_MS: u64 = 60 * 60 * 1000;
 impl Bridge {
     /// Starts listening. Must be called from inside a tokio runtime.
     pub async fn start() -> std::io::Result<Bridge> {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
-        let address = listener.local_addr()?;
-        // Two random ids make a secret nobody can guess.
-        let token = format!(
-            "{}{}",
-            uuid::Uuid::new_v4().simple(),
-            uuid::Uuid::new_v4().simple()
-        );
         let current: Arc<Mutex<Option<Arc<dyn Toolbox>>>> = Arc::default();
-        let task = tokio::spawn({
-            let (current, token) = (current.clone(), token.clone());
-            async move {
-                loop {
-                    let Ok((stream, _)) = listener.accept().await else {
-                        continue;
-                    };
-                    let (current, token) = (current.clone(), token.clone());
-                    tokio::spawn(async move {
-                        let _ = serve(stream, address.port(), &token, &current).await;
-                    });
-                }
+        let behind = Behind {
+            path: "/mcp",
+            kind: "application/json",
+            most: MOST_BODY,
+        };
+        let door = Door::open(behind, {
+            let current = current.clone();
+            move |body| {
+                let toolbox = current.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                async move { answer(&body, toolbox).await }
             }
         });
         Ok(Bridge {
-            address,
-            token,
+            door: door.await?,
             current,
-            task,
         })
     }
 
@@ -90,8 +129,8 @@ impl Bridge {
     fn server(&self) -> Value {
         json!({
             "type": "http",
-            "url": format!("http://127.0.0.1:{}/mcp", self.address.port()),
-            "headers": { "Authorization": format!("Bearer {}", self.token) },
+            "url": format!("http://127.0.0.1:{}/mcp", self.door.port),
+            "headers": { "Authorization": format!("Bearer {}", self.door.token) },
             // Without it Claude Code gives up on a call after a minute, and a flow, or the
             // person being asked about one, takes longer.
             "timeout": MOST_CALL_MS,
@@ -99,7 +138,7 @@ impl Bridge {
     }
 
     pub fn port(&self) -> u16 {
-        self.address.port()
+        self.door.port
     }
 }
 
@@ -137,7 +176,7 @@ enum Read {
     Broken,
 }
 
-async fn read_request(stream: &mut BufReader<TcpStream>) -> Read {
+async fn read_request(stream: &mut BufReader<TcpStream>, most: usize) -> Read {
     let mut head = Vec::new();
     let mut byte = [0u8; 1];
     // The head ends at the first empty line.
@@ -172,7 +211,7 @@ async fn read_request(stream: &mut BufReader<TcpStream>) -> Read {
         .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
         .and_then(|(_, v)| v.parse::<usize>().ok())
         .unwrap_or(0);
-    if length > MOST_BODY {
+    if length > most {
         return Read::TooBig;
     }
     let mut body = vec![0u8; length];
@@ -190,11 +229,12 @@ async fn read_request(stream: &mut BufReader<TcpStream>) -> Read {
 async fn reply(
     stream: &mut BufReader<TcpStream>,
     status: &str,
+    kind: &str,
     body: &str,
     keep: bool,
 ) -> std::io::Result<()> {
     let head = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: {}\r\n\r\n",
+        "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: {}\r\n\r\n",
         body.len(),
         if keep { "keep-alive" } else { "close" }
     );
@@ -203,19 +243,35 @@ async fn reply(
     stream.flush().await
 }
 
-async fn serve(
+/// Ends when whoever asked has gone.
+async fn gone(stream: &mut BufReader<TcpStream>) {
+    // More to read is a next request, which waits its turn.
+    if stream.fill_buf().await.is_ok_and(|more| !more.is_empty()) {
+        std::future::pending::<()>().await;
+    }
+}
+
+async fn serve<Fut: Future<Output = Option<String>>>(
     stream: TcpStream,
     port: u16,
     token: &str,
-    current: &Mutex<Option<Arc<dyn Toolbox>>>,
+    behind: Behind,
+    answer: &(impl Fn(Vec<u8>) -> Fut + ?Sized),
 ) -> std::io::Result<()> {
     let mut stream = BufReader::new(stream);
     loop {
-        let request = match read_request(&mut stream).await {
+        let request = match read_request(&mut stream, behind.most).await {
             Read::Request(request) => request,
             Read::Closed | Read::Broken => return Ok(()),
             Read::TooBig => {
-                return reply(&mut stream, "413 Payload Too Large", "{}", false).await;
+                return reply(
+                    &mut stream,
+                    "413 Payload Too Large",
+                    behind.kind,
+                    "{}",
+                    false,
+                )
+                .await;
             }
         };
         let keep = !request
@@ -236,7 +292,7 @@ async fn serve(
                 "401 Unauthorized",
                 error_body(Value::Null, -32000, "not allowed"),
             )
-        } else if request.path != "/mcp" {
+        } else if request.path != behind.path {
             (
                 "404 Not Found",
                 error_body(Value::Null, -32000, "not found"),
@@ -247,13 +303,17 @@ async fn serve(
                 error_body(Value::Null, -32000, "use POST"),
             )
         } else {
-            let toolbox = current.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            match answer(&request.body, toolbox).await {
+            // Nobody is left to hear the answer, so what makes it is ended too.
+            let answered = tokio::select! {
+                answered = answer(request.body) => answered,
+                () = gone(&mut stream) => return Ok(()),
+            };
+            match answered {
                 Some(body) => ("200 OK", body),
                 None => ("202 Accepted", String::new()),
             }
         };
-        reply(&mut stream, status, &body, keep).await?;
+        reply(&mut stream, status, behind.kind, &body, keep).await?;
         if !keep {
             return Ok(());
         }

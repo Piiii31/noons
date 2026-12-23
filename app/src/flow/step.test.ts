@@ -84,7 +84,7 @@ describe("moreSummary of what moved under Advanced options", () => {
   const step: FlowNode = { id: "a", type: "agent", prompt: "" };
 
   test("names the thinking level, Auto and the browser, so closed hides nothing", () => {
-    expect(moreSummary({ ...step, effort: "high" })).toEqual(["thinking High"]);
+    expect(moreSummary({ ...step, effort: "high" })).toEqual(["high effort"]);
     expect(moreSummary({ ...step, mode: "auto", browser: true, budget_usd: 0.5 })).toEqual([
       "Auto",
       "your browser",

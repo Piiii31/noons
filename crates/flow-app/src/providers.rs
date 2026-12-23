@@ -10,13 +10,14 @@ use std::sync::Arc;
 
 use flow_agent::probe;
 pub use flow_agent::probe::{ModelInfo, Tested, ToolSkill};
-use flow_agent::{AgentEngine, AnyChat, AnyEngine, Keys, Listed, Memory, Prices, Rooms, Search};
+use flow_agent::{AgentEngine, AnyChat, AnyEngine, Keys, Listed, Memory, Prices, Rooms};
 use flow_core::Flow;
 use flow_runner::{split_model, ClaudeCli, Provider, Reach};
 use serde::Serialize;
 
 use crate::carry::Keeper;
 use crate::create::models_run;
+use crate::reach::search_of;
 use crate::{program_models, AddedService, Keychain, ModelCost, ProviderNote, Settings, Vault};
 
 /// Where a key was found.
@@ -94,29 +95,17 @@ pub fn clear_key(vault: &dyn Vault, provider: Provider) -> Result<(), String> {
     vault.delete(&key_name(provider))
 }
 
-/// The name the key for searching the web has in the keychain. Tavily gives one for free.
-const SEARCH_KEY: &str = "search-tavily";
-
-/// Keeps the key that lets Noon's own agent search the web.
-pub fn save_search_key(vault: &dyn Vault, key: &str) -> Result<(), String> {
-    vault.set(SEARCH_KEY, check_key(key)?)
+/// Deletes the key Noon searched the web with up to version 0.6. Nothing uses it any more.
+pub fn forget_search_key(vault: &dyn Vault) -> Result<(), String> {
+    vault.delete("search-tavily")
 }
 
-pub fn clear_search_key(vault: &dyn Vault) -> Result<(), String> {
-    vault.delete(SEARCH_KEY)
-}
-
-/// Whether there is such a key. It does not come back.
-pub fn has_search_key(vault: &dyn Vault) -> bool {
-    search_of(vault).is_some()
-}
-
-/// What a flow that searches the web would do without, while no key for that is saved.
-/// Claude and the other programs search on their own; Noon's own agent needs the key.
+/// Where the search words of a flow go, or what it does without when Noon has nothing to search
+/// with. Claude and the other programs search on their own; Noon's own agent needs Obscura.
 /// `stand_in` is the model that runs Claude's steps on a computer without Claude Code.
-pub fn search_note(flow: &Flow, has_key: bool, stand_in: Option<&str>) -> Option<String> {
+pub fn search_note(flow: &Flow, can_search: bool, stand_in: Option<&str>) -> Option<String> {
     let searches = flow.meta.permissions.iter().any(|one| one == "WebSearch");
-    if has_key || !searches {
+    if !searches {
         return None;
     }
     let by_noon = |model: Option<&str>| {
@@ -133,21 +122,26 @@ pub fn search_note(flow: &Flow, has_key: bool, stand_in: Option<&str>) -> Option
         .collect();
     // A debate names its step once for each model in it.
     steps.dedup();
+    let names = steps.join(", ");
+    if can_search {
+        return match steps.len() {
+            0 => None,
+            1 => Some(format!(
+                "Step {names} sends its search words to api.keenable.ai, a free search service."
+            )),
+            _ => Some(format!(
+                "Steps {names} send their search words to api.keenable.ai, a free search service."
+            )),
+        };
+    }
     let (step, its, runs) = match steps.len() {
         0 => return None,
         1 => ("Step", "its model needs", "it works"),
         _ => ("Steps", "their models need", "they work"),
     };
     Some(format!(
-        "{step} {} cannot search the web: {its} a free Tavily key for that. Add one in Settings, under Other models, or {runs} without searching.",
-        steps.join(", ")
+        "{step} {names} cannot search the web: {its} Obscura for that. Install it in Settings, under Web and apps, or {runs} without searching."
     ))
-}
-
-/// The service Noon searches the web with, when the person saved a key for it.
-pub fn search_of(vault: &dyn Vault) -> Option<Search> {
-    let key = vault.get(SEARCH_KEY)?.trim().to_string();
-    (!key.is_empty()).then(|| Search::new(key))
 }
 
 /// What the engine calls to get a key.
@@ -385,7 +379,13 @@ pub fn ready_for_plans(settings: &Settings, statuses: &[ProviderStatus]) -> Vec<
                 .get(&status.id)
                 .is_some_and(|models| !models.is_empty());
             match status.reach {
-                "program" => status.installed == Some(true) && status.signed_in == Some(true),
+                "program" => {
+                    status.installed == Some(true)
+                        && (status.signed_in == Some(true)
+                            || (matches!(status.id.as_str(), "agy" | "hermes")
+                                && status.signed_in.is_none()
+                                && status.detection.diagnostic.is_none()))
+                }
                 _ if status.needs_key => status.has_key,
                 // On this computer: only where something was found, as it is running.
                 _ => found,
@@ -543,10 +543,14 @@ pub fn agent_engine<V>(data: &Path, settings: &Settings, vault: V) -> AgentEngin
 where
     V: Vault + Send + Sync + 'static,
 {
-    let search = search_of(&vault);
     let mut engine = AgentEngine::new(keys_with(vault, from_environment));
-    engine.search = search;
-    for provider in [Provider::Gemini, Provider::Codex] {
+    engine.search = search_of(data);
+    for provider in [
+        Provider::Gemini,
+        Provider::Codex,
+        Provider::Hermes,
+        Provider::Antigravity,
+    ] {
         if let Some(path) = settings.program_paths.get(provider.id()) {
             engine.program_paths.insert(provider, path.clone());
         }
@@ -691,6 +695,9 @@ pub fn catalog_of(
     vault: &dyn Vault,
     provider: Provider,
 ) -> Result<Vec<ModelInfo>, String> {
+    if matches!(provider, Provider::Hermes | Provider::Antigravity) {
+        return flow_agent::acp::catalog(&settings.resolve_program(provider)?.path);
+    }
     if provider == Provider::Codex {
         if let Some(list) = codexs_list(settings) {
             return Ok(list);

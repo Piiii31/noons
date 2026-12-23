@@ -1,38 +1,35 @@
-import { useEffect, useState, type ReactNode } from "react";
-import { api, type ProviderStatus } from "../api";
+import { useState, type ReactNode } from "react";
+import type { ProviderStatus } from "../api";
 import type { ClaudeStatus } from "../flow/claude";
-import { connectShown } from "../flow/setup";
 import type { Settings } from "../flow/settings";
+import type { Conversation } from "../flow/talks";
+import { ChatWorkspace } from "../ui/draft/Workspace";
 import { ConnectCard } from "../ui/home/ConnectCard";
-import {
-  CircleAlert,
-  CircleCheck,
-  FilePlusDuo as FilePlus,
-  Folder,
-  FolderOpenDuo as FolderOpen,
-  ShieldCheck,
-  SparklesDuo as Sparkles,
-} from "../ui/icons";
-import { useStoredFlag } from "../stored";
+import { Continue } from "../ui/home/Continue";
+import { CircleAlert, FolderOpen, WandSparkles, Workflow } from "../ui/icons";
+import { Logo } from "../ui/Logo";
+
+/** Written into the box to show what can be asked. It is never sent by itself. */
+const EXAMPLE = "Compare two proposals, summarize the differences and ask me before saving a report.";
 
 interface Props {
   /** Claude Code's state, and what the app says when it is not ready. */
   claude: ClaudeStatus | null;
   claudeProblem: ReactNode;
   /** Whether a model other than Claude's is set up and works. */
-  otherModel?: boolean;
-  /** Whether the conversation below has anything in it. */
-  talking?: boolean;
-  /** The working folder, and whether it was chosen rather than made for them. */
-  folder: string;
-  folderChosen: boolean;
-  onPickFolder: () => void;
-  onCheck: () => void;
-  onStartEmpty: () => void;
-  onOpenFile: () => void;
+  otherModel: boolean;
+  /** Whether the conversation has anything in it. */
+  talking: boolean;
+  /** Whether the next message is answered with a plan. */
+  planning: boolean;
+  onDraft: (words: string) => void;
   /** Starts planning a flow, the one the person describes. */
   onCreate: () => void;
-  onSettings: () => void;
+  onFlows: () => void;
+  chats: Conversation[];
+  onRun: (id: string) => void;
+  onChat: (chat: Conversation) => void;
+  onFlow: (path: string) => void;
   /** Fixes Claude Code: installs it, or signs in. */
   onClaude: () => void;
   /** For the card that connects a model: the settings it saves into, and a way to tell the app what is ready. */
@@ -41,141 +38,90 @@ interface Props {
   onProviders: (found: ProviderStatus[]) => void;
   /** The board of a mission approved in the chat, shown beside it. */
   board?: ReactNode;
-  /** The chat, which fills the rest of the page. */
-  children: ReactNode;
-}
-
-/** What a status chip shows: something to know, and a button when it can be fixed. */
-function Chip(props: { state: "ok" | "warn" | "off"; icon: ReactNode; children: ReactNode; onPress?: () => void; title?: string }) {
-  const body = (
-    <>
-      <span className="status-icon" aria-hidden="true">
-        {props.icon}
-      </span>
-      <span className="status-text">{props.children}</span>
-    </>
-  );
-  return props.onPress ? (
-    <button type="button" className="status-chip" data-state={props.state} title={props.title} onClick={props.onPress}>
-      {body}
-    </button>
-  ) : (
-    <span className="status-chip" data-state={props.state} title={props.title}>
-      {body}
-    </span>
-  );
+  /** The chat, given what stands over and under its box before anything is said. With no model
+      at all there is `onSend`, which takes the place of sending. */
+  children: (home: { hero: ReactNode; below: ReactNode }, onSend?: () => void) => ReactNode;
 }
 
 /**
- * Where the app starts: the same chat as the Playground, with the whole page to itself.
- * Say what is wanted, and the model builds it, runs flows, or makes new ones. A model that
- * is not connected yet is connected from a card above the box.
+ * Where the app starts: one box to say what is wanted, and the last few things to go back to.
+ * Once something is said, the same box sits under the conversation.
  */
 export function New(props: Props) {
-  const [ran, setRan] = useState(false);
-  const [known, setKnown] = useState(false);
-  const [connectHidden, setConnectHidden] = useStoredFlag("flowagent.connectHidden", false);
+  const [connecting, setConnecting] = useState(false);
+  const noModel = props.claude !== null && props.claude.state !== "ready" && !props.otherModel;
 
-  useEffect(() => {
-    api.historyList().then(
-      (found) => {
-        setRan(found.length > 0);
-        setKnown(true);
-      },
-      () => setKnown(true),
-    );
-  }, []);
-
-  const claudeOk = props.claude?.state === "ready";
-  // Without Claude Code, another model that works is enough to start: say so, not "needs you".
-  const otherOk = !claudeOk && props.otherModel === true;
-  // A new person is shown every model they can connect, until they have run a flow or sent the card away.
-  const showConnect = connectShown({
-    hidden: connectHidden,
-    known,
-    checked: props.claude !== null,
-    modelReady: claudeOk || otherOk,
-    ran,
-    talking: props.talking,
-  });
-
-  /** With the card on the page, go to it; without, fix Claude Code, the one thing that can be fixed from here. */
-  const toConnect = () => {
-    if (showConnect) document.getElementById("home-connect")?.scrollIntoView({ behavior: "smooth", block: "center" });
-    else props.onClaude();
-  };
-
-  return (
-    <main className="screen new" data-enter>
-      <h1 className="sr-only">New</h1>
-      <div className="new-top">
-        <div className="home-chips" role="group" aria-label="Where things stand">
-          <Chip
-            state={claudeOk || otherOk ? "ok" : props.claude ? "warn" : "off"}
-            icon={claudeOk || otherOk ? <CircleCheck size={15} /> : <CircleAlert size={15} />}
-            onPress={claudeOk ? undefined : otherOk ? props.onSettings : toConnect}
-            title={
-              claudeOk
-                ? "Claude Code is ready"
-                : otherOk
-                  ? "A model other than Claude is set up. Press to see your models in Settings."
-                  : "No model is connected yet. Press to choose one."
-            }
-          >
-            {claudeOk
-              ? "Claude Code ready"
-              : otherOk
-                ? "Model ready"
-                : props.claude
-                  ? "Connect a model"
-                  : "Checking your models"}
-          </Chip>
-          <Chip
-            state={props.folderChosen ? "ok" : "off"}
-            icon={<Folder size={15} />}
-            onPress={props.onPickFolder}
-            title={`Work happens in ${props.folder}. Press to choose another folder.`}
-          >
-            {props.folder.split(/[\\/]/).filter(Boolean).pop() ?? "Folder"}
-          </Chip>
-          <Chip
-            state="off"
-            icon={<ShieldCheck size={15} />}
-            onPress={props.onCheck}
-            title="See what works and what needs you. It costs nothing."
-          >
-            Check my setup
-          </Chip>
-        </div>
-        <div className="new-starts" role="group" aria-label="Start a flow by hand">
-          <button type="button" className="btn btn-small btn-quiet" onClick={props.onStartEmpty}>
-            <FilePlus size={15} aria-hidden="true" /> New flow
+  const hero = (
+    <div className="home-hero">
+      <Logo width={128} />
+      <h1>What should we build?</h1>
+      {props.planning && <p className="hint">You see the plan first. Nothing is made until you approve it.</p>}
+    </div>
+  );
+  const below = (
+    <div className="home-below">
+      {noModel && !connecting && (
+        <p className="home-connect" role="status">
+          <CircleAlert size={17} aria-hidden="true" />
+          <span>Connect a model to send this request. Your draft is saved.</span>
+          <button type="button" className="btn btn-small" onClick={() => setConnecting(true)}>
+            Connect a model
           </button>
-          <button type="button" className="btn btn-small btn-quiet" onClick={props.onCreate}>
-            <Sparkles size={15} aria-hidden="true" /> Create with AI
-          </button>
-          <button type="button" className="btn btn-small btn-quiet" onClick={props.onOpenFile}>
-            <FolderOpen size={15} aria-hidden="true" /> Open a file
-          </button>
-        </div>
-      </div>
-
-      {showConnect && (
+        </p>
+      )}
+      {noModel && connecting ? (
         <ConnectCard
           claude={props.claude}
           settings={props.settings}
           onChange={props.onChangeSettings}
           onClaude={props.onClaude}
           onStatuses={props.onProviders}
-          onHide={() => setConnectHidden(true)}
+          onHide={() => setConnecting(false)}
         />
+      ) : (
+        <>
+          <div className="home-links" role="group" aria-label="Other ways to start">
+            <button
+              type="button"
+              className="btn btn-quiet"
+              onClick={() => {
+                props.onDraft(EXAMPLE);
+                document.querySelector<HTMLElement>(".agent-box textarea")?.focus();
+              }}
+            >
+              <WandSparkles size={17} aria-hidden="true" /> Try an example
+            </button>
+            <button type="button" className="btn btn-quiet" onClick={props.onCreate}>
+              <Workflow size={17} aria-hidden="true" /> Build a flow
+            </button>
+            <button type="button" className="btn btn-quiet" onClick={props.onFlows}>
+              <FolderOpen size={17} aria-hidden="true" /> Open a flow
+            </button>
+          </div>
+          <Continue
+            chats={props.chats}
+            onRun={props.onRun}
+            onChat={props.onChat}
+            onFlow={props.onFlow}
+            onAll={props.onFlows}
+          />
+        </>
       )}
+    </div>
+  );
+  // Someone signed out may be told so wrongly, so only a missing program stops a message here.
+  const chat = props.children(
+    { hero, below },
+    noModel && props.claude?.state === "notFound" ? () => setConnecting(true) : undefined,
+  );
 
-      {!claudeOk && !otherOk && props.claude && !showConnect && props.claudeProblem}
-
+  return (
+    <main className="screen new">
+      {props.talking && <h1 className="sr-only">Chat</h1>}
+      {props.talking && noModel && props.claudeProblem}
       <div className="new-body" data-board={props.board ? true : undefined}>
         {props.board}
-        <div className="new-chat">{props.children}</div>
+        {props.board ? <div className="new-chat">{chat}</div> : <ChatWorkspace>{chat}</ChatWorkspace>}
       </div>
     </main>
   );

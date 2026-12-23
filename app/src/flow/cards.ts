@@ -4,7 +4,7 @@
 import { brandOf, type Brand } from "./connectors";
 import { SAYS, usedBy, type ConnectorState, type Status } from "./connectorStatus";
 import { bodyOf } from "./graph";
-import { EFFORT_NAMES, family, modelName, type Effort, type Family } from "./models";
+import { effortWords, family, modelName, type Family } from "./models";
 import type { ProviderUse } from "./providerState";
 import { providerInfo, splitModel, type ProviderId } from "./providers";
 import type { Flow, FlowNode, Graph, McpServer } from "./types";
@@ -91,6 +91,7 @@ export interface ModelCard {
   model: string;
   /** Which drawing the model gets. */
   family: Family;
+  /** "Low effort", when it is set and the model has it. */
   effort?: string;
   /** `bad` when its provider is not set up, so the step could not run. */
   tone: "ok" | "bad";
@@ -105,7 +106,6 @@ export function modelCard(
   providers: Record<string, ProviderUse | undefined> = {},
 ): ModelCard | null {
   if (node.type !== "agent") return null;
-  const effort = node.effort && Object.hasOwn(EFFORT_NAMES, node.effort) ? EFFORT_NAMES[node.effort as Effort] : undefined;
   const id = node.model ?? fallback;
   const { provider } = splitModel(id);
   // A provider that has not been looked at yet is not called bad.
@@ -119,7 +119,7 @@ export function modelCard(
     id,
     model: modelName(id),
     family: family(id),
-    effort,
+    effort: effortWords(id, node.effort),
   };
 }
 

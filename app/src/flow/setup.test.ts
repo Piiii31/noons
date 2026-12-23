@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { connectShown, greeting, setupProgress, setupSteps } from "./setup";
+import { greeting, setupProgress, setupSteps } from "./setup";
 
 const ready = { state: "ready", version: "2.1.0" } as const;
 const all = { claude: ready, folderChosen: true, github: true, ran: true };
@@ -84,37 +84,5 @@ describe("the greeting", () => {
     expect(greeting(18)).toBe("Good evening");
     expect(greeting(22)).toBe("Good evening");
     expect(greeting(23)).toBe("Good night");
-  });
-});
-
-describe("when Home asks a person to connect a model", () => {
-  const base = { hidden: false, known: true, checked: true, modelReady: false, ran: false };
-
-  it("asks someone who has no model yet", () => {
-    expect(connectShown(base)).toBe(true);
-    expect(connectShown({ ...base, ran: true })).toBe(true);
-  });
-
-  it("still shows the choices to a new person whose Claude Code already works", () => {
-    expect(connectShown({ ...base, modelReady: true })).toBe(true);
-  });
-
-  it("goes away once a model works and a flow has run", () => {
-    expect(connectShown({ ...base, modelReady: true, ran: true })).toBe(false);
-  });
-
-  it("goes away when the person sends it away", () => {
-    expect(connectShown({ ...base, hidden: true })).toBe(false);
-  });
-
-  it("makes room for a conversation that has started", () => {
-    expect(connectShown({ ...base, modelReady: true, talking: true })).toBe(false);
-    // With no model that works, the choices are still what is needed.
-    expect(connectShown({ ...base, talking: true })).toBe(true);
-  });
-
-  it("waits until it knows, so it does not flash for someone who is set up", () => {
-    expect(connectShown({ ...base, known: false })).toBe(false);
-    expect(connectShown({ ...base, checked: false })).toBe(false);
   });
 });

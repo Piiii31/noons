@@ -17,9 +17,10 @@ import {
   type IconType,
 } from "../ui/icons";
 import { CheckArt, FlowArt, RunArt, SayArt } from "../ui/helpArt";
+import { PageEmpty, PageHead } from "../ui/kit/Page";
+import type { SectionId } from "../ui/settingsNav";
 import { STEP_ICONS, STEP_TONES } from "../ui/stepIcons";
 import type { NodeType } from "../flow/types";
-import { Waves } from "../ui/Waves";
 
 type Tone = "lime" | "rose" | "amber";
 
@@ -49,7 +50,7 @@ function wordArt(word: string): [IconType, Tone] {
 const STARTS: { title: string; say: string; art: ReactNode }[] = [
   {
     title: "Say what you want",
-    say: "Open Playground. On the empty canvas, write what should happen and press Build it with AI.",
+    say: "On Home, press Build a flow and write what should happen. You see the plan before anything is made.",
     art: <SayArt />,
   },
   {
@@ -58,8 +59,8 @@ const STARTS: { title: string; say: string; art: ReactNode }[] = [
     art: <CheckArt />,
   },
   {
-    title: "Press Run",
-    say: "The model does the steps in order. Read the answers under Results. Runs keeps them all.",
+    title: "Press Run flow",
+    say: "The model does the steps in order. Read the answer under Result. Runs keeps them all.",
     art: <RunArt />,
   },
 ];
@@ -72,22 +73,18 @@ function Badge({ art: [Icon, tone] }: { art: [IconType, Tone] }) {
   );
 }
 
-export function Help(props: { onHints: () => void; onGo: (place: Place) => void }) {
+export function Help(props: { onHints: () => void; onGo: (place: Place, at?: SectionId) => void }) {
   const [query, setQuery] = useState("");
   const { topics, words, keys } = findHelp(query);
   const searching = query.trim() !== "";
 
   return (
     <main className="screen help-page">
-      <header className="help-top">
-        <div>
-          <h1 className="screen-title">Help</h1>
-          <p className="page-lead">What Noon does, and how to do it.</p>
-        </div>
+      <PageHead title="Help" about="What Noon does, and how to do it.">
         <button type="button" className="btn" onClick={props.onHints}>
           Show hints again
         </button>
-      </header>
+      </PageHead>
 
       <label className="search help-search">
         <Search size={16} aria-hidden="true" />
@@ -111,7 +108,6 @@ export function Help(props: { onHints: () => void; onGo: (place: Place) => void 
               </p>
             </div>
             <FlowArt />
-            <Waves />
           </section>
 
           <section aria-labelledby="help-start">
@@ -133,16 +129,11 @@ export function Help(props: { onHints: () => void; onGo: (place: Place) => void 
       )}
 
       {topics.length + words.length + keys.length === 0 && (
-        <div className="page-empty">
-          <span className="badge badge-big" data-tone="rose" aria-hidden="true">
-            <Search size={24} />
-          </span>
-          <h2>Nothing matches “{query.trim()}”</h2>
+        <PageEmpty icon={Search} tone="rose" title={`Nothing matches “${query.trim()}”`}>
           <button type="button" className="btn" onClick={() => setQuery("")}>
             Show all the help
           </button>
-          <Waves />
-        </div>
+        </PageEmpty>
       )}
 
       {topics.length > 0 && (
@@ -158,7 +149,7 @@ export function Help(props: { onHints: () => void; onGo: (place: Place) => void 
                     <button
                       type="button"
                       className="btn btn-small btn-quiet ml-auto"
-                      onClick={() => props.onGo(topic.place!.view)}
+                      onClick={() => props.onGo(topic.place!.view, topic.place!.at)}
                     >
                       Open {topic.place.name}
                     </button>

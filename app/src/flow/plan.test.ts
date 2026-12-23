@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { Candidate, PlanView } from "../api";
-import { defaultTicks, needsReading, pickKey, planSteps, riskyTicked, ticked } from "./plan";
+import type { Assignment, Candidate, PlanView } from "../api";
+import { assignmentSteps, assignmentWords, defaultTicks, needsReading, pickKey, planSteps, riskyTicked, ticked } from "./plan";
 import type { Graph } from "./types";
 
 const graph: Graph = {
@@ -52,6 +52,28 @@ const view = {
   skills: [skill("safe"), skill("runs", ["runs commands"])],
 } as unknown as PlanView;
 
+it("a reviewed model is called by its name", () => {
+  const row = { step: "a", target: "", id: "haiku", revision: "reply", pending: false };
+  const words = (kind: string, detail: string) => assignmentWords({ ...row, kind, detail } as Assignment);
+  expect(words("model", "haiku · Low effort · Reply check passed")).toBe("Haiku · Low effort · Reply check passed");
+  expect(words("skill", "haiku writer")).toBe("haiku writer");
+});
+
+it("a step that is settled takes one line, and what waits stays apart", () => {
+  const item = (step: string, kind: string, detail: string, pending = false) =>
+    ({ step, target: "", id: "haiku", revision: "", kind, detail, pending, reason: null }) as Assignment;
+  const [poem, page] = assignmentSteps([
+    item("poem", "card", "AI Assistant"),
+    item("page", "card", "Search the Web"),
+    item("poem", "model", "haiku · Low effort · Tool protocol check passed (2448 ms)"),
+    item("page", "model", "haiku · High effort · Awaiting model test.", true),
+    item("page", "setup", "Connect notion before running"),
+  ]);
+  expect(poem).toMatchObject({ step: "poem", words: ["AI Assistant", "Haiku · Low effort · Tested"], asks: [] });
+  expect(page.words).toEqual(["Search the Web"]);
+  expect(page.asks.map((a) => a.kind)).toEqual(["model", "setup"]);
+});
+
 describe("the plan before approval", () => {
   it("says which connectors each step uses, each once", () => {
     const talking: Graph = {
@@ -75,13 +97,13 @@ describe("the plan before approval", () => {
     const rows = planSteps(graph);
     expect(rows.map((row) => row.id)).toEqual(["research", "talk", "polish", "edit", "ok"]);
     expect(rows[0]).toMatchObject({
-      who: "Haiku, thinking low",
+      who: "Haiku · Low effort",
       mode: "safe",
       browser: false,
       skills: ["pdf"],
       depth: 0,
     });
-    expect(rows[1].who).toBe("Opus (high) and Sonnet");
+    expect(rows[1].who).toBe("Opus (high effort) and Sonnet");
     expect(rows[2].who).toBe("Up to 2 rounds, until it reads well");
     expect(rows[3]).toMatchObject({ depth: 1, mode: "auto", browser: true, who: "Default model" });
     expect(rows[4].who).toBe("Waits for you");
@@ -115,8 +137,8 @@ describe("whether a plan can be built without being read first", () => {
   const plain = {
     problems: [] as string[],
     description,
-    picks: [{ step: "research", id: "safe", why: "helps" }],
-    skills: [skill("safe")],
+    picks: [],
+    skills: [],
     tools: [] as PlanView["tools"],
   } as unknown as PlanView;
 
@@ -138,6 +160,10 @@ describe("whether a plan can be built without being read first", () => {
     expect(needsReading(risky)).toMatch(/skill/i);
   });
 
+  it("asks even when installation has no flagged commands", () => {
+    expect(needsReading({ ...plain, picks: [view.picks[0]], skills: [skill("safe")] })).toMatch(/installing/);
+  });
+
   it("cannot when a program has a setup line that is not the usual kind", () => {
     const tool = {
       step: "research",
@@ -146,4 +172,10 @@ describe("whether a plan can be built without being read first", () => {
     } as unknown as PlanView["tools"][number];
     expect(needsReading({ ...plain, tools: [tool] })).toMatch(/program/i);
   });
+});
+
+it("does not fast-build through an unapproved model check", () => {
+  const plan = { ...view, skills: [], picks: [], tools: [], problems: [],
+    assignments: [{ step: "research", kind: "model" as const, id: "paid", detail: "Test", revision: "reply", target: "v1", pending: true }] };
+  expect(needsReading(plan)).toContain("model tests");
 });

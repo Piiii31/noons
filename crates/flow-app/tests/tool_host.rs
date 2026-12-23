@@ -113,7 +113,11 @@ fn the_screen_is_told_what_is_installed_and_what_is_missing() {
 
     let folder = tools_dir(dir.path()).join(tool(&flow).folder_name());
     std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(folder.join(TOOL_READY), "{}").unwrap();
+    std::fs::write(
+        folder.join(TOOL_READY),
+        serde_json::to_vec(&tool(&flow)).unwrap(),
+    )
+    .unwrap();
     save_tool_env(&vault, &flow, "lead-finder", "REGION", "us").unwrap();
 
     let states = tool_states(&vault, dir.path(), &flow);

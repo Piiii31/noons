@@ -220,7 +220,7 @@ export function ToolCards({ step, cards }: { step: string; cards: CardsData }) {
               title={
                 model.problem
                   ? `${model.provider}: ${model.problem}. Open Settings to set it up.`
-                  : `${model.provider} ${model.model}${model.effort ? `, thinking: ${model.effort}` : ""}`
+                  : `${model.provider} ${model.model}${model.effort ? `, ${model.effort.toLowerCase()}` : ""}`
               }
               onClick={cards.onModel}
             >

@@ -72,7 +72,7 @@ pub(crate) fn connectors_named(flow: &Flow) -> BTreeSet<String> {
 pub(crate) fn needs_internet(flow: &Flow) -> bool {
     let web = flow.meta.permissions.iter().any(|p| {
         let tool = p.split('(').next().unwrap_or(p).trim();
-        tool == "WebSearch" || tool == "WebFetch"
+        matches!(tool, "WebSearch" | "WebFetch" | "Browse")
     });
     let mut used = Used::default();
     walk(&flow.graph, &mut used);
@@ -128,6 +128,13 @@ fn words(permission: &str) -> String {
         }
         ("WebFetch", None) => "open web addresses".into(),
         ("WebSearch", None) => "search the web".into(),
+        ("Browse", None) => "search the web (through api.keenable.ai) and read public pages in a browser of Noon's own, without your sign-ins. Before a step clicks or types on a site, it asks you".into(),
+        ("Browse", Some(only)) => {
+            format!("read pages of {only} in a browser of Noon's own, without your sign-ins. Before a step clicks or types there, it asks you")
+        }
+        ("Desktop", Some(only)) => format!(
+            "see and work in the app {only}. What its windows show goes to the model of the step"
+        ),
         _ => format!("use {permission}"),
     }
 }

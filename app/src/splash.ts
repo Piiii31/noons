@@ -10,7 +10,11 @@ export function startNotices(reports: StartReport[], openModels: () => void): To
     .map((report) => ({
       kind: report.state === "fail" ? "error" : "info",
       text: report.words,
-      ...(report.id === "model" ? { action: { label: "Set one up", run: openModels } } : {}),
+      ...(report.id === "model"
+        ? { action: { label: "Set one up", run: openModels } }
+        : ["claude", "codex", "gemini", "hermes", "agy"].includes(report.id)
+          ? { action: { label: "Other models", run: openModels } }
+          : {}),
     }));
 }
 

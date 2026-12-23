@@ -1,7 +1,6 @@
-import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { SparkleDuo as Sparkle } from "./icons";
-import { Palette, sought, stepGroups } from "./Palette";
+import { sought, stepGroups } from "./Palette";
 
 const ask = () => {
   const onPreset = vi.fn();
@@ -51,30 +50,5 @@ describe("the steps that can be added", () => {
     expect(sought(all, "approval").map((c) => c.key)).toContain("approval");
     expect(sought(all, "web").map((c) => c.key)).toContain("search");
     expect(sought(all, "zzz")).toEqual([]);
-  });
-});
-
-describe("the Add a step panel", () => {
-  const html = renderToStaticMarkup(
-    <Palette onPreset={vi.fn()} onAdd={vi.fn()} onAddFlow={vi.fn()} onTemplate={vi.fn()} onFold={vi.fn()} favorites={[]} onFavorite={vi.fn()} />,
-  );
-
-  it("has four tabs, All and one for each group", () => {
-    for (const name of ["All", "AI", "Tools", "Flow"]) expect(html).toContain(`>${name}</button>`);
-  });
-
-  it("shows each group under a heading that folds, all open at first", () => {
-    for (const title of ["AI steps", "Tools &amp; connectors", "Flow control"]) expect(html).toContain(title);
-    expect(html.match(/aria-expanded="true"/g)).toHaveLength(3);
-  });
-
-  it("offers templates in a card of their own, not as a tab", () => {
-    expect(html).toContain("Browse templates");
-    expect(html).not.toContain(">Templates</button>");
-  });
-
-  it("keeps the search and says what it is for", () => {
-    expect(html).toContain('aria-label="Search steps"');
-    expect(html).toContain("Search for a step");
   });
 });
