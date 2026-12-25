@@ -2,7 +2,7 @@
 // what happens; this keeps the transcript.
 
 import type { ReaderNow } from "../api";
-import type { FlowJob } from "./jobs";
+import { isLive, type FlowJob } from "./jobs";
 import type { Flow } from "./types";
 
 export type ChatMode = "ask" | "edits" | "plan" | "auto";
@@ -119,6 +119,8 @@ export type ChatItem =
 export interface Queued {
   text: string;
   about?: About;
+  /** The app that was in front when it was said. */
+  front?: string | null;
 }
 
 export interface Chat {
@@ -141,6 +143,15 @@ export interface Chat {
   /** When the turn began, moved on by each wait for a person, and since when it waits. */
   clock?: { from: number; waits: number | null };
 }
+
+/** Whether it waits for the person: for an answer, or to hear what a flow does at a limit. */
+function waits(item: ChatItem): boolean {
+  if (item.type === "ask") return item.answer === null;
+  if (item.type !== "job" || !isLive(item.job)) return false;
+  const { asks = [], limits = [] } = item.job;
+  return asks.length > 0 || limits.some((limit) => limit.until === null);
+}
+export const waitsForPerson = (chat: Chat) => chat.items.some(waits);
 
 export const EMPTY_CHAT: Chat = {
   folder: "",
@@ -192,13 +203,11 @@ export function chatReducer(chat: Chat, action: ChatAction, now = Date.now()): C
   return timed(action.type === "said" ? EMPTY_CHAT : chat, after, now);
 }
 
-const waits = (chat: Chat) => chat.items.some((item) => item.type === "ask" && item.answer === null);
-
 /** Writes on a message how long its turn took. The time a person took to answer is not work. */
 function timed(before: Chat, after: Chat, now: number): Chat {
   if (!after.busy && !before.busy) return after;
   const clock = before.busy && before.clock ? { ...before.clock } : { from: now, waits: null };
-  if (waits(after)) clock.waits ??= now;
+  if (waitsForPerson(after)) clock.waits ??= now;
   else if (clock.waits !== null) {
     clock.from += now - clock.waits;
     clock.waits = null;
@@ -213,12 +222,14 @@ function timed(before: Chat, after: Chat, now: number): Chat {
 }
 
 function change(chat: Chat, action: ChatAction): Chat {
+  // A flow that waits for the person goes along to the next chat, or nobody would see it wait.
+  const waiting = () => chat.items.filter((item) => item.type === "job" && waits(item));
   switch (action.type) {
     case "cleared":
-      return EMPTY_CHAT;
+      return { ...EMPTY_CHAT, items: waiting() };
     case "said": {
       // Another folder is another conversation, as it is in Rust.
-      const same = chat.folder === action.folder ? chat : EMPTY_CHAT;
+      const same = chat.folder === action.folder ? chat : { ...EMPTY_CHAT, items: waiting() };
       const said: ChatItem = { type: "you", text: action.text };
       if (action.about) said.about = action.about;
       if (action.planning) said.planning = true;
@@ -251,21 +262,20 @@ function change(chat: Chat, action: ChatAction): Chat {
       return { ...chat, queue: chat.queue.filter((_, at) => at !== action.at) };
     case "resumed": {
       const { id, session = id, folder, items, cost, used, window } = action.conversation;
-      return { ...EMPTY_CHAT, session, chat: id, folder, items, cost, used, window };
+      return { ...EMPTY_CHAT, session, chat: id, folder, items: [...items, ...waiting()], cost, used, window };
     }
     case "picked":
       return { ...chat, standIn: null };
     case "remoteAsked":
       return { ...chat, folder: action.folder, remote: { state: "connecting", url: null } };
     case "job": {
+      const card = { type: "job" as const, job: action.job };
       // News of a flow of a conversation that was cleared has nowhere to go.
-      if (!chat.items.length) return chat;
+      if (!chat.items.length && !waits(card)) return chat;
       const known = chat.items.some((item) => item.type === "job" && item.job.id === action.job.id);
       const items = known
-        ? chat.items.map((item) =>
-            item.type === "job" && item.job.id === action.job.id ? { ...item, job: action.job } : item,
-          )
-        : [...chat.items, { type: "job" as const, job: action.job }];
+        ? chat.items.map((item) => (item.type === "job" && item.job.id === action.job.id ? card : item))
+        : [...chat.items, card];
       return { ...chat, items };
     }
     case "update":
@@ -390,7 +400,7 @@ export function flowTool(tool: string): FlowToolName | null {
 const FLOW_TOOLS = {
   list_flows: ["look at your saved flows", "Looked at your saved flows"],
   read_flow: ["read a saved flow", "Read the flow"],
-  write_flow: ["save a new flow", "Saved the flow"],
+  write_flow: ["save a flow", "Saved the flow"],
   run_flow: ["run a flow", "Ran the flow"],
   start_flow: ["start a flow", "Started the flow"],
   wait_flow: ["wait for a flow", "Waited for a flow"],
@@ -406,11 +416,14 @@ const FLOW_TOOLS = {
   schedule_flow: ["set a flow to run on its own", "Set to run on its own:"],
   add_trigger: ["set a flow to run on its own", "Set to run on its own:"],
   note_mission: ["write on its mission's board", "Wrote on its mission's board"],
+  read_skill: ["read a skill", "Read the skill"],
   find_skills: ["look for skills on GitHub", "Looked for skills:"],
   find_programs: ["look for programs on GitHub", "Looked for programs:"],
   add_skill: ["add a skill", "Added the skill"],
   add_program: ["install a program", "Installed"],
   list_models: ["see which models you have", "Looked at your models"],
+  research: ["look something up on the web", "Looked up"],
+  // Chats from before `research` still show these two.
   browser_search: ["search the web", "Searched the web for"],
   browser_navigate: ["open a web page", "Read"],
   browser_extract: ["read more of a page", "Read more of"],
@@ -423,7 +436,10 @@ const FLOW_TOOLS = {
   desktop_observe: ["read an app on this computer", "Read"],
   desktop_act: ["use an app on this computer", "Used an app:"],
   desktop_launch_app: ["open an app on this computer", "Opened"],
+  desktop_note: ["keep a note for an app", "Kept a note for"],
+  desktop_show: ["show you how in an app", "Showed you how in"],
   desktop_task: ["work in an app on this computer", "Worked in"],
+  do_steps: ["do these steps", "Did these steps:"],
 } satisfies Record<string, [does: string, did: string]>;
 type FlowToolName = keyof typeof FLOW_TOOLS;
 

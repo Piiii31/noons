@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use flow_runner::*;
@@ -69,26 +70,17 @@ fn the_choices_made_reach_the_command() {
 }
 
 #[test]
-fn the_apps_own_skills_are_loaded_beside_the_folders() {
-    let args = chat_args(&ChatRequest {
-        plugin_dir: Some("folder".into()),
-        extra_plugins: vec!["ours".into()],
-        ..message("hi")
-    });
-    let dirs: Vec<&str> = args
-        .windows(2)
-        .filter(|pair| pair[0] == "--plugin-dir")
-        .map(|pair| pair[1].as_str())
-        .collect();
-    assert_eq!(dirs, ["folder", "ours"]);
-
-    // Alone, they are reason enough to offer the Skill tool.
-    let alone = chat_args(&ChatRequest {
-        extra_plugins: vec!["ours".into()],
-        ..message("hi")
-    });
-    assert!(after(&alone, "--tools").unwrap().contains("Skill"));
-    assert!(!alone.contains(&"--disable-slash-commands".to_string()));
+fn the_folders_skills_are_reason_enough_to_offer_the_skill_tool() {
+    let args = |plugin_dir: Option<&str>| {
+        chat_args(&ChatRequest {
+            plugin_dir: plugin_dir.map(Into::into),
+            ..message("hi")
+        })
+    };
+    let with = args(Some("folder"));
+    assert_eq!(after(&with, "--plugin-dir"), Some("folder"));
+    assert!(after(&with, "--tools").unwrap().contains("Skill"));
+    assert!(!after(&args(None), "--tools").unwrap().contains("Skill"));
 }
 
 #[test]
@@ -401,6 +393,49 @@ fn the_flow_connector_is_given_by_address_and_only_looking_is_let_through() {
     assert_eq!(after(&args, "--permission-prompt-tool"), Some("stdio"));
 }
 
+/// Tools of which only the names count.
+#[derive(Debug)]
+struct Named(&'static [&'static str]);
+
+impl Toolbox for Named {
+    fn tools(&self) -> Vec<ToolSpec> {
+        let spec = |name: &&str| ToolSpec {
+            name: name.to_string(),
+            description: String::new(),
+            properties: serde_json::json!({}),
+            required: Vec::new(),
+            looks: true,
+        };
+        self.0.iter().map(spec).collect()
+    }
+
+    fn call<'a>(
+        &'a self,
+        _name: &'a str,
+        _input: serde_json::Value,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ToolAnswer> + Send + 'a>> {
+        Box::pin(async { Ok(String::new()) })
+    }
+}
+
+#[test]
+fn noons_ways_to_the_web_take_the_place_of_claudes_own() {
+    let own = |ours: &'static [&'static str]| {
+        let args = chat_args(&ChatRequest {
+            toolbox: Some(Arc::new(Named(ours))),
+            ..message("hi")
+        });
+        let tools: Vec<&str> = after(&args, "--tools").unwrap().split(',').collect();
+        assert!(tools.contains(&"Read") && tools.contains(&"AskUserQuestion"));
+        (tools.contains(&"WebSearch"), tools.contains(&"WebFetch"))
+    };
+
+    assert_eq!(own(&["list_flows"]), (true, true));
+    // Each leaves only when there is something that does its work.
+    assert_eq!(own(&["browser_navigate"]), (true, false));
+    assert_eq!(own(&["research", "browser_navigate"]), (false, false));
+}
+
 #[tokio::test]
 async fn the_connectors_secret_reaches_claude_in_a_file_and_not_on_the_command_line() {
     // Every program on the computer can read another's command line.
@@ -421,4 +456,151 @@ fn without_flow_tools_nothing_is_added() {
     let args = chat_args(&message("hi"));
     assert!(!args.contains(&"--mcp-config".to_string()));
     assert!(!args.contains(&"--allowedTools".to_string()));
+}
+
+/// A message to the chat "c1", whose Claude stays open.
+fn stays(held: &Held, text: &str) -> ChatRequest {
+    ChatRequest {
+        session: Session::Resume("c1".into()),
+        stays: Some(Stays {
+            held: held.clone(),
+            needs: Vec::new(),
+        }),
+        ..message(text)
+    }
+}
+
+async fn says(request: ChatRequest) -> String {
+    let (events, _heard) = unbounded_channel();
+    let said = async move { fake().converse(request, events).await };
+    let said = tokio::time::timeout(Duration::from_secs(20), said).await;
+    said.expect("hung").unwrap().text
+}
+
+/// The id of the program that answers, and how many messages it has had.
+fn who(said: &str) -> (&str, &str) {
+    let mut words = said.split(' ');
+    (words.next().unwrap(), words.next().unwrap())
+}
+
+#[tokio::test]
+async fn the_claude_of_a_chat_stays_open_for_its_next_message() {
+    let held = Held::default();
+    let first = says(ChatRequest {
+        session: Session::New("c1".into()),
+        ..stays(&held, "who")
+    })
+    .await;
+    let second = says(ChatRequest {
+        mode: ChatMode::Plan,
+        ..stays(&held, "who")
+    })
+    .await;
+
+    assert_eq!(who(&first).1, "1");
+    assert_eq!(second, format!("{} 2 plan ", who(&first).0));
+
+    // It is told of another model, and one it cannot have needs a new Claude.
+    let asked = |model: &str| ChatRequest {
+        model: Some(model.into()),
+        ..stays(&held, "who")
+    };
+    let third = says(asked("opus")).await;
+    let fourth = says(asked("haiku")).await;
+    let fifth = says(asked("gone")).await;
+    assert_eq!(fourth, format!("{} 2 default haiku", who(&third).0));
+    assert_eq!(who(&fifth).1, "1");
+    assert!(fifth.ends_with(" default gone"), "{fifth}");
+}
+
+#[tokio::test]
+async fn without_a_place_to_wait_a_claude_ends_after_its_answer() {
+    let first = says(message("who")).await;
+    let second = says(message("who")).await;
+    assert_ne!(who(&first).0, who(&second).0);
+}
+
+#[tokio::test]
+async fn what_only_a_start_can_tell_needs_a_new_claude() {
+    let held = Held::default();
+    let skill = |text: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("skills/mail")).unwrap();
+        std::fs::write(dir.path().join("skills/mail/SKILL.md"), text).unwrap();
+        dir
+    };
+    // The same skills, in a folder made anew for each message.
+    let (one, same, other) = (skill("one"), skill("one"), skill("two"));
+    let with = |dir: &tempfile::TempDir| ChatRequest {
+        plugin_dir: Some(dir.path().into()),
+        ..stays(&held, "who")
+    };
+    let first = says(with(&one)).await;
+    assert_eq!(who(&says(with(&same)).await), (who(&first).0, "2"));
+
+    let elsewhere = tempfile::tempdir().unwrap();
+    for changed in [
+        with(&other),
+        ChatRequest {
+            effort: Some("high".into()),
+            ..with(&other)
+        },
+        ChatRequest {
+            looking: vec!["mcp__noon__read_flow".into()],
+            ..with(&other)
+        },
+        ChatRequest {
+            cwd: elsewhere.path().into(),
+            ..with(&other)
+        },
+        // Another chat.
+        ChatRequest {
+            session: Session::Resume("c2".into()),
+            ..with(&other)
+        },
+    ] {
+        assert_eq!(who(&says(changed).await).1, "1");
+    }
+    held.end().await;
+}
+
+#[tokio::test]
+async fn one_that_failed_left_or_goes_on_by_itself_is_not_used_again() {
+    for last in ["fail", "leave", "later"] {
+        let held = Held::default();
+        says(stays(&held, last)).await;
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert_eq!(who(&says(stays(&held, "who")).await).1, "1", "{last}");
+    }
+}
+
+#[tokio::test]
+async fn a_claude_can_start_before_there_is_a_message_for_it() {
+    let held = Held::default();
+    let first = |text: &str| ChatRequest {
+        session: Session::New("c1".into()),
+        ..stays(&held, text)
+    };
+    fake().ahead(first("")).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    // Asked again, as with every word that is typed: the one that waits stays.
+    fake().ahead(first("")).await;
+
+    let age: u64 = says(first("age")).await.parse().unwrap();
+
+    assert!(age >= 400, "{age}");
+}
+
+/// What it has left running ends with it only when it ends by itself.
+#[tokio::test]
+async fn one_that_is_let_go_ends_by_itself() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("farewell.txt");
+    let held = Held::default();
+    says(stays(&held, &format!("farewell {}", file.display()))).await;
+    assert!(!file.exists());
+
+    held.end().await;
+
+    assert!(file.exists(), "it was ended before it could end by itself");
 }

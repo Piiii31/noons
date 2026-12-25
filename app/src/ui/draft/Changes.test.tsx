@@ -26,6 +26,18 @@ describe("a flow that writes over a saved one", () => {
     expect(html).toContain("It also runs every day at 09:00");
   });
 
+  it("says what its steps may newly do", () => {
+    const more = flow("a");
+    more.meta.permissions = ["Read", "Browse"];
+    const before = flow("a");
+    before.meta.permissions = ["Read"];
+    const html = renderToStaticMarkup(<Changes before={before} after={more} runs={[]} />);
+
+    expect(html).toContain("Steps may now use websites.");
+    expect(html).not.toContain("read files");
+    expect(html).not.toContain("No step changes");
+  });
+
   it("says so when no step changes", () => {
     const html = renderToStaticMarkup(<Changes before={flow("a")} after={flow("a")} runs={[]} />);
 

@@ -14,6 +14,7 @@ use tokio::time::timeout;
 
 use crate::claude::SKILL_LIMITS;
 use crate::engine::{ClaudeCli, EngineError, STDERR_TAIL};
+use crate::usage::{of_claude, Usage};
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -85,6 +86,30 @@ impl ClaudeCli {
     /// start it. Nothing is sent to a model, so nothing is paid. The answer also
     /// says who is signed in; only the models are read from it.
     pub async fn list_models(&self) -> Result<Vec<ModelInfo>, EngineError> {
+        let question = json!({ "type": "control_request", "request_id": ASKED,
+            "request": { "subtype": "initialize" } });
+        self.ask(&["--disable-slash-commands"], question, answer)
+            .await
+    }
+
+    /// Asks Claude Code how much of its limits the account has used, as `/usage` does in it.
+    /// No model answers that, and the one named here does not exist, so that a Claude Code
+    /// without that command cannot ask one.
+    pub async fn usage(&self) -> Result<Usage, EngineError> {
+        let question = json!({ "type": "user",
+            "message": { "role": "user", "content": "/usage" } });
+        self.ask(&["--model", "flowagent-check"], question, of_claude)
+            .await
+    }
+
+    /// Starts Claude Code with nothing of the person's but their sign-in, says one thing to it,
+    /// and lets it go once it has answered.
+    async fn ask<T>(
+        &self,
+        more: &[&str],
+        question: Value,
+        answer: fn(&str) -> Option<T>,
+    ) -> Result<T, EngineError> {
         let mut command = Command::new(&self.program);
         command
             .args([
@@ -101,9 +126,9 @@ impl ClaudeCli {
                 SKILL_LIMITS,
                 "--tools",
                 "",
-                "--disable-slash-commands",
                 "--no-session-persistence",
             ])
+            .args(more)
             .env_remove("CLAUDECODE")
             .env_remove("CLAUDE_CODE_ENTRYPOINT")
             .env("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1")
@@ -129,16 +154,13 @@ impl ClaudeCli {
             let _ = stderr.read_to_end(&mut bytes).await;
             bytes
         });
-        let question = json!({ "type": "control_request", "request_id": ASKED,
-            "request": { "subtype": "initialize" } });
-
         let asked = async {
             stdin.write_all(format!("{question}\n").as_bytes()).await?;
             stdin.flush().await?;
             let mut lines = BufReader::new(stdout).lines();
             while let Some(line) = lines.next_line().await? {
-                if let Some(models) = answer(&line) {
-                    return Ok::<_, std::io::Error>(Some(models));
+                if let Some(said) = answer(&line) {
+                    return Ok::<_, std::io::Error>(Some(said));
                 }
             }
             Ok(None)
@@ -151,7 +173,7 @@ impl ClaudeCli {
         drop(stdin);
         let _ = child.kill().await;
         match found {
-            Some(models) => Ok(models),
+            Some(said) => Ok(said),
             None => {
                 let text = errors.await.unwrap_or_default();
                 let text = String::from_utf8_lossy(&text).trim().to_string();

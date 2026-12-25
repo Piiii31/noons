@@ -271,15 +271,6 @@ impl Added {
     }
 }
 
-/// A connector as a model is told of it.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct ConnectorNote {
-    pub name: String,
-    pub about: String,
-    /// A step can name it now. Otherwise it has to be set up first.
-    pub ready: bool,
-}
-
 /// What a connector is, for a model: the site it reaches or the program it runs. Nothing else
 /// of its settings, which can hold keys.
 pub fn about_connector(config: &Value) -> String {

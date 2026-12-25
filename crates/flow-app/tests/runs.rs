@@ -51,6 +51,7 @@ fn start_run(graph: &str) -> StartRun {
         workdir: std::env::temp_dir(),
         inputs: BTreeMap::new(),
         auto_approve: false,
+        asks: false,
         user_settings: false,
         source: None,
         hooked: None,

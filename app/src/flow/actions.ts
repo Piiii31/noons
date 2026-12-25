@@ -37,6 +37,9 @@ const ACTED: Record<string, string> = {
   choose: "Chose",
   read: "Read",
   scroll: "Scrolled",
+  collect: "Collected",
+  point: "Pointed",
+  drag: "Dragged",
   go: "Went",
   accept: "Accepted",
   dismiss: "Dismissed",
@@ -141,7 +144,7 @@ export function answersAt(items: ChatItem[], busy: boolean): Set<number> {
 /** What reaches outside the chat, so that there may be a wish to do it again. */
 const isJob = (tool: string) => {
   const own = flowTool(tool);
-  if (own) return /^(browser|desktop)_/.test(own) && own !== "desktop_list_windows";
+  if (own) return /^(browser_|desktop_|do_steps$)/.test(own) && own !== "desktop_list_windows";
   return tool.startsWith("mcp__") || ["Bash", "PowerShell", "Write", "Edit", "WebFetch", "WebSearch"].includes(tool);
 };
 
@@ -155,7 +158,8 @@ export function couldBeFlow(items: ChatItem[]): boolean {
       const { parts, file } = answerParts(item.text, true);
       if (parts.file || file) done = false;
     } else if (item.type === "tool" && item.state === "ok") {
-      done = !HOLDS.includes(flowTool(item.name) ?? "") && (done || isJob(item.name));
+      // What was only shown, the person did themself.
+      done = ![...HOLDS, "desktop_show"].includes(flowTool(item.name) ?? "") && (done || isJob(item.name));
     } else if (item.type === "tool" && isJob(item.name)) done = false;
   }
   return done && items.at(-1)?.type === "claude";

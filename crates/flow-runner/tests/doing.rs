@@ -66,6 +66,29 @@ fn names_the_site_the_skill_and_the_connector() {
         words("mcp__claude-in-chrome__navigate", json!({})),
         "Working in your Chrome"
     );
+    // The lines hold what is typed, so only where they begin is said.
+    let letter = "type \"my secret\" in \"Letter\"";
+    for (steps, said) in [
+        (json!(["in \"mail\"", letter]), "Working in mail"),
+        (
+            json!("open \"Steam\"\npress \"Library\""),
+            "Working in Steam",
+        ),
+        (json!(["1. open Steam"]), "Working in Steam"),
+        (
+            json!([
+                "open https://user:pw@shop.example/a?q=1 in \"chrome\"",
+                letter
+            ]),
+            "Working on shop.example",
+        ),
+        (json!([letter]), "Doing the next steps"),
+        (json!("open"), "Doing the next steps"),
+        (json!(7), "Doing the next steps"),
+    ] {
+        let input = json!({ "steps": steps });
+        assert_eq!(words("mcp__noon__do_steps", input), said);
+    }
 }
 
 #[test]

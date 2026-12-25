@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use flow_app::{claude_status, parse_auth_status, ClaudeStatus};
 
@@ -43,13 +44,19 @@ fn stand_in(dir: &Path, version: &str, auth: &str) -> PathBuf {
     }
 }
 
-const VERSION: &str = "2.1.300 (Claude Code)";
+/// What is said of one that answers `auth status` with this.
+fn status_of(auth: &str) -> ClaudeStatus {
+    // One test after the other: Linux starts no file that is open for writing, and for a moment it
+    // is so in every program that another test starts just then.
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
+    let dir = tempfile::tempdir().unwrap();
+    claude_status(Some(&stand_in(dir.path(), "2.1.300 (Claude Code)", auth)))
+}
 
 #[test]
 fn a_signed_in_claude_is_ready_and_its_account_goes_no_further() {
-    let dir = tempfile::tempdir().unwrap();
-    let auth = r#"{"loggedIn":true,"email":"someone@example.com"}"#;
-    let status = claude_status(Some(&stand_in(dir.path(), VERSION, auth)));
+    let status = status_of(r#"{"loggedIn":true,"email":"someone@example.com"}"#);
     assert_eq!(
         status,
         ClaudeStatus::Ready {
@@ -62,10 +69,8 @@ fn a_signed_in_claude_is_ready_and_its_account_goes_no_further() {
 
 #[test]
 fn a_signed_out_claude_says_so() {
-    let dir = tempfile::tempdir().unwrap();
-    let program = stand_in(dir.path(), VERSION, r#"{"loggedIn":false}"#);
     assert_eq!(
-        claude_status(Some(&program)),
+        status_of(r#"{"loggedIn":false}"#),
         ClaudeStatus::SignedOut {
             version: "2.1.300".into()
         }
@@ -74,9 +79,7 @@ fn a_signed_out_claude_says_so() {
 
 #[test]
 fn an_answer_nobody_can_read_is_reported_without_repeating_it() {
-    let dir = tempfile::tempdir().unwrap();
-    let program = stand_in(dir.path(), VERSION, "account someone@example.com");
-    match claude_status(Some(&program)) {
+    match status_of("account someone@example.com") {
         ClaudeStatus::Broken { message } => assert!(!message.contains("example.com"), "{message}"),
         other => panic!("{other:?}"),
     }

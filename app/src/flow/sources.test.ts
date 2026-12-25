@@ -1,12 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { ChatItem } from "./chat";
-import { linksIn, rowsOf, samePage, sourcesUnder, type Known } from "./sources";
+import { askedBefore, citing, linksIn, rowsOf, samePage, sourcesUnder, type Known } from "./sources";
 
 const page = (url: string, more: Partial<Known> = {}): Known => ({
   url,
   asked: null,
   title: "A page",
   opened: true,
+  number: null,
   at: "2026-12-22T14:05:00Z",
   by: "Obscura",
   folder: "D:/data/evidence/one",
@@ -42,6 +43,49 @@ describe("the sources of a run", () => {
   });
 });
 
+describe("the numbers in an answer", () => {
+  const known = [page("https://a.example/", { number: 1 }), page("https://b.example/x_(y)", { number: 2 }), page("https://c.example/", { opened: false })];
+
+  it("lead to the pages that have them", () => {
+    expect(citing("330 m [1], new in 2022 [1, 2].", known)).toBe(
+      "330 m [\\[1\\]](<https://a.example/>), new in 2022 [\\[1\\]](<https://a.example/>) [\\[2\\]](<https://b.example/x_(y)>).",
+    );
+  });
+
+  it("stay as they are where they name no page", () => {
+    for (const text of ["See [7].", "`row[1]` is", "```\nrow[1]\n```", "[1](https://d.example/)", "[1]: https://d.example/"]) expect(citing(text, known)).toBe(text);
+  });
+
+  it("name the sources, each page once", () => {
+    const text = "330 m [2], [1] and [2].\n\n[2] B, https://b.example/x_(y)\nhttps://made.example/up";
+    expect(rowsOf(text, known).map((row) => [row.url, row.state])).toEqual([
+      ["https://a.example/", "opened"],
+      ["https://b.example/x_(y)", "opened"],
+      ["https://made.example/up", "unopened"],
+    ]);
+    const items = [you, tool("mcp__noon__research", "How high is it?"), says("330 m [2].")];
+    expect(sourcesUnder(items, known, false).get(2)?.map((row) => row.url)).toEqual(["https://b.example/x_(y)"]);
+  });
+});
+
+describe("an answer can be held against the pages that were read", () => {
+  const page1 = tool("mcp__noon__browser_navigate", "https://a.example/");
+
+  it("when nothing else was read for it", () => {
+    const items = [you, says("Hello"), { ...you, text: "How high is it?" }, tool("Read", "Noon's guide"), tool("mcp__noon__research", "How high?"), page1, tool("do_steps", "open https://a.example/, collect"), says("330 m [1].")];
+    expect(askedBefore(items, 7)).toBe("compare\nHow high is it?");
+    // Nothing was looked up for this one.
+    expect(askedBefore(items, 1)).toBeNull();
+    expect(askedBefore([...items, you, says("As [1] says.")], 9, true)).toContain("compare");
+  });
+
+  it("and not when a fact may come from a file, an app or a service", () => {
+    for (const other of [tool("Read", "prices.csv"), tool("mcp__gmail__search", "prices"), tool("desktop_observe", "Excel"), tool("do_steps", 'open https://a.example/, in "excel", read'), tool("do_steps", 'open https://a.example/ in "chrome", read')])
+      expect(askedBefore([you, page1, other, says("It is 5.")], 3)).toBeNull();
+    expect(askedBefore([you, page1, tool("Read", "gone.csv", "failed"), says("It is 5.")], 3)).toBe("compare");
+  });
+});
+
 describe("the sources under an answer", () => {
   const known = [
     page("https://shop.example/new", { asked: "https://shop.example/old" }),
@@ -62,6 +106,9 @@ describe("the sources under an answer", () => {
     expect(sourcesUnder(items, known, false).get(3)).toEqual(rows);
     const acted = [you, tool("browser_interact", "open https://shop.example/old"), tool("browser_interact", 'press "Next"'), says("It costs $5.")];
     expect(sourcesUnder(acted, known, false).get(3)).toEqual(rows);
+    const steps = 'in "pad", open https://shop.example/old, press "Next", open https://list.example/ in "chrome"';
+    expect(sourcesUnder([you, tool("mcp__noon__do_steps", steps), says("It costs $5.")], known, false).get(2)?.[0]).toEqual(rows[0]);
+    expect(sourcesUnder([you, tool("do_steps", 'in "pad", press "Next"'), says("Done.")], known, false).size).toBe(0);
   });
 
   it("are not shown for an answer that has nothing to do with the web, or is not finished", () => {

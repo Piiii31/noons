@@ -118,6 +118,8 @@ function newNode(taken: Set<string>, type: NodeType, model: string): FlowNode {
   switch (type) {
     case "agent":
       return { id, type, prompt: "", model };
+    case "do":
+      return { id, type, steps: [] };
     case "split":
       return { id, type, mode: "same" };
     case "debate":
@@ -259,6 +261,7 @@ function renameIn(graph: Graph, from: string, to: string): Graph {
       if ("prompt" in next && next.prompt !== undefined) next.prompt = text(next.prompt);
       if (next.type === "checkpoint" && next.message !== undefined)
         next.message = text(next.message);
+      if (next.type === "do") next.steps = next.steps.map(text);
       if (next.type === "output" && next.from !== undefined) next.from = text(next.from);
       if (next.type === "loop") next.until = text(next.until);
       if (next.type === "flow" && next.with)
@@ -293,6 +296,7 @@ export function renameNode(flow: Flow, from: string, to: string): Flow {
 /** Settings that must stay even when empty, by kind of node. */
 const REQUIRED: Record<NodeType, string[]> = {
   agent: ["prompt"],
+  do: ["steps"],
   split: ["mode"],
   debate: ["participants", "max_rounds", "stop"],
   merge: ["strategy"],

@@ -1,0 +1,15 @@
+[package]
+name = "flow-hands"
+version.workspace = true
+# The files from Freefall are written for it.
+edition = "2024"
+license.workspace = true
+description = "What Noon takes from Freefall: the lines a model writes to work in an app, and what they mean."
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+fancy-regex = { version = "=0.20.2", default-features = false, features = ["std", "unicode", "perf"] }
+regex = "1"
+serde_json = "1.0"

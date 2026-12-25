@@ -70,6 +70,7 @@ function give(node: FlowNode, from: string): FlowNode {
       const nodes = node.body.nodes.map((n) => (entry.has(n.id) ? tell(n, from) : n));
       return { ...node, body: { ...node.body, nodes } };
     }
+    case "do":
     case "checkpoint":
     case "output":
       return node;

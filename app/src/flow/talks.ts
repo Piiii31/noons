@@ -52,7 +52,7 @@ export function titleOf(text: string): string {
 /** `null` until Claude has started it and something was said. */
 export function conversationOf(chat: Chat, at: number): Conversation | null {
   const first = chat.items.find((item) => item.type === "you");
-  if (!chat.session || first?.type !== "you") return null;
+  if (chat.session === null || first?.type !== "you") return null;
   return {
     id: chat.chat ?? chat.session,
     session: chat.session,

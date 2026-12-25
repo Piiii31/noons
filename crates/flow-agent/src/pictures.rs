@@ -86,8 +86,8 @@ fn mentions(text: &str) -> Vec<Vec<&str>> {
     found
 }
 
-/// The pictures a message mentions that the model may read.
-pub(crate) fn mentioned(rules: &Rules, text: &str) -> Vec<Value> {
+/// The files of the pictures a message mentions that the model may read.
+pub(crate) fn files(rules: &Rules, text: &str) -> Vec<PathBuf> {
     let mut taken: Vec<PathBuf> = Vec::new();
     for names in mentions(text) {
         let input = names.into_iter().find_map(|name| {
@@ -105,7 +105,13 @@ pub(crate) fn mentioned(rules: &Rules, text: &str) -> Vec<Value> {
             break;
         }
     }
-    taken.iter().filter_map(|path| picture(path)).collect()
+    taken
+}
+
+/// Those pictures, as a message carries them.
+pub(crate) fn mentioned(rules: &Rules, text: &str) -> Vec<Value> {
+    let files = files(rules, text);
+    files.iter().filter_map(|path| picture(path)).collect()
 }
 
 pub(crate) fn has_pictures(messages: &[Value]) -> bool {

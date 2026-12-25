@@ -13,8 +13,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use flow_core::StepMode;
 use flow_runner::{
-    split_model, ChatMode, ClaudeEvent, ClaudeRequest, Engine, EngineError, NodeResult, Provider,
-    RateLimit, Reach, Reply, Session, Toolbox, NODE_ROLE,
+    replaces, split_model, ChatMode, ClaudeEvent, ClaudeRequest, Engine, EngineError, NodeResult,
+    Provider, RateLimit, Reach, Reply, Session, Toolbox, NODE_ROLE,
 };
 use serde_json::{json, Value};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
@@ -420,7 +420,7 @@ impl AgentEngine {
                         ..
                     }) if pictures::has_pictures(&messages) => {
                         pictures::put_aside(&mut messages, |names| {
-                            format!("{names} was attached, but this server would not take a picture, so you cannot see it. Say so.")
+                            format!("{names} was attached, but this server would not take a picture, so you cannot see it. Do not guess what it shows.")
                         });
                     }
                     Err(error) => {
@@ -845,13 +845,12 @@ fn tools_offered(
             talk.planning(),
         ));
         if let Some(toolbox) = &talk.toolbox {
-            let ours = box_definitions(toolbox.as_ref());
-            // With a real browser there, one way to read the web is enough, and it keeps copies.
-            let named = |one: &Value, name: &str| one["function"]["name"] == name;
-            if ours.iter().any(|one| named(one, "browser_navigate")) {
-                definitions.retain(|one| !named(one, "WebFetch") && !named(one, "WebSearch"));
-            }
-            definitions.extend(ours);
+            let replaced = |one: &Value| {
+                let theirs = one["function"]["name"].as_str().unwrap_or_default();
+                replaces(toolbox.as_ref(), theirs)
+            };
+            definitions.retain(|one| !replaced(one));
+            definitions.extend(box_definitions(toolbox.as_ref()));
         }
     }
     definitions.extend(pool.definitions(rules));

@@ -2,6 +2,7 @@
 //! creating flows. The command line uses the same code.
 
 pub mod artifact;
+pub mod better;
 mod builtin;
 pub mod carry;
 mod chat;
@@ -9,17 +10,19 @@ pub mod chooser;
 mod claude_status;
 pub mod cli_versions;
 mod conductor;
-mod conductor_http;
 mod connectors;
 mod council;
 mod create;
 mod data;
 mod discover;
 mod document;
+pub mod drafts;
 mod earlier;
 mod favorites;
 mod files;
 mod finder;
+pub mod fitting;
+mod front;
 mod graphify;
 mod history;
 mod hub;
@@ -40,7 +43,6 @@ mod provider_accounts;
 pub mod providers;
 pub mod reach;
 mod readiness;
-pub mod recovery;
 pub mod registry;
 mod resting;
 mod rights;
@@ -61,8 +63,8 @@ mod templates;
 pub mod tools;
 mod triggers;
 pub mod update;
+pub mod voice;
 
-pub use builtin::{builtin_plugin, handbook, is_builtin_skill};
 pub use chat::{Chat, ChatError, ChatMessage, ChatUpdate, Earlier, Standby};
 pub use claude_status::{
     claude_status, claude_status_as, parse_auth_status, sign_in, ClaudeStatus,
@@ -71,12 +73,11 @@ pub use conductor::{
     Asker, Assignment, Changed, Conductor, FlowJob, FlowReview, JobAsk, JobState, Launch,
     MissionView, PieceState, PieceView, Scheduling, Stop, DEFAULT_CAP_USD, MOST_AT_ONCE, WAIT_MOST,
 };
-pub use conductor_http::{bridged, Bridge};
 pub use connectors::{
     about_connector, claude_settings_file, filled_connector, keep_connector, needed_keys,
     parse_connector, read_claude_servers, readiness, ready_connectors, resolve_connectors,
-    save_keys, servers_of_claude, with_saved_keys, Added, ConnectorError, ConnectorNote, Draft,
-    Keychain, Pasted, Readiness, Secret, Trusted, Vault,
+    save_keys, servers_of_claude, with_saved_keys, Added, ConnectorError, Draft, Keychain, Pasted,
+    Readiness, Secret, Trusted, Vault,
 };
 pub use create::{
     changed_flow, newly_unlisted, propose, providers_named, unlisted_models, Conversation,
@@ -91,6 +92,8 @@ pub use finder::{add_skills, find_skills, skill_steps, Candidate, Pick, Reader, 
 pub use flow_agent::AnyEngine;
 /// What the web is searched with, when the person has a key for it.
 pub use flow_agent::Search as WebSearch;
+pub use flow_agent::{bridged, Bridge};
+pub use front::{handbook, in_front};
 pub use history::{
     HelperRecord, History, NewRun, NodeRecord, NodeStatus, Recorder, RunRecord, RunStatus, Trigger,
     KEPT_RUNS,

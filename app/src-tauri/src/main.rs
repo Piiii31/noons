@@ -129,6 +129,7 @@ fn main() -> ExitCode {
             tray::start(app.handle());
             launch::start_checks(app.handle(), checks);
             overlay::start(app.handle());
+            voice::take_keys(app.handle());
             let handle = app.handle().clone();
             std::thread::spawn(move || {
                 std::thread::sleep(launch::MOST);
@@ -165,12 +166,14 @@ fn main() -> ExitCode {
         })
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
+        .plugin(voice::keys_plugin())
         // Used from Rust only, so it need not watch the page for links.
         .plugin(
             tauri_plugin_opener::Builder::new()
                 .open_js_links_on_click(false)
                 .build(),
         )
+        .manage(voice::Voice::new(data.clone()))
         .manage(App {
             models,
             lists,
@@ -178,6 +181,7 @@ fn main() -> ExitCode {
             planner: Planner::default().reviewing(conductor.clone()),
             chat: Chat::keeping(data.join("chats")).sharing(resting),
             installing: flow_app::install::Installing::default(),
+            trying: Default::default(),
             data,
             conductor,
             reach,
@@ -200,12 +204,21 @@ fn main() -> ExitCode {
             commands::brought_files,
             commands::receive_flow,
             voice::voice_typing,
+            voice::voice_state,
+            voice::voice_start,
+            voice::voice_end,
+            voice::voice_add,
+            voice::voice_stop_adding,
+            voice::voice_remove,
             commands::chat_send,
+            commands::chat_ahead,
             commands::chat_answer,
             commands::chat_approve_plan,
             commands::chat_revise,
             commands::chat_stop,
+            commands::chat_wrote,
             commands::chat_forget,
+            commands::chat_proof,
             commands::chat_sources,
             commands::chat_flows,
             commands::chat_remote_on,
@@ -224,6 +237,9 @@ fn main() -> ExitCode {
             commands::skill_reader_now,
             commands::find_step_skills,
             commands::find_step_tools,
+            commands::better_look,
+            commands::better_try,
+            commands::better_stop,
             commands::flow_tools,
             commands::tool_install,
             commands::tool_env_save,
@@ -232,15 +248,20 @@ fn main() -> ExitCode {
             commands::saver_remove,
             commands::reach_state,
             commands::reach_ask_to_allow,
+            commands::app_notes,
+            commands::forget_app_note,
+            commands::done_jobs,
+            commands::forget_job,
             commands::reach_get,
             commands::reach_sign_ins,
             commands::reach_forget_sign_in,
             commands::chat_allows,
             commands::chat_take_back,
             commands::examples,
-            commands::recovery_load,
-            commands::recovery_save,
-            commands::recovery_clear,
+            commands::drafts_list,
+            commands::draft_save,
+            commands::draft_open,
+            commands::draft_remove,
             commands::open_flow,
             commands::parse_flow,
             commands::n8n_read,
@@ -318,7 +339,7 @@ fn main() -> ExitCode {
             commands::install_page,
             commands::install_sign_in,
             commands::provider_test,
-            commands::verify_cli_model,
+            commands::account_usage,
             commands::connectors_of_claude,
             commands::connector_keep,
             commands::connector_test,

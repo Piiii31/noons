@@ -9,9 +9,9 @@ use std::sync::{Arc, Mutex};
 
 use flow_core::{
     ancestors, folders_meet, layers, prefixed, project_folder, refs, render, workers_of, AgentNode,
-    CheckpointNode, DebateNode, Flow, FlowStep, Graph, LoopNode, MergeNode, MergeStrategy, Node,
-    NodeKind, OutputNode, Ref, SplitMode, SplitNode, StepMode, StopRule, MAX_CALL_DEPTH,
-    MOST_RETRIES,
+    CheckpointNode, DebateNode, DoNode, Flow, FlowStep, Graph, LoopNode, MergeNode, MergeStrategy,
+    Node, NodeKind, OnFail, OutputNode, Ref, SplitMode, SplitNode, StepMode, StopRule,
+    MAX_CALL_DEPTH, MOST_RETRIES,
 };
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use futures_util::FutureExt;
@@ -686,6 +686,7 @@ impl<E: Engine> Runner<'_, E> {
                 self.agent(id, agent, &scope, &mut meter, kept_between_runs)
                     .await
             }
+            NodeKind::Do(job) => self.by_itself(id, job, &scope, &mut meter).await,
             NodeKind::Split(split) => self.split(graph, id, split, &scope, &mut meter).await,
             NodeKind::Merge(merge) => self.merge(graph, id, merge, &scope, &mut meter).await,
             NodeKind::Debate(debate) => self.debate(graph, id, debate, &scope, &mut meter).await,
@@ -774,10 +775,14 @@ impl<E: Engine> Runner<'_, E> {
                 .collect::<Vec<_>>());
         }
         // A step that starts flows is also what the file keeps for it to start.
-        let uses_kept = |agent: &AgentNode| {
-            agent.manage || agent.on_fail.as_ref().is_some_and(|f| f.flow.is_some())
+        let falls_back =
+            |on_fail: &Option<OnFail>| on_fail.as_ref().is_some_and(|f| f.flow.is_some());
+        let uses_kept = match &node.kind {
+            NodeKind::Agent(agent) => agent.manage || falls_back(&agent.on_fail),
+            NodeKind::Do(job) => falls_back(&job.on_fail),
+            _ => false,
         };
-        if matches!(&node.kind, NodeKind::Agent(agent) if uses_kept(agent)) {
+        if uses_kept {
             seen["flows"] = json!(serde_yaml_ng::to_string(&self.flow.flows).ok());
         }
         fnv(&seen.to_string())
@@ -898,6 +903,9 @@ impl<E: Engine> Runner<'_, E> {
             .iter()
             .cloned()
             .partition(|p| OWN.contains(&permission_name(p)));
+        let commands = permissions
+            .iter()
+            .any(|p| ["Bash", "PowerShell"].contains(&permission_name(p)));
         // A person may have moved the run to another account or model since.
         let (config_dir, model) = {
             let switched = self.switched.lock().unwrap_or_else(|e| e.into_inner());
@@ -979,6 +987,8 @@ impl<E: Engine> Runner<'_, E> {
                 .map(|minutes| std::time::Duration::from_secs(u64::from(minutes) * 60))
                 .or(self.opts.timeout),
             max_turns: call.max_turns,
+            // A command may go on in the background, and a program's journal is read at the end.
+            soon: call.mode != StepMode::Auto && !call.helpers && !commands && journals.is_empty(),
             session: call.session,
             json_schema: call.schema.map(|schema| schema.to_string()),
             mcp_config: (!servers.is_empty()).then(|| json!({ "mcpServers": servers }).to_string()),
@@ -1502,6 +1512,7 @@ impl<E: Engine> Runner<'_, E> {
             NodeKind::Agent(a) => self
                 .render(&a.prompt, preview)
                 .unwrap_or_else(|_| a.prompt.clone()),
+            NodeKind::Do(job) => job.steps.join(", "),
             NodeKind::Debate(_) => "a debate".into(),
             NodeKind::Loop(_) => "a repeated step".into(),
             NodeKind::Flow(step) => match step.description.is_empty() {
@@ -1694,6 +1705,96 @@ impl<E: Engine> Runner<'_, E> {
                     ("task", Some(task)),
                     ("error", Some(why.clone())),
                     ("check", check),
+                ];
+                self.backup(id, flow, given, why, scope.depth, meter).await
+            }
+            None => Err(why),
+        }
+    }
+
+    /// Does the lines of a step without a model. One is asked only when they do not work any more,
+    /// and the step names one for that.
+    async fn by_itself(
+        &self,
+        id: &str,
+        job: &DoNode,
+        scope: &Scope,
+        meter: &mut Meter,
+    ) -> Result<Done, String> {
+        let fill = |text: &str| self.render(text, scope);
+        let lines: Vec<String> = job
+            .steps
+            .iter()
+            .map(|l| fill(l))
+            .collect::<Result<_, _>>()?;
+        let task = lines.join("\n");
+        self.given(id, &task);
+        let own = self.opts.own.as_ref();
+        let own = own.ok_or("this program does nothing on pages or in apps by itself")?;
+        let on_fail = job.on_fail.clone().unwrap_or_default();
+        let first = |why: &str| why.lines().next().unwrap_or_default().to_string();
+        let tell = |line: &str| {
+            self.send(RunEvent::Doing {
+                node: id.into(),
+                doing: line.into(),
+            })
+        };
+
+        let mut why = String::new();
+        for again in 0..=on_fail.retry.min(MOST_RETRIES) {
+            if again > 0 {
+                self.warn(id, format!("{}; trying again", first(&why)));
+            }
+            let hands = (own.give)(StepOf {
+                id,
+                looks: false,
+                model: None,
+            });
+            match hands.job(&job.steps, &fill, &tell).await {
+                Ok(text) => {
+                    self.text(id, text.clone());
+                    return Ok(text.into());
+                }
+                Err(no) => why = no,
+            }
+        }
+        let room = self.headroom(meter).is_none_or(|room| room >= NO_BUDGET);
+        if let Some(model) = on_fail.model.filter(|_| room) {
+            self.warn(id, format!("{}; a model finishes it", first(&why)));
+            let prompt = format!(
+                "Noon did these lines by itself, and one of them does not work any more:\n{task}\n\n{why}\n\n\
+                 Finish the job with do_steps: look first at what is there now, and do not do again what is done. \
+                 Then answer with what the lines were to read, collect or find, and with nothing else."
+            );
+            let agent = AgentNode {
+                prompt: prompt.clone(),
+                ..AgentNode::default()
+            };
+            let falls_back = on_fail.flow.is_some();
+            let depth = scope.depth;
+            let done = self.one_try(
+                id,
+                &agent,
+                prompt,
+                Some(model),
+                depth,
+                meter,
+                false,
+                false,
+                falls_back,
+            );
+            match done.await {
+                Ok(text) => return Ok(text.into()),
+                Err(no) => why = no,
+            }
+        }
+        let why = first(&why);
+        match &on_fail.flow {
+            Some(flow) => {
+                let given = [
+                    ("task", Some(task)),
+                    ("error", Some(why.clone())),
+                    ("check", None),
                 ];
                 self.backup(id, flow, given, why, scope.depth, meter).await
             }
@@ -2431,7 +2532,9 @@ impl<E: Engine> Runner<'_, E> {
 /// Whether the flow goes on without this step when it fails.
 fn may_be_left_out(node: &Node) -> bool {
     match &node.kind {
-        NodeKind::Agent(agent) => agent.on_fail.as_ref().is_some_and(|f| f.leave_out),
+        NodeKind::Agent(AgentNode { on_fail, .. }) | NodeKind::Do(DoNode { on_fail, .. }) => {
+            on_fail.as_ref().is_some_and(|f| f.leave_out)
+        }
         // A debate that goes on without a debater goes on without all of them too.
         NodeKind::Debate(debate) => debate.leave_out,
         _ => false,
@@ -2439,22 +2542,25 @@ fn may_be_left_out(node: &Node) -> bool {
 }
 
 /// What a step with a `check` is told. The last line is what the runner reads.
+/// What a step that checks itself writes below its answer.
+pub const PASSED: &str = "CHECK PASSED";
+
 fn checking(check: &str) -> String {
     format!(
         "\n\nWhen the work is done, check that this is so: {check}\nRun or read whatever shows it. \
-         End your answer with a line of its own that reads `CHECK PASSED`, or `CHECK FAILED: ` \
+         End your answer with a line of its own that reads `{PASSED}`, or `CHECK FAILED: ` \
          followed by why in a few words."
     )
 }
 
 /// The answer without its verdict when the check passed, or why the step failed.
-fn checked(answer: &str) -> Result<String, String> {
+pub fn checked(answer: &str) -> Result<String, String> {
     let body = answer.trim_end();
     let start = body.rfind('\n').map_or(0, |at| at + 1);
     // Models like to dress the line up.
     let line = body[start..].trim_matches(|c: char| c.is_whitespace() || "*`_.".contains(c));
     let upper = line.to_ascii_uppercase();
-    if upper.starts_with("CHECK PASSED") {
+    if upper.starts_with(PASSED) {
         Ok(body[..start].trim_end().to_string())
     } else if upper.starts_with("CHECK FAILED") {
         let why = line["CHECK FAILED".len()..].trim_start_matches([':', ' ']);

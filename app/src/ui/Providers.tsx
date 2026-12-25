@@ -1,8 +1,8 @@
 import { useEffect, useId, useState, useRef, type ReactNode, type FormEvent } from "react";
 import { api, type InstallKind, type ModelTested, type ProviderStatus } from "../api";
-import { liveClaudeModels } from "../flow/models";
 import type { ClaudeStatus } from "../flow/claude";
 import { installFor } from "../flow/install";
+import { usageWords } from "../flow/limits";
 import {
   claudeReadiness,
   describeProvider,
@@ -41,45 +41,29 @@ export interface CardActions {
   onRemove?: () => Promise<void>;
 }
 
-export function CliCheck({ provider, models }: { provider: string; models: string[] }) {
-  const [model, setModel] = useState("");
-  const [tools, setTools] = useState(true);
-  const [pending, setPending] = useState(false);
-  const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
-  async function verify() {
-    if (!model || pending) return;
-    setPending(true);
-    setResult(null);
-    try {
-      const text = await api.verifyCliModel(provider, model, tools);
-      setResult({ ok: true, text });
-    } catch (error) {
-      setResult({ ok: false, text: String(error) });
-    } finally {
-      setPending(false);
-    }
-  }
+/** How much of its limits an account has used. Only Claude Code and Codex can say. */
+export function AccountLimits({ provider }: { provider: "claude" | "codex" }) {
+  const [said, setSaid] = useState<string | null>(null);
+  const [asked, setAsked] = useState(0);
+  useEffect(() => {
+    let here = true;
+    setSaid(null);
+    api.accountUsage(provider)
+      .then((usage) => usageWords(usage, Date.now() / 1000), String)
+      .then((words) => here && setSaid(words));
+    return () => {
+      here = false;
+    };
+  }, [provider, asked]);
   return (
-    <details>
-      <summary>Model catalog ({models.length})</summary>
-      <div className="row" style={{ flexWrap: "wrap" }}>
-        <select className="field grow" aria-label="Model to test" disabled={pending} value={model}
-          onChange={e => { setModel(e.target.value); setResult(null); }}>
-          <option value="">Choose a model</option>
-          {models.map(name => <option key={name} value={name}>{name}</option>)}
-        </select>
-        <select className="field" aria-label="Test type" disabled={pending} value={tools ? "tools" : "text"}
-          onChange={e => { setTools(e.target.value === "tools"); setResult(null); }}>
-          <option value="tools">Tool request</option>
-          <option value="text">Text reply</option>
-        </select>
-        <button type="button" className="btn btn-small" disabled={!model || pending} onClick={verify}>
-          {pending ? "Testing…" : "Test selected model"}
-        </button>
-      </div>
-      <p className="hint">A test can use quota or incur a charge. Noon sends a sample prompt without your workflow and reuses a passing check for five minutes.</p>
-      {result && <p role="status" className="provider-result" data-good={result.ok}>{result.text}</p>}
-    </details>
+    <div className="row" style={{ flexWrap: "wrap" }}>
+      <p className="hint" role="status">
+        {said ?? "Asking for the 5-hour and weekly limits. This is free, no model is used."}
+      </p>
+      <button type="button" className="btn btn-small" disabled={said === null} onClick={() => setAsked(asked + 1)}>
+        Check the limits
+      </button>
+    </div>
   );
 }
 
@@ -774,7 +758,6 @@ export function Providers(props: {
     const status = statuses?.find(one => one.id === id);
     const chosen = id === "claude" ? settings.claudePath : settings.programPaths?.[id];
     const path = status?.location ?? chosen;
-    const models = id === "claude" ? liveClaudeModels().map(one => one.id).filter(name => name && name !== "default") : lists[id];
     return <div className="provider-field">
       <span className="hint">{status?.source ?? (chosen ? "Settings" : "Automatic detection")} {status?.version}</span>
       <code className="selectable block" style={{overflowWrap:"anywhere"}}>{path?.includes("\\") ? path.replaceAll("/", "\\") : path}</code>
@@ -793,9 +776,7 @@ export function Providers(props: {
           <button type="button" className="btn btn-small" onClick={() => setUpdating(true)}>Update or change version</button>
         )}
       </div>
-      {status?.installed && !!models?.length && (
-        <CliCheck key={id + path + models.join(",")} provider={id} models={models} />
-      )}
+      {status?.installed && (id === "claude" || id === "codex") && <AccountLimits key={path} provider={id} />}
     </div>;
   };
 

@@ -225,6 +225,9 @@ pub struct NodeRecord {
     pub started_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_ms: Option<u64>,
+    /// Whether it used a tool the last time it ran. Not known of older runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acted: Option<bool>,
 }
 
 impl NodeRecord {
@@ -515,6 +518,7 @@ impl Recorder {
                 node.kept = false;
                 node.fingerprint.clear();
                 node.limit = None;
+                node.acted = Some(false);
                 node.begins();
             }
             RunEvent::Kept(id) => {
@@ -606,10 +610,8 @@ impl Recorder {
             // A loop says which round it is on, and never that it started.
             RunEvent::Progress { node, .. } => self.node(node).begins(),
             RunEvent::Model { node, model } => self.node(node).model.clone_from(model),
-            RunEvent::Text { .. }
-            | RunEvent::Doing { .. }
-            | RunEvent::Wrote { .. }
-            | RunEvent::Spent { .. } => {}
+            RunEvent::Doing { node, .. } => self.node(node).acted = Some(true),
+            RunEvent::Text { .. } | RunEvent::Wrote { .. } | RunEvent::Spent { .. } => {}
             RunEvent::Helper { node, id, news } => self.helper(node, id, news),
         }
     }
@@ -706,6 +708,7 @@ impl Recorder {
                     model: None,
                     started_ms: None,
                     ended_ms: None,
+                    acted: None,
                 });
                 self.record.nodes.len() - 1
             }

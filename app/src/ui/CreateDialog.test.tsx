@@ -18,7 +18,7 @@ const shown = (names: string[]) =>
   renderToStaticMarkup(
     <CreateDialog
       folder="C:/work"
-      discards={false}
+     
       start={{ description: "", connectors: [], n8n: jobFor(names.map(workflow), "") }}
       onCancel={() => {}}
       onFlow={() => {}}
@@ -27,7 +27,7 @@ const shown = (names: string[]) =>
 
 const plain = () =>
   renderToStaticMarkup(
-    <CreateDialog folder="C:/work" discards={false} onCancel={() => {}} onFlow={() => {}} />,
+    <CreateDialog folder="C:/work" onCancel={() => {}} onFlow={() => {}} />,
   );
 
 describe("the model that plans", () => {
@@ -89,7 +89,7 @@ const started = (how?: string) => {
     return renderToStaticMarkup(
       <CreateDialog
         folder="C:/work"
-        discards={false}
+       
         start={{ description: "Summarise my notes every Monday", connectors: [] }}
         onCancel={() => {}}
         onFlow={() => {}}

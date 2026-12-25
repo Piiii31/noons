@@ -1,6 +1,7 @@
 use std::sync::Arc;
+use std::time::Duration;
 
-use flow_app::{bridged, Bridge};
+use flow_app::{bridged, Bridge, Conductor, Library, Runs};
 use flow_core::parse;
 use flow_runner::{
     run_flow, ClaudeEvent, ClaudeRequest, Engine, EngineError, NodeResult, RunOptions, ToolAnswer,
@@ -304,6 +305,12 @@ impl Engine for Calls {
                     .await;
                 self.tool(config, "wait_any", json!({})).await
             }
+            // An app whose name says that it installs something is asked about each time.
+            "install" => {
+                let config = req.mcp_config.as_deref().expect("a connector");
+                let lines = json!({ "steps": ["open \"Pad Installer\""] });
+                self.tool(config, "do_steps", lines).await
+            }
             other => format!("made: {other}"),
         };
         Ok(NodeResult {
@@ -385,4 +392,46 @@ async fn a_call_ends_when_the_one_who_asked_has_gone_or_the_connector_closes() {
     let _still = ask().await;
     drop(bridge);
     tokio::time::timeout(soon, ended.notified()).await.unwrap();
+}
+
+/// The yes to a flow is not one to what a step sends or installs. That comes on its card, and
+/// the flow waits for the answer.
+#[tokio::test]
+async fn what_a_step_must_ask_reaches_the_person_when_a_chat_runs_the_flow() {
+    let (data, folder) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let path = folder.path().join("setup.md");
+    let file = "---\nflowagent: 1\nname: Setup\npermissions: [\"Desktop(pad installer)\"]\n---\n```flow\nnodes: [{id: open, type: agent, prompt: install}]\n```\n";
+    std::fs::write(&path, file).unwrap();
+    Library::new(data.path()).record(&path).unwrap();
+    let runs = Runs::default();
+    let launch = {
+        let (runs, data) = (runs.clone(), data.path().to_path_buf());
+        Arc::new(move |run, sink| runs.start(run, Arc::new(Calls), &data, sink))
+    };
+    let conductor = Conductor::new(
+        data.path().into(),
+        launch,
+        Arc::new(|_: &str| false),
+        Arc::new(|_| {}),
+    );
+    let tools = conductor.toolbox(folder.path().into(), None);
+    let input = json!({ "name": "Setup" });
+    tools.allow(&tools.wants("run_flow", &input));
+
+    let person = async {
+        loop {
+            let mut jobs = conductor.jobs().into_iter();
+            if let Some((job, ask)) = jobs.find_map(|job| Some((job.id, job.asks.first()?.clone())))
+            {
+                assert!(runs.answer(&job, &ask.node, None));
+                return ask;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let person = tokio::time::timeout(Duration::from_secs(5), person);
+    let (said, asked) = tokio::join!(tools.call("run_flow", input), person);
+    let (said, asked) = (said.unwrap(), asked.expect("nothing was asked"));
+    assert!(asked.question && asked.message.contains("pad installer"));
+    assert!(said.contains("The person did not allow this"), "{said}");
 }

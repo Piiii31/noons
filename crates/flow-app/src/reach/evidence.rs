@@ -32,7 +32,6 @@ pub struct Event {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     pub evidence_refs: Vec<String>,
-    pub permission_id: String,
     pub redaction_state: String,
 }
 
@@ -57,6 +56,9 @@ pub struct Known {
     pub title: String,
     /// It was opened and read. Otherwise a search listed it, and no more.
     pub opened: bool,
+    /// Its place among the pages of the chat that were read, which stays the same: an answer names
+    /// a page by it, as [3].
+    pub number: Option<usize>,
     pub at: String,
     /// The browser that read it.
     pub by: String,
@@ -136,13 +138,13 @@ impl Evidence {
             .collect()
     }
 
-    /// The latest copy of the page at `url`, or of the page opened last.
-    pub fn copy_of(&self, url: Option<&str>) -> Option<(Source, String)> {
-        let wanted = url.map(|url| same(&without_keys(url)));
+    /// The latest copy of the page at `url`.
+    pub fn copy_of(&self, url: &str) -> Option<(Source, String)> {
+        let wanted = same(&without_keys(url));
         self.events().into_iter().rev().find_map(|event| {
             let copy = named(&event, ".txt")?;
             let source = event.source.filter(|_| event.status == "success")?;
-            let is = |one: &str| wanted.as_ref().is_none_or(|wanted| same(one) == *wanted);
+            let is = |one: &str| same(one) == wanted;
             if !is(&source.url) && !source.asked.as_deref().is_some_and(is) {
                 return None;
             }
@@ -151,9 +153,32 @@ impl Evidence {
         })
     }
 
+    /// Everything that was kept of the pages, each time one was read. `None` when one was read that
+    /// has no copy, so that nothing can be said to stand in none of them.
+    pub fn texts(&self) -> Option<Vec<String>> {
+        let known = self.known();
+        let read = |page: &&Known| page.opened && page.picture.is_none();
+        if known.iter().filter(read).any(|page| page.copy.is_none()) {
+            return None;
+        }
+        let copies = self.events().into_iter();
+        let copies = copies.filter_map(|event| named(&event, ".txt"));
+        let texts = copies.filter_map(|copy| fs::read_to_string(self.dir.join(copy)).ok());
+        Some(texts.collect())
+    }
+
+    /// The number of a page that was read, from 1.
+    pub fn number(&self, url: &str) -> usize {
+        let url = same(&without_keys(url));
+        let known = self.known();
+        let page = known.iter().find(|one| same(&one.url) == url);
+        page.and_then(|page| page.number).unwrap_or_default()
+    }
+
     /// Every address once: what was read of it last, or that a search listed it.
     pub fn known(&self) -> Vec<Known> {
         let mut all: Vec<Known> = Vec::new();
+        let mut read = 0;
         for event in self.events() {
             if event.status != "success" {
                 continue;
@@ -172,6 +197,10 @@ impl Evidence {
                     asked: source.asked.clone(),
                     title: source.title.clone(),
                     opened,
+                    number: before.as_ref().and_then(|b| b.number).or_else(|| {
+                        read += usize::from(opened);
+                        opened.then_some(read)
+                    }),
                     at: event.observed_at.clone(),
                     by: event.adapter.clone(),
                     folder: self.dir.display().to_string(),
@@ -288,7 +317,7 @@ mod tests {
         };
         one("a").by("look").add(event).unwrap();
         one("a").copy_to(&one("b"));
-        assert_eq!(one("b").copy_of(None).unwrap().1, "words");
+        assert_eq!(one("b").copy_of("a.example").unwrap().1, "words");
     }
 
     #[test]
@@ -337,9 +366,9 @@ mod tests {
             ]
         );
         // Found again by the address as the model writes it, key and all.
-        let asked = kept.copy_of(Some("https://shop.example/a?token=abc&size=2"));
+        let asked = kept.copy_of("https://shop.example/a?token=abc&size=2");
         assert_eq!(asked.unwrap().1, "Only 5 left");
-        assert!(kept.copy_of(Some("https://other.example/")).is_none());
+        assert!(kept.copy_of("https://other.example/").is_none());
 
         kept.forget();
         assert!(kept.known().is_empty() && !kept.dir.exists());

@@ -32,12 +32,13 @@ const TOLD: Partial<Record<FlowNode["type"], string>> = {
   checkpoint: "message",
   loop: "until",
   flow: "description",
+  do: "steps",
 };
 const toldKey = (node: FlowNode) => TOLD[node.type] ?? "prompt";
 
 export function stepText(node: FlowNode): string {
   const text = (node as unknown as Record<string, unknown>)[toldKey(node)];
-  return typeof text === "string" ? text : "";
+  return typeof text === "string" ? text : Array.isArray(text) ? text.join("\n") : "";
 }
 
 export function withStepText(flow: Flow, path: Path, id: string, text: string): Flow {
@@ -46,7 +47,8 @@ export function withStepText(flow: Flow, path: Path, id: string, text: string): 
     found = graph.nodes.find((node) => node.id === id);
     return graph;
   });
-  return found ? updateNode(flow, path, id, { [toldKey(found)]: text }) : flow;
+  const told = found?.type === "do" ? text.split("\n") : text;
+  return found ? updateNode(flow, path, id, { [toldKey(found)]: told }) : flow;
 }
 
 /** The one comment about a step; an emptied one is taken away. */

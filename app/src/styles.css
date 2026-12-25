@@ -991,13 +991,11 @@ dialog .chips {
   border-bottom-color: var(--text-primary);
 }
 /* What says the least goes first when the strip gets short. */
-@media (max-width: 86rem) {
+@media (max-width: 70rem) {
   .bar-where {
     display: none;
   }
-}
-@media (max-width: 70rem) {
-  .topbar :is(.bar-word, .folder-name) {
+  .topbar .bar-word {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -1767,10 +1765,25 @@ button.station {
   padding: 0.25rem;
   pointer-events: auto;
 }
-.start-box textarea {
+.start-ask {
   flex: none;
+  width: 100%;
   text-align: left;
+}
+.start-ask .agent-box {
   box-shadow: var(--shadow-card);
+}
+/* Connectors that need a second line push the box up, not the buttons beside them. */
+.start-ask .agent-foot {
+  align-items: flex-end;
+}
+.start-ask + .empty-actions {
+  margin-top: 0.25rem;
+}
+.start-ask .agent-foot > .chips {
+  flex: 1;
+  justify-content: flex-start;
+  margin: 0;
 }
 /* A short window has room for the box and little else. */
 @media (max-height: 700px) {
@@ -1782,10 +1795,6 @@ button.station {
   }
   .start-box h2 {
     font-size: 1.125rem;
-  }
-  .start-box textarea {
-    height: 3.75rem;
-    min-height: 0;
   }
   .start-box p {
     display: none;
@@ -3246,6 +3255,22 @@ kbd {
   margin: 0.15rem 0 0;
   overflow-wrap: anywhere;
 }
+/* Whether the facts of an answer stand in the pages that were read. */
+.proof {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  margin: 0.8rem 0 0;
+  overflow-wrap: anywhere;
+}
+.proof > svg {
+  flex-shrink: 0;
+  margin-top: 0.15rem;
+  color: var(--success-ink);
+}
+.proof[data-missing="true"] > svg {
+  color: var(--amber-ink);
+}
 /* The pages an answer names, and whether anybody read them. */
 .sources {
   margin-top: 1rem;
@@ -3473,6 +3498,7 @@ kbd {
 }
 /* What the chat works with, on a strip that comes out from behind the box. */
 .agent-strip {
+  container: agent-strip / inline-size;
   display: flex;
   min-width: 0;
   align-items: center;
@@ -3512,6 +3538,20 @@ kbd {
   padding-right: 0;
   cursor: default;
 }
+/* In a narrow panel the names of the folder and of the flow need the room. */
+@container agent-strip (max-width: 27rem) {
+  .agent-strip :is(.strip-btn, .bar-btn) > svg:last-child {
+    display: none;
+  }
+  .agent-strip .strip-btn > span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
 .agent-box {
   container: agent-box / inline-size;
   border: 1px solid var(--border-strong);
@@ -3525,7 +3565,7 @@ kbd {
   border-color: var(--wire);
   box-shadow: 0 0 0 1px var(--wire);
 }
-.agent-box textarea {
+.agent-box > textarea {
   display: block;
   width: 100%;
   min-height: 3.1rem;
@@ -3541,7 +3581,7 @@ kbd {
   field-sizing: content;
 }
 /* The box around it shows where the keys are. */
-.agent-box textarea:focus-visible {
+.agent-box > textarea:focus-visible {
   outline: none;
 }
 .agent-foot {
@@ -3612,6 +3652,15 @@ kbd {
   border-radius: 999px;
   background: var(--text-primary);
   color: var(--surface);
+}
+/* The microphone is open. */
+:is(.foot-btn, .foot-send)[data-hears] {
+  background: var(--rose-ink);
+  color: var(--surface);
+}
+.voice-got {
+  width: 100%;
+  accent-color: var(--success-ink);
 }
 .foot-send:disabled {
   opacity: 0.45;
@@ -5161,10 +5210,16 @@ dialog[data-bare][data-framed] {
   letter-spacing: -0.02em;
   line-height: 1.2;
 }
-/* Before anything is said the box stands in the middle, with the rest under it. */
+/* Before anything is said the box stands in the middle, with the rest over and under it. */
 .agent[data-home] {
   overflow-y: auto;
-  padding: clamp(1rem, 9vh, 7rem) 1.25rem 2rem;
+  padding: 1rem 1.25rem;
+}
+/* What is left over is shared out above and below. When there is nothing left, it starts at the top. */
+.agent[data-home]::before,
+.agent[data-home]::after {
+  content: "";
+  flex: 1;
 }
 .agent[data-home] > * {
   flex: none;
@@ -5181,7 +5236,7 @@ dialog[data-bare][data-framed] {
   right: 0;
   left: 0;
 }
-.agent[data-home] .agent-box textarea {
+:is(.agent[data-home], .start-ask) .agent-box > textarea {
   min-height: 4.5rem;
   font-size: 1rem;
 }
@@ -5402,6 +5457,9 @@ dialog[data-bare][data-framed] {
 }
 .flow-card:has(.flow-card-extra > :nth-child(2)) strong {
   padding-right: 3.5rem;
+}
+.flow-card:has(.flow-card-extra > .btn) strong {
+  padding-right: 5.25rem;
 }
 /* The Settings page */
 
@@ -5698,6 +5756,18 @@ dialog[data-bare][data-framed] {
   background: var(--surface-muted);
   padding: 0.3rem 0.6rem;
   font-weight: 600;
+}
+
+/* What a line of a step that Noon does itself can say. */
+.lines-help {
+  display: grid;
+  gap: 0.35rem;
+  margin: 0.3rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+.lines-help .hint {
+  display: block;
 }
 
 /* What the token saver does, said before it is turned on. */

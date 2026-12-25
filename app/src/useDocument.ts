@@ -16,13 +16,16 @@ interface Doc {
   savedAt: number | null;
   /** Changes whenever another flow takes its place. */
   serial: number;
+  /** Names the copy that is kept of it while it is not saved. */
+  draft: string;
   /** Where steps were dragged to. The file does not keep it. */
   moved: Places;
 }
 
 const blank = (): Doc => {
   const flow = emptyFlow();
-  return { line: begin(flow), safe: flow, path: null, savedAt: null, serial: 0, moved: new Map() };
+  const draft = crypto.randomUUID();
+  return { line: begin(flow), safe: flow, path: null, savedAt: null, serial: 0, draft, moved: new Map() };
 };
 
 function keepPlaces(path: string | null, moved: Places) {
@@ -32,7 +35,7 @@ function keepPlaces(path: string | null, moved: Places) {
 /** The flow being worked on, its earlier versions, and whether it is safe. */
 export function useDocument() {
   const [doc, setDoc] = useState<Doc>(blank);
-  const { path, savedAt, serial, moved } = doc;
+  const { path, savedAt, serial, draft, moved } = doc;
   const flow = doc.line.present;
 
   /** Quick changes under the same `key` are undone together. */
@@ -44,7 +47,8 @@ export function useDocument() {
   const back = useCallback(() => setDoc((d) => ({ ...d, line: undo(d.line) })), []);
   const forward = useCallback(() => setDoc((d) => ({ ...d, line: redo(d.line) })), []);
 
-  const replace = (next: Flow, from: string | null, dirty: boolean) => {
+  /** `draft` is given for one that was kept without being saved. */
+  const replace = (next: Flow, from: string | null, dirty: boolean, draft: string = crypto.randomUUID()) => {
     const places = from ? readPlaces(localStorage.getItem(PLACES), from) : new Map();
     setDoc((d) => ({
       line: begin(next),
@@ -52,6 +56,7 @@ export function useDocument() {
       path: from,
       savedAt: null,
       serial: d.serial + 1,
+      draft,
       moved: places,
     }));
   };
@@ -68,14 +73,19 @@ export function useDocument() {
   };
 
   /** Swaps an untouched blank flow for another, as when the settings arrive. */
-  const startBlank = useCallback(
-    (next: Flow) =>
+  const startWith = useCallback(
+    (next: Flow, more?: Pick<Doc, "safe" | "path" | "draft">) =>
       setDoc((d) =>
         d.safe !== d.line.present || d.path !== null || d.line.present.graph.nodes.length > 0
           ? d
-          : { ...d, line: begin(next), safe: next },
+          : { ...d, line: begin(next), safe: next, ...more },
       ),
     [],
+  );
+  /** Brings back the unsaved flow that was open when Noon closed. */
+  const bringBack = useCallback(
+    (draft: string, flow: Flow, path: string | null) => startWith(flow, { safe: null, path, draft }),
+    [startWith],
   );
 
   return {
@@ -83,6 +93,7 @@ export function useDocument() {
     path,
     savedAt,
     serial,
+    draft,
     moved,
     dirty: doc.safe !== flow,
     canUndo: doc.line.past.length > 0,
@@ -92,7 +103,8 @@ export function useDocument() {
     redo: forward,
     replace,
     savedAs,
-    startBlank,
+    startWith,
+    bringBack,
     keepPlaces: () => keepPlaces(path, moved),
   };
 }

@@ -33,7 +33,7 @@ pub struct SavedFlow {
     pub offline: bool,
 }
 
-fn count(graph: &Graph) -> usize {
+pub(crate) fn count(graph: &Graph) -> usize {
     graph
         .nodes
         .iter()
@@ -208,13 +208,14 @@ impl Library {
         whole
     }
 
-    /// The saved flows whose files are under `folder`, in the order of [`Library::list`].
-    pub fn flows_in(&self, folder: &Path) -> Vec<SavedFlow> {
+    /// The saved flows that are there, those with their file under `folder` first, else in the
+    /// order of [`Library::list`].
+    pub fn here_first(&self, folder: &Path) -> Vec<SavedFlow> {
         let under = under(folder);
-        let saved = self.list().into_iter();
-        saved
-            .filter(|flow| !flow.missing && key(&flow.path).starts_with(&under))
-            .collect()
+        let mut flows = self.list();
+        flows.retain(|flow| !flow.missing);
+        flows.sort_by_key(|flow| !key(&flow.path).starts_with(&under));
+        flows
     }
 
     /// Of the saved flows with these names, the ones no other of them calls, in the order

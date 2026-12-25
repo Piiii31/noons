@@ -38,6 +38,8 @@ describe("a conversation worth keeping", () => {
 
   it("is not kept before Claude has started it, or with nothing said", () => {
     expect(conversationOf(chat({ session: null }), 5)).toBe(null);
+    // Noon did all of it without a model, so there is no conversation yet, but a chat.
+    expect(conversationOf(chat({ session: "", chat: "c1" }), 5)).toMatchObject({ id: "c1", session: "" });
     expect(conversationOf(chat({ items: [] }), 5)).toBe(null);
   });
 

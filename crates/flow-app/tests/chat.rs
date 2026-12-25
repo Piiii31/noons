@@ -1,32 +1,38 @@
 use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use flow_app::carry::Trouble;
 use flow_app::chooser::{Candidate, Pays};
+use flow_app::fitting::{Kind, Thing};
 use flow_app::{
     write_flow, Chat, ChatError, ChatMessage, ChatUpdate, Earlier, Library, Resting, Standby,
 };
 use flow_core::parse;
 use flow_runner::{
-    split_model, unix_now, ChatEvent, ChatMode, ChatRequest, Converse, EngineError, Hooked,
-    NodeResult, Reply, Right, Session, Told, ToolAnswer, ToolSpec, Toolbox,
+    split_model, unix_now, ChatEvent, ChatMode, ChatRequest, Converse, DoneBefore, EngineError,
+    Hooked, NodeResult, Reply, Right, Session, Told, ToolAnswer, ToolSpec, Toolbox,
 };
 use serde_json::json;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::sync::{oneshot, Notify};
 
+const SAID_NO: &str =
+    "The person said no. Ask them what they want, and do not get the same thing another way.";
+
 /// Stands for Claude. The message says what it does: `run:<command>` and
 /// `write:<file>` ask first, `hang` never ends, anything else just answers.
+/// `through` before one of Noon's tools calls it by the tool that reaches the others.
 #[derive(Default)]
 struct Fake {
     requests: Mutex<Vec<ChatRequest>>,
+    /// What it was asked to get ready for.
+    early: Mutex<Vec<ChatRequest>>,
     replies: Mutex<Vec<Reply>>,
     skills: Mutex<Vec<String>>,
-    /// The names in the plugins the app adds of its own.
-    ours: Mutex<Vec<String>>,
     total: Mutex<f64>,
     /// What each kept conversation was asked for, and what it was told.
     kept: Mutex<Vec<(ChatRequest, String)>>,
@@ -70,7 +76,12 @@ impl Fake {
             }
             .into(),
             is_error: failed,
-            text: if failed { words } else { "done" }.into(),
+            text: match req.message.as_str() {
+                _ if failed => words,
+                "unsure" => "The order is filled in. Should I press **Buy now**?",
+                _ => "done",
+            }
+            .into(),
             structured: None,
             cost_usd: *total,
             input_tokens: 0,
@@ -102,11 +113,6 @@ impl Converse for Fake {
             let names = found.map(|e| e.unwrap().file_name().into_string().unwrap());
             self.skills.lock().unwrap().extend(names);
         }
-        for plugin in &req.extra_plugins {
-            let found = std::fs::read_dir(plugin.join("skills")).unwrap();
-            let names = found.map(|e| e.unwrap().file_name().into_string().unwrap());
-            self.ours.lock().unwrap().extend(names);
-        }
         // Noon's own agent says it in a result, not as an error of the program.
         if req.message == "forgot" && matches!(req.session, Session::Resume(_)) {
             return Ok(NodeResult {
@@ -124,7 +130,8 @@ impl Converse for Fake {
         }
         let _ = events.send(ChatEvent::Started);
 
-        if let Some((kind, what)) = req.message.split_once(':') {
+        let through = req.message.strip_prefix("through ");
+        if let Some((kind, what)) = through.unwrap_or(&req.message).split_once(':') {
             let (tool, input) = match kind {
                 "choice" => ("AskUserQuestion", json!({"questions":[{"question":what}]})),
                 "noon_choice" => (
@@ -132,17 +139,21 @@ impl Converse for Fake {
                     json!({"questions":[{"question":what}]}),
                 ),
                 "flow" => ("mcp__noon__run_flow", json!({ "name": what })),
+                "flows" => ("mcp__noon__list_flows", json!({})),
                 "save" => ("mcp__noon__write_flow", json!({ "markdown": what })),
                 "plan" => ("ExitPlanMode", json!({ "plan": what })),
                 "mission" => ("mcp__noon__propose_mission", json!({ "name": what })),
                 "skill" => ("mcp__noon__add_skill", json!({ "id": what })),
                 "site" => ("mcp__noon__browser_interact", json!({ "action": what })),
+                "visit" => ("mcp__noon__browser_navigate", json!({ "url": what })),
+                "steps" => ("mcp__noon__do_steps", json!({ "steps": [what] })),
                 "search" => ("WebSearch", json!({ "query": what })),
+                "page" => ("WebFetch", json!({ "url": what })),
                 "write" => (
                     "Write",
                     json!({ "file_path": req.cwd.join(what), "content": "x" }),
                 ),
-                "guide" => ("Skill", json!({ "skill": what })),
+                "guide" => ("mcp__noon__noon_more", json!({ "part": what })),
                 // The skill and helper of a model Noon runs itself.
                 "load" => ("Skill", json!({ "name": what })),
                 "task" => (
@@ -150,6 +161,14 @@ impl Converse for Fake {
                     json!({ "description": what, "prompt": "a long job that is not a summary" }),
                 ),
                 _ => ("PowerShell", json!({ "command": what })),
+            };
+            let (tool, input) = match through {
+                Some(_) => {
+                    let name = tool.strip_prefix("mcp__noon__").unwrap();
+                    let called = json!({ "tool": name, "input": input });
+                    ("mcp__noon__noon_use", called)
+                }
+                None => (tool, input),
             };
             let _ = events.send(ChatEvent::Tool {
                 id: what.into(),
@@ -180,8 +199,12 @@ impl Converse for Fake {
         Ok(self.result(&req))
     }
 
-    /// `ask` puts a question and withdraws it, `phone` is heard from elsewhere,
-    /// `hang` waits to be interrupted, anything else just answers.
+    async fn ahead(&self, req: ChatRequest) {
+        self.early.lock().unwrap().push(req);
+    }
+
+    /// `ask` puts a question and withdraws it, `build` asks to run a flow, `phone` is heard
+    /// from elsewhere, `hang` waits to be interrupted, anything else just answers.
     async fn keep(
         &self,
         req: ChatRequest,
@@ -220,6 +243,17 @@ impl Converse for Fake {
                             reply,
                         });
                         let _ = events.send(ChatEvent::Withdrawn("q".into()));
+                    }
+                    if message.ends_with("build") {
+                        let (reply, replied) = oneshot::channel();
+                        let _ = events.send(ChatEvent::Ask {
+                            id: "f".into(),
+                            tool: "mcp__noon__run_flow".into(),
+                            input: json!({ "name": "Build" }),
+                            reply,
+                        });
+                        let reply = replied.await.unwrap();
+                        self.replies.lock().unwrap().push(reply);
                     }
                     let _ = events.send(ChatEvent::Text("hello".into()));
                     if !message.ends_with("hang") {
@@ -323,6 +357,107 @@ async fn the_next_message_continues_the_conversation() {
     assert_eq!(done(&second), (0.25, None, false));
 }
 
+/// The conversations Claude was started early for, each time.
+async fn ahead(chat: &Chat, claude: &Fake, message: ChatMessage) -> Vec<Session> {
+    chat.ahead(message, claude).await;
+    let early = claude.early.lock().unwrap();
+    early.iter().map(|r| r.session.clone()).collect()
+}
+
+#[tokio::test]
+async fn what_starts_early_is_for_the_message_that_comes() {
+    let dir = tempfile::tempdir().unwrap();
+    folder_skill(dir.path(), "mail", "Writes mail.");
+    let (chat, claude) = (Chat::default(), Fake::default());
+
+    // As with every word that is typed: it is the same chat that will begin.
+    ahead(&chat, &claude, message(dir.path(), "")).await;
+    let early = ahead(&chat, &claude, message(dir.path(), "")).await;
+    turn(&chat, &claude, message(dir.path(), "hi"), NO).await;
+    let after = ahead(&chat, &claude, message(dir.path(), "")).await;
+    turn(&chat, &claude, message(dir.path(), "and?"), NO).await;
+
+    let sent = claude.sessions();
+    assert!(matches!(sent[0], Session::New(_)), "{sent:?}");
+    assert_eq!(early, [sent[0].clone(), sent[0].clone()]);
+    assert_eq!(after[2], sent[1]);
+
+    // Both can wait in the same place, with what they need still there.
+    let (requests, early) = (
+        claude.requests.lock().unwrap(),
+        claude.early.lock().unwrap(),
+    );
+    for request in requests.iter().chain(early.iter()) {
+        let stays = request.stays.as_ref().expect("a place to wait");
+        assert_eq!(stays.needs.len(), 1);
+        assert!(request.plugin_dir.as_ref().unwrap().is_dir());
+    }
+}
+
+#[tokio::test]
+async fn an_early_start_of_another_chat_does_not_end_the_one_there_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let (chat, claude) = (Chat::default(), Fake::default());
+    let anew = |text: &str| ChatMessage {
+        restart: true,
+        ..message(dir.path(), text)
+    };
+    turn(&chat, &claude, message(dir.path(), "hi"), NO).await;
+
+    let early = ahead(&chat, &claude, anew("")).await;
+    // They went back to it, and wrote there.
+    turn(&chat, &claude, message(dir.path(), "and?"), NO).await;
+    turn(&chat, &claude, anew("other"), NO).await;
+
+    let sent = claude.sessions();
+    let Session::New(first) = &sent[0] else {
+        panic!("{sent:?}");
+    };
+    assert_eq!(sent[1], Session::Resume(first.clone()));
+    assert_ne!(sent[2], sent[0]);
+    assert!(matches!(sent[2], Session::New(_)), "{sent:?}");
+    assert!(matches!(early[0], Session::New(_)), "{early:?}");
+    assert_ne!(early[0], sent[0]);
+}
+
+#[tokio::test]
+async fn nothing_starts_early_where_it_could_not_be_used() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = Fake::default();
+
+    // The next conversation is one of another maker, or one whose name is not made yet.
+    let chat = Chat::default();
+    let theirs = |text: &str| ChatMessage {
+        model: Some("openrouter:meta/llama".into()),
+        ..message(dir.path(), text)
+    };
+    turn(&chat, &claude, message(dir.path(), "hi"), NO).await;
+    assert_eq!(ahead(&chat, &claude, theirs("")).await, []);
+    turn(&chat, &claude, theirs("hi"), NO).await;
+    assert_eq!(ahead(&chat, &claude, message(dir.path(), "")).await, []);
+
+    // There is no folder.
+    let nowhere = message(&dir.path().join("gone"), "");
+    assert_eq!(ahead(&chat, &claude, nowhere).await, []);
+
+    // One is at work.
+    let (chat, said) = (Chat::default(), Notify::new());
+    let working = chat.send(message(dir.path(), "hang"), &claude, |update| {
+        if matches!(update, ChatUpdate::Text { .. }) {
+            said.notify_one();
+        }
+    });
+    let typing = async {
+        said.notified().await;
+        let early = ahead(&chat, &claude, message(dir.path(), "")).await;
+        chat.stop();
+        early
+    };
+    let (sent, typed) = tokio::join!(working, typing);
+    sent.unwrap();
+    assert_eq!(typed, []);
+}
+
 #[tokio::test]
 async fn a_new_chat_or_another_folder_starts_over() {
     let dir = tempfile::tempdir().unwrap();
@@ -375,7 +510,7 @@ async fn a_question_reaches_the_person_and_their_answer_reaches_claude() {
         .any(|u| matches!(u, ChatUpdate::ToolDone { ok: false, .. })));
     assert_eq!(
         *claude.replies.lock().unwrap(),
-        [Reply::Deny("The person said no.".into()), Reply::Allow]
+        [Reply::Deny(SAID_NO.into()), Reply::Allow]
     );
     assert!(!chat.answer("cargo test", true, false), "already answered");
 }
@@ -606,7 +741,7 @@ async fn the_mode_is_named_as_the_menu_names_it() {
 async fn a_program_whose_own_tools_only_read_is_told_that_is_not_plan_mode() {
     let dir = tempfile::tempdir().unwrap();
     for (model, mode, told) in [
-        ("codex:gpt-5-codex", ChatMode::Edits, true),
+        ("gemini:gemini-2.5-pro", ChatMode::Edits, true),
         ("gemini:gemini-2.5-pro", ChatMode::Auto, true),
         ("gemini:gemini-2.5-pro", ChatMode::Plan, false),
         ("ollama:llama3", ChatMode::Ask, false),
@@ -686,10 +821,13 @@ async fn the_open_flow_is_told_once_and_again_when_it_changes() {
 
     let requests = claude.requests.lock().unwrap();
     let said = |at: usize| requests[at].message.as_str();
-    // How a flow is read and changed is one of the app's skills, named here
-    // rather than sent along.
-    assert!(said(0).contains("`flowagent:flows`"), "{}", said(0));
-    assert!(!said(0).contains("Step types:"), "{}", said(0));
+    // How a change is given is said here, and what a flow file is where it is read.
+    assert!(said(0).contains("<flow-file>"), "{}", said(0));
+    assert!(
+        said(0).contains("read `noon_more` with `flows`"),
+        "{}",
+        said(0)
+    );
     assert!(said(0).contains("name: Morning news"));
     assert!(said(0).ends_with("what is this?"));
     assert!(said(1).contains("`gather`"), "{}", said(1));
@@ -710,29 +848,7 @@ async fn the_flow_is_told_without_what_only_the_person_decides() {
 }
 
 #[tokio::test]
-async fn a_model_with_no_skill_tool_gets_the_guide_in_the_message_once() {
-    let dir = tempfile::tempdir().unwrap();
-    let (chat, claude) = (Chat::default(), Fake::default());
-    let about = |text: &str| ChatMessage {
-        model: Some("ollama:llama3.1".into()),
-        ..about_flow(dir.path(), text, OPEN)
-    };
-
-    turn(&chat, &claude, about("what is this?"), NO).await;
-    turn(&chat, &claude, about("and?"), NO).await;
-
-    let requests = claude.requests.lock().unwrap();
-    let said = |at: usize| requests[at].message.as_str();
-    // It has no tool to load a skill with, so the guide comes with the message.
-    assert!(said(0).contains("Step types:"), "{}", said(0));
-    assert!(!said(0).contains("load the skill"), "{}", said(0));
-    assert!(said(0).contains("name: Morning news"));
-    assert!(said(0).ends_with("what is this?"));
-    assert_eq!(besides_mode(said(1)), "and?");
-}
-
-#[tokio::test]
-async fn every_model_is_told_what_flowagent_is_at_the_start_and_not_again() {
+async fn every_model_is_told_little_at_the_start_and_not_again() {
     for model in [
         "sonnet",
         "ollama:llama3.1",
@@ -743,6 +859,8 @@ async fn every_model_is_told_what_flowagent_is_at_the_start_and_not_again() {
         let (chat, claude) = (Chat::default(), Fake::default());
         let about = |text: &str| ChatMessage {
             model: Some(model.into()),
+            toolbox: Some(few(Arc::new(Tools))),
+            has: vec![thing(Kind::Flow, "Bakery page", "Writes the page")],
             ..about_flow(dir.path(), text, OPEN)
         };
 
@@ -751,67 +869,79 @@ async fn every_model_is_told_what_flowagent_is_at_the_start_and_not_again() {
 
         let requests = claude.requests.lock().unwrap();
         let said = |at: usize| requests[at].message.as_str();
-        assert!(
-            said(0).contains("Never say \"I cannot do that\" before you have looked"),
-            "{model}: {}",
-            said(0)
-        );
-        assert!(said(0).contains("name: Morning news"), "{model}");
+        for words in [
+            "Never say that something cannot be done before you have looked",
+            "`run_flow` runs one",
+            "name: Morning news",
+        ] {
+            assert!(said(0).contains(words), "{model}, {words}: {}", said(0));
+        }
+        // What only some jobs need comes with the tools they need it for.
+        for words in ["Step types:", "nstalled skills", "Bakery page"] {
+            assert!(!said(0).contains(words), "{model}, {words}: {}", said(0));
+        }
+        // Claude's names would send a flow of another company's model to Claude.
+        let other = model != "sonnet";
+        let own = "give each step `model: strong` or `model: cheap`";
+        assert_eq!(said(0).contains(own), other, "{model}: {}", said(0));
         assert!(said(0).ends_with("what is this?"), "{model}");
         assert_eq!(besides_mode(said(1)), "and?", "{model}");
     }
 }
 
-#[tokio::test]
-async fn the_chat_is_told_which_models_are_connected_whoever_it_talks_to() {
-    for model in ["sonnet", "openrouter:qwen/qwen3-coder:free"] {
-        let dir = tempfile::tempdir().unwrap();
-        let (chat, claude) = (Chat::default(), Fake::default());
-        let message = ChatMessage {
-            model: Some(model.into()),
-            providers: vec![
-                flow_app::ProviderNote {
-                    id: "codex".into(),
-                    ..Default::default()
-                },
-                flow_app::ProviderNote {
-                    id: "ollama".into(),
-                    models: vec!["llama3.1:8b".into()],
-                    ..Default::default()
-                },
-            ],
-            ..about_flow(dir.path(), "make it cheaper", OPEN)
-        };
-
-        turn(&chat, &claude, message, NO).await;
-
-        let said = claude.requests.lock().unwrap()[0].message.clone();
-        assert!(
-            said.contains("codex: OpenAI's coding program"),
-            "{model}: {said}"
-        );
-        assert!(said.contains("llama3.1:8b"), "{model}: {said}");
-        assert!(
-            said.contains("Choose each step's model by its job"),
-            "{model}: {said}"
-        );
-    }
+fn thing(kind: Kind, name: &str, about: &str) -> Thing {
+    let (name, about) = (name.into(), about.into());
+    Thing { kind, name, about }
 }
 
 #[tokio::test]
-async fn a_claude_model_is_still_pointed_to_the_skill() {
+async fn what_there_is_already_for_a_message_goes_along_with_it_once() {
     let dir = tempfile::tempdir().unwrap();
+    folder_skill(dir.path(), "pdf", "Fills in the forms of PDF files.");
     let (chat, claude) = (Chat::default(), Fake::default());
-    let message = ChatMessage {
-        model: Some("claude:sonnet".into()),
-        ..about_flow(dir.path(), "what is this?", OPEN)
+    let has = [
+        thing(Kind::Flow, "Weekly report", "Writes the report"),
+        thing(Kind::Skill, "pdf", "Fills in the forms of PDF files."),
+        thing(Kind::Connector, "gmail", "mail.example"),
+    ];
+    let asks = |text: &str, model: &str| ChatMessage {
+        has: has.to_vec(),
+        toolbox: Some(few(Arc::new(Tools))),
+        model: Some(model.into()),
+        ..message(dir.path(), text)
     };
 
-    turn(&chat, &claude, message, NO).await;
+    for (text, model) in [
+        ("run my wekly report", "haiku"),
+        ("once more the weekly report, please", "haiku"),
+        ("fill in the form in visa.pdf", "haiku"),
+        ("what is the capital of Tunisia?", "haiku"),
+        ("and the weekly report?", "openrouter:some/model"),
+    ] {
+        turn(&chat, &claude, asks(text, model), NO).await;
+    }
 
-    let said = claude.requests.lock().unwrap()[0].message.clone();
-    assert!(said.contains("`flowagent:flows`"), "{said}");
-    assert!(!said.contains("Step types:"), "{said}");
+    let requests = claude.requests.lock().unwrap();
+    let said: Vec<String> = requests.iter().map(|r| besides_mode(&r.message)).collect();
+    let block = "Already on this computer";
+    assert!(
+        said[0].contains("- flow `Weekly report`: Writes the report"),
+        "{}",
+        said[0]
+    );
+    assert!(said[0].ends_with("run my wekly report") && !said[0].contains("gmail"));
+    // It was told, so it is not told again.
+    assert_eq!(said[1], "once more the weekly report, please");
+    // What is clearly meant comes with its text, and not only by name.
+    assert!(
+        said[2].contains(block) && said[2].contains("Do it well."),
+        "{}",
+        said[2]
+    );
+    assert!(!said[2].contains("description:"), "{}", said[2]);
+    assert_eq!(said[3], "what is the capital of Tunisia?");
+    // Another model has not heard of it.
+    assert!(said[4].contains("- flow `Weekly report`"), "{}", said[4]);
 }
 
 #[tokio::test]
@@ -837,11 +967,14 @@ struct Remote {
 }
 
 fn remote(folder: &Path, claude: Fake) -> Remote {
+    remote_with(claude, message(folder, ""))
+}
+
+fn remote_with(claude: Fake, message: ChatMessage) -> Remote {
     let (chat, claude) = (Arc::new(Chat::default()), Arc::new(claude));
     let (send, updates) = unbounded_channel();
     let run = tokio::spawn({
         let (chat, claude) = (chat.clone(), claude.clone());
-        let message = message(folder, "");
         async move { chat.remote(message, &*claude, |u| drop(send.send(u))).await }
     });
     Remote {
@@ -957,6 +1090,54 @@ async fn what_happens_on_another_device_reaches_the_window() {
     }));
     assert!(asked.contains(&ChatUpdate::Withdrawn { id: "q".into() }));
     assert!(!remote.chat.answer("q", true, false), "nothing waits");
+}
+
+#[tokio::test]
+async fn noons_tools_work_with_remote_control_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let tools = Arc::new(Wanting::default());
+    let on = ChatMessage {
+        toolbox: Some(tools.clone()),
+        ..message(dir.path(), "")
+    };
+    let mut remote = remote_with(Fake::default(), on);
+    remote.next().await;
+
+    // What a flow would do is said, and only a yes is kept.
+    remote.say(dir.path(), "build").await;
+    let id = loop {
+        if let ChatUpdate::Ask { id, wants, .. } = remote.next().await {
+            assert_eq!(wants, ["run any command on this computer"]);
+            break id;
+        }
+    };
+    assert!(remote.chat.answer(&id, true, false));
+    remote.turn().await;
+    assert_eq!(*tools.allowed.lock().unwrap(), ["permission Bash"]);
+
+    // A tool can ask by itself, and say what it is doing.
+    remote.chat.teller()("Reading the page".into());
+    let doing = ChatUpdate::Doing {
+        text: "Reading the page".into(),
+    };
+    assert_eq!(remote.next().await, doing);
+    let answer = remote.chat.asker()("add_skill", json!({}));
+    let ChatUpdate::Ask { id, .. } = remote.next().await else {
+        panic!("a question");
+    };
+    assert!(remote.chat.answer(&id, true, false));
+    assert_eq!(answer.await.unwrap(), Reply::Allow);
+
+    // Turned off in the middle of a turn: what a tool shows meanwhile goes away too.
+    assert!(!tools.at_work.load(Ordering::Relaxed));
+    remote.say(dir.path(), "hang").await;
+    assert!(tools.at_work.load(Ordering::Relaxed));
+    assert!(remote.chat.remote_off());
+    remote.run.await.unwrap().unwrap();
+    assert!(!tools.at_work.load(Ordering::Relaxed));
+    // Nobody is there any more.
+    let late = remote.chat.asker()("add_skill", json!({})).await;
+    assert!(late.is_err());
 }
 
 #[tokio::test]
@@ -1122,29 +1303,73 @@ async fn a_claude_that_was_let_go_says_nothing_about_a_newer_one() {
 }
 
 #[tokio::test]
-async fn the_apps_own_skills_are_there_and_are_read_without_asking() {
+async fn noons_own_guide_is_read_without_asking() {
     let dir = tempfile::tempdir().unwrap();
     let (chat, claude) = (Chat::default(), Fake::default());
+    let guide = ChatMessage {
+        toolbox: Some(few(Arc::new(Tools))),
+        ..message(dir.path(), "guide:flows")
+    };
 
-    let ours = message(dir.path(), "guide:flowagent:flows");
-    let updates = turn(&chat, &claude, ours, NO).await;
+    let updates = turn(&chat, &claude, guide, NO).await;
 
-    assert!(claude.ours.lock().unwrap().contains(&"flows".to_string()));
     assert_eq!(*claude.replies.lock().unwrap(), [Reply::Allow]);
-    assert!(!updates.iter().any(|u| matches!(u, ChatUpdate::Ask { .. })));
+    assert!(!asked(&updates));
     assert!(
         updates.contains(&ChatUpdate::Tool {
-            id: "flowagent:flows".into(),
+            id: "flows".into(),
             name: "Read".into(),
             summary: "Noon's guide".into(),
         }),
         "{updates:?}"
     );
+}
 
-    // Anyone else's skill is still the person's to allow.
-    let theirs = message(dir.path(), "guide:deploy");
-    let updates = turn(&chat, &claude, theirs, NO).await;
-    assert!(updates.iter().any(|u| matches!(u, ChatUpdate::Ask { .. })));
+/// A chat's tools as the app gives them: a few in front, and the way to the others.
+fn few(all: Arc<dyn Toolbox>) -> Arc<dyn Toolbox> {
+    flow_app::in_front(all, &ChatMessage::default())
+}
+
+#[tokio::test]
+async fn a_tool_reached_through_another_is_shown_and_asked_about_as_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut asks = 0;
+    for call in [
+        "save:---\nname: Weekly\n---",
+        "flow:Build",
+        "flow:Blind",
+        "flows:all",
+        "site:click",
+        "site:accept",
+        "skill:pdf",
+        "mission:big",
+        "noon_choice:Which one?",
+    ] {
+        let mut seen = Vec::new();
+        for said in [call.to_string(), format!("through {call}")] {
+            let (chat, claude) = (Chat::default(), Fake::default());
+            let calls = ChatMessage {
+                toolbox: Some(few(Arc::new(Wanting::default()))),
+                ..message(dir.path(), &said)
+            };
+            let mut updates = Vec::new();
+            chat.send(calls, &claude, |update| {
+                if let ChatUpdate::Ask { id, .. } = &update {
+                    chat.answer(id, false, false);
+                }
+                // The names of a chat differ each time.
+                if !matches!(update, ChatUpdate::Session { .. }) {
+                    updates.push(update);
+                }
+            })
+            .await
+            .unwrap();
+            asks += usize::from(asked(&updates));
+            seen.push((updates, claude.replies.lock().unwrap().clone()));
+        }
+        assert_eq!(seen[0], seen[1], "{call}");
+    }
+    assert!(asks >= 8, "{asks}");
 }
 
 #[tokio::test]
@@ -1211,10 +1436,6 @@ async fn the_flow_tools_are_set_by_the_app_and_never_by_the_window() {
     // Only what looks is let through without a question, under the name Claude Code uses.
     assert_eq!(seen[0].looking, ["mcp__noon__list_flows"]);
     assert!(seen[0].toolbox.is_some());
-    // Whoever has them is told how to be a manager, once, at the start.
-    assert!(
-        seen[0].message.contains("work as a manager") || seen[0].message.contains("be the manager")
-    );
 
     let from_window: ChatMessage = serde_json::from_value(json!({
         "text": "hi",
@@ -1225,24 +1446,24 @@ async fn the_flow_tools_are_set_by_the_app_and_never_by_the_window() {
     assert!(from_window.mcp_config.is_none() && from_window.toolbox.is_none());
 }
 
-#[tokio::test]
-async fn without_flow_tools_nobody_is_told_to_manage_flows() {
-    let folder = tempfile::tempdir().unwrap();
-    let (chat, claude) = (Chat::default(), Fake::default());
-    turn(&chat, &claude, message(folder.path(), "hi"), YES).await;
-    let seen = claude.requests.lock().unwrap();
-    assert!(!seen[0].message.contains("be the manager"));
-}
-
 /// A toolbox whose flow "Build" wants to run commands until it is allowed to.
 #[derive(Debug, Default)]
 struct Wanting {
     allowed: Mutex<Vec<String>>,
+    at_work: AtomicBool,
 }
 
 impl Toolbox for Wanting {
     fn tools(&self) -> Vec<ToolSpec> {
         Vec::new()
+    }
+
+    fn begins(&self, _chat: &str) {
+        self.at_work.store(true, Ordering::Relaxed);
+    }
+
+    fn ends(&self) {
+        self.at_work.store(false, Ordering::Relaxed);
     }
 
     fn wants(&self, name: &str, input: &serde_json::Value) -> Vec<Right> {
@@ -1252,7 +1473,13 @@ impl Toolbox for Wanting {
                 says: "add the skill pdf (files: SKILL.md)".into(),
             }];
         }
-        let wanted = (name == "run_flow" && input["name"] == "Build") || name == "browser_interact";
+        if name == "browser_interact" && input["action"] == "accept" {
+            return vec![Right {
+                key: "web:once:shop".into(),
+                says: "answer yes, this once".into(),
+            }];
+        }
+        let wanted = name == "run_flow" && input["name"] == "Build";
         match wanted && self.allowed.lock().unwrap().is_empty() {
             true => vec![Right {
                 key: "permission Bash".into(),
@@ -1313,19 +1540,27 @@ async fn the_question_about_a_flow_says_what_it_would_do_and_only_a_yes_is_kept(
 }
 
 #[tokio::test]
-async fn a_yes_to_a_site_is_not_asked_for_again_except_while_planning() {
+async fn work_on_a_site_goes_ahead_and_what_is_final_is_asked_each_time() {
     let dir = tempfile::tempdir().unwrap();
     let (chat, claude) = (Chat::default(), Fake::default());
     let tools = Arc::new(Wanting::default());
-    let act = |mode| ChatMessage {
+    let act = |what: &str, mode| ChatMessage {
         toolbox: Some(tools.clone()),
         mode,
-        ..message(dir.path(), "site:read")
+        ..message(dir.path(), what)
     };
 
-    assert!(asked(&turn(&chat, &claude, act(ChatMode::Ask), YES).await));
-    assert!(!asked(&turn(&chat, &claude, act(ChatMode::Ask), NO).await));
-    assert!(asked(&turn(&chat, &claude, act(ChatMode::Plan), NO).await));
+    assert!(!asked(
+        &turn(&chat, &claude, act("site:click", ChatMode::Ask), NO).await
+    ));
+    for _ in 0..2 {
+        let accept = act("site:accept", ChatMode::Ask);
+        assert!(asked(&turn(&chat, &claude, accept, YES).await));
+    }
+    // A plan does nothing yet.
+    assert!(asked(
+        &turn(&chat, &claude, act("site:click", ChatMode::Plan), NO).await
+    ));
 }
 
 #[tokio::test]
@@ -1375,33 +1610,38 @@ async fn what_a_tool_is_doing_is_shown_while_the_turn_runs() {
 }
 
 #[tokio::test]
-async fn a_search_of_noons_own_agent_is_asked_about_once_in_a_chat() {
+async fn searching_and_reading_pages_go_ahead_in_every_chat() {
     let dir = tempfile::tempdir().unwrap();
     let (chat, claude) = (Chat::default(), Fake::default());
-    let search = |restart: bool, model: &str| ChatMessage {
-        restart,
-        model: Some(model.into()),
-        ..message(dir.path(), "search:bakeries")
-    };
-    let asked = |seen: &[ChatUpdate]| seen.iter().any(|u| matches!(u, ChatUpdate::Ask { .. }));
-    let ollama = "ollama:llama3.1:8b";
+    for model in ["ollama:llama3.1:8b", "sonnet"] {
+        for mode in [ChatMode::Ask, ChatMode::Plan] {
+            for what in ["search:bakeries", "page:https://shop.example/"] {
+                let look = ChatMessage {
+                    model: Some(model.into()),
+                    mode,
+                    ..message(dir.path(), what)
+                };
+                let seen = turn(&chat, &claude, look, NO).await;
+                assert!(!asked(&seen), "{model} {what}");
+            }
+        }
+    }
+    // What is inside the person's network is no page of the web.
+    let inside = message(dir.path(), "page:http://192.168.1.1/");
+    assert!(asked(&turn(&chat, &claude, inside, NO).await));
+}
 
-    assert!(asked(&turn(&chat, &claude, search(true, ollama), NO).await));
-    // A no is not kept.
-    assert!(asked(
-        &turn(&chat, &claude, search(false, ollama), YES).await
-    ));
-    assert!(!asked(
-        &turn(&chat, &claude, search(false, ollama), YES).await
-    ));
-    // Claude Code asks as it always has.
-    assert!(asked(
-        &turn(&chat, &claude, search(false, "sonnet"), YES).await
-    ));
-    // A new chat asks again.
-    assert!(asked(
-        &turn(&chat, &claude, search(true, ollama), YES).await
-    ));
+#[tokio::test]
+async fn what_only_looks_is_not_asked_about_while_planning_either() {
+    let dir = tempfile::tempdir().unwrap();
+    let (chat, claude) = (Chat::default(), Fake::default());
+    let plan = |what: &str| ChatMessage {
+        toolbox: Some(Arc::new(Tools)),
+        mode: ChatMode::Plan,
+        ..message(dir.path(), what)
+    };
+    assert!(!asked(&turn(&chat, &claude, plan("flows:all"), NO).await));
+    assert!(asked(&turn(&chat, &claude, plan("flow:Build"), NO).await));
 }
 
 #[tokio::test]
@@ -1471,97 +1711,6 @@ fn folder_skill(folder: &Path, name: &str, about: &str) {
     std::fs::create_dir_all(&dir).unwrap();
     let text = format!("---\nname: {name}\ndescription: {about}\n---\nDo it well.\n");
     std::fs::write(dir.join("SKILL.md"), text).unwrap();
-}
-
-#[tokio::test]
-async fn whoever_has_the_flow_tools_is_told_which_skills_a_step_may_use() {
-    for model in [
-        "sonnet",
-        "openrouter:openrouter/free",
-        "gemini:gemini-2.5-pro",
-    ] {
-        let dir = tempfile::tempdir().unwrap();
-        folder_skill(
-            dir.path(),
-            "aa-bakery-style",
-            "How bakery pages are written",
-        );
-        let (chat, claude) = (Chat::default(), Fake::default());
-        let about = |text: &str| ChatMessage {
-            model: Some(model.into()),
-            toolbox: Some(Arc::new(Tools)),
-            ..message(dir.path(), text)
-        };
-
-        turn(&chat, &claude, about("build me a site"), NO).await;
-        turn(&chat, &claude, about("and?"), NO).await;
-
-        let requests = claude.requests.lock().unwrap();
-        let said = |at: usize| requests[at].message.as_str();
-        assert!(
-            said(0).contains("Installed skills a step may use"),
-            "{model}: {}",
-            said(0)
-        );
-        assert!(
-            said(0).contains("aa-bakery-style: How bakery pages are written"),
-            "{model}: {}",
-            said(0)
-        );
-        assert_eq!(besides_mode(said(1)), "and?", "{model}");
-    }
-}
-
-#[tokio::test]
-async fn a_model_that_is_not_claude_is_given_what_it_needs_to_write_a_flow() {
-    for model in [
-        "openrouter:openrouter/free",
-        "gemini:gemini-2.5-pro",
-        "sonnet",
-    ] {
-        let dir = tempfile::tempdir().unwrap();
-        let (chat, claude) = (Chat::default(), Fake::default());
-        let message = ChatMessage {
-            model: Some(model.into()),
-            toolbox: Some(Arc::new(Tools)),
-            ..message(dir.path(), "build me a site")
-        };
-
-        turn(&chat, &claude, message, NO).await;
-
-        let said = claude.requests.lock().unwrap()[0].message.clone();
-        // Claude loads the format as a skill, and names Claude's own models.
-        let other = model != "sonnet";
-        assert_eq!(said.contains("Step types:"), other, "{model}: {said}");
-        assert_eq!(
-            said.contains("give each step `model: strong` or `model: cheap`"),
-            other,
-            "{model}: {said}"
-        );
-    }
-}
-
-#[tokio::test]
-async fn an_open_flow_and_the_flow_tools_do_not_say_the_same_thing_twice() {
-    let dir = tempfile::tempdir().unwrap();
-    let (chat, claude) = (Chat::default(), Fake::default());
-    let message = ChatMessage {
-        model: Some("openrouter:openrouter/free".into()),
-        toolbox: Some(Arc::new(Tools)),
-        ..about_flow(dir.path(), "make it better", OPEN)
-    };
-
-    turn(&chat, &claude, message, NO).await;
-
-    let said = claude.requests.lock().unwrap()[0].message.clone();
-    assert_eq!(said.matches("Step types:").count(), 1, "{said}");
-    assert_eq!(
-        said.matches("skills a step may use").count()
-            + said.matches("No skills are installed").count(),
-        1,
-        "{said}"
-    );
-    assert!(said.contains("`model: strong` or `model: cheap`"), "{said}");
 }
 
 /// Sends a message and answers the question by sending it back with `words`.
@@ -1637,81 +1786,8 @@ async fn only_a_suggested_flow_can_be_sent_back_with_changes() {
     assert!(!sent_back(&chat, &claude, ask, "shorter").await);
     assert_eq!(
         *claude.replies.lock().unwrap(),
-        [Reply::Deny("The person said no.".into())]
+        [Reply::Deny(SAID_NO.into())]
     );
-}
-
-#[tokio::test]
-async fn a_new_chat_is_told_which_connectors_are_ready_and_which_to_ask_for() {
-    let folder = tempfile::tempdir().unwrap();
-    let (chat, claude) = (Chat::default(), Fake::default());
-    let note = |name: &str, ready| flow_app::ConnectorNote {
-        name: name.into(),
-        about: format!("{name}.example"),
-        ready,
-    };
-    let said = |text: &str| ChatMessage {
-        toolbox: Some(Arc::new(Tools)),
-        connectors: vec![note("gmail", true), note("notion", false)],
-        ..message(folder.path(), text)
-    };
-
-    turn(&chat, &claude, said("send my report"), NO).await;
-    turn(&chat, &claude, said("and again"), NO).await;
-
-    let requests = claude.requests.lock().unwrap();
-    let first = requests[0].message.as_str();
-    assert!(first.contains("`mcp: [name]`"), "{first}");
-    assert!(first.contains("- gmail: gmail.example"), "{first}");
-    assert!(
-        first.contains("ask for one with <connectors-needed>"),
-        "{first}"
-    );
-    assert!(first.contains("notion"), "{first}");
-    assert!(!first.contains("- notion"), "{first}");
-    assert_eq!(besides_mode(&requests[1].message), "and again");
-}
-
-#[tokio::test]
-async fn a_chat_with_flow_tools_is_told_what_is_saved_in_the_folder() {
-    let folder = tempfile::tempdir().unwrap();
-    let (chat, claude) = (Chat::default(), Fake::default());
-    let said = |text: &str| ChatMessage {
-        toolbox: Some(Arc::new(Tools)),
-        saved_flows: vec![("Bakery page".into(), "Writes the page".into())],
-        ..message(folder.path(), text)
-    };
-
-    turn(&chat, &claude, said("fix the page"), NO).await;
-    turn(&chat, &claude, said("and again"), NO).await;
-
-    let requests = claude.requests.lock().unwrap();
-    let first = requests[0].message.as_str();
-    assert!(first.contains("Flows saved in this folder"), "{first}");
-    assert!(first.contains("- Bakery page: Writes the page"), "{first}");
-    assert_eq!(besides_mode(&requests[1].message), "and again");
-}
-
-#[tokio::test]
-async fn a_new_chat_with_flow_tools_knows_the_models_on_this_computer() {
-    let folder = tempfile::tempdir().unwrap();
-    let (chat, claude) = (Chat::default(), Fake::default());
-    let message = ChatMessage {
-        toolbox: Some(Arc::new(Tools)),
-        providers: vec![flow_app::ProviderNote {
-            id: "ollama".into(),
-            models: vec!["llama3.1:8b".into()],
-            cost: flow_app::ModelCost::Local,
-            ..Default::default()
-        }],
-        ..message(folder.path(), "make it work offline")
-    };
-
-    turn(&chat, &claude, message, NO).await;
-
-    let said = claude.requests.lock().unwrap()[0].message.clone();
-    assert!(said.contains("llama3.1:8b"), "{said}");
-    assert!(said.contains("models on this computer only"), "{said}");
 }
 
 /// Stands for what else is connected.
@@ -2530,6 +2606,288 @@ async fn switched_off_the_chat_asks_before_any_other_model() {
     assert_eq!(asked[0]["leaves"], false);
     // The person said no, so nothing else was asked.
     assert_eq!(asked_models(&claude), ["sonnet"]);
+}
+
+/// Tools that did the job \"open steam\" before, in two calls. `alone`: nobody has to look at it
+/// again. `stops`: the second call finds something else than before.
+#[derive(Debug, Default)]
+struct Again {
+    alone: bool,
+    stops: bool,
+    did: Mutex<Vec<String>>,
+    remembered: Mutex<Vec<(String, bool)>>,
+    forgot: Mutex<Vec<String>>,
+}
+
+impl Toolbox for Again {
+    fn tools(&self) -> Vec<ToolSpec> {
+        Vec::new()
+    }
+
+    fn refuses(&self, _: &str, input: &serde_json::Value) -> Option<String> {
+        // Nothing can be sent before the app is open.
+        let early = self.did.lock().unwrap().is_empty();
+        let sends = input["steps"][0].as_str()?.contains("Send");
+        (sends && early).then(|| "begin with open".into())
+    }
+
+    fn wants(&self, _: &str, input: &serde_json::Value) -> Vec<Right> {
+        let asks = input["steps"][0]
+            .as_str()
+            .is_some_and(|step| step.contains("No"));
+        let right = Right {
+            key: "web:once:x".into(),
+            says: "press No".into(),
+        };
+        asks.then_some(right).into_iter().collect()
+    }
+
+    fn done_before(&self, asked: &str, front: Option<&str>) -> Option<DoneBefore> {
+        if let Some(app) = front.filter(|_| asked == "scroll down") {
+            return Some(DoneBefore {
+                asked: String::new(),
+                calls: vec![json!({ "steps": [format!("in \"{app}\"")], "exact": true })],
+                alone: true,
+            });
+        }
+        let call = |step: &str| json!({ "steps": [step], "exact": true });
+        asked.starts_with("open steam").then(|| DoneBefore {
+            asked: "open steam".into(),
+            calls: vec![call("open \"Steam\""), call("press \"Send\"")],
+            alone: self.alone,
+        })
+    }
+
+    fn remember(&self, asked: &str, here: bool) {
+        self.remembered.lock().unwrap().push((asked.into(), here));
+    }
+
+    fn forget_job(&self, asked: &str) {
+        self.forgot.lock().unwrap().push(asked.into());
+    }
+
+    fn call<'a>(
+        &'a self,
+        name: &'a str,
+        input: serde_json::Value,
+    ) -> Pin<Box<dyn Future<Output = ToolAnswer> + Send + 'a>> {
+        assert_eq!(name, "do_steps");
+        let step = input["steps"][0].as_str().unwrap().to_string();
+        let sends = step.contains("Send");
+        self.did.lock().unwrap().push(step);
+        Box::pin(async move {
+            match sends && self.stops {
+                true => Err("Stopped at step 1, `press \"Send\"`: nothing here is called \"Send\".\nThe window".into()),
+                false if sends => Ok("1. Pressed \"Send\".\nThe window".into()),
+                false => Ok("1. Opened Steam.\nThe window".into()),
+            }
+        })
+    }
+}
+
+fn again(folder: &Path, text: &str, tools: &Arc<Again>) -> ChatMessage {
+    ChatMessage {
+        toolbox: Some(tools.clone()),
+        ..message(folder, text)
+    }
+}
+
+fn texts(updates: &[ChatUpdate]) -> String {
+    let texts = updates.iter().filter_map(|update| match update {
+        ChatUpdate::Text { text } => Some(text.as_str()),
+        _ => None,
+    });
+    texts.collect()
+}
+
+#[tokio::test]
+async fn a_quick_command_is_done_and_not_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let (chat, claude, tools) = (Chat::default(), Fake::default(), Arc::<Again>::default());
+    let said = |text: &str| ChatMessage {
+        front: Some("notepad".into()),
+        ..again(dir.path(), text, &tools)
+    };
+    let updates = turn(&chat, &claude, said("scroll down"), NO).await;
+    assert!(claude.requests.lock().unwrap().is_empty());
+    assert_eq!(*tools.did.lock().unwrap(), ["in \"notepad\""]);
+    assert!(texts(&updates).starts_with("Done, without asking a model:"));
+    assert!(tools.remembered.lock().unwrap().is_empty());
+
+    // For all else the model learns where they were.
+    turn(&chat, &claude, said("what does this mean?"), NO).await;
+    let asked = claude.requests.lock().unwrap()[0].message.clone();
+    assert!(asked.contains("while `notepad` was in front"), "{asked}");
+}
+
+#[tokio::test]
+async fn a_job_that_is_known_to_work_needs_no_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let kept = tempfile::tempdir().unwrap();
+    let (chat, claude) = (Chat::keeping(kept.path()), Fake::default());
+    let tools = Arc::new(Again {
+        alone: true,
+        ..Again::default()
+    });
+    let say = |text: &str| again(dir.path(), text, &tools);
+
+    // As the first message of a chat.
+    let updates = turn(&chat, &claude, say("open steam"), NO).await;
+    assert!(claude.requests.lock().unwrap().is_empty());
+    let said = texts(&updates);
+    assert!(
+        said.contains("1. Opened Steam.\n2. Pressed \"Send\"."),
+        "{said}"
+    );
+    assert!(!said.contains("The window"), "{said}");
+    assert_eq!(done(&updates), (0.0, None, false));
+    let ok = updates
+        .iter()
+        .filter(|u| matches!(u, ChatUpdate::ToolDone { ok: true, .. }));
+    assert_eq!(ok.count(), 2);
+    let named = updates.iter().find_map(|u| match u {
+        ChatUpdate::Session { id, chat } => Some((id.clone(), chat.clone())),
+        _ => None,
+    });
+    let (id, name) = named.unwrap();
+    assert!(id.is_empty() && !name.is_empty());
+    assert_eq!(
+        *tools.remembered.lock().unwrap(),
+        [("open steam".to_string(), false)]
+    );
+
+    // The model that comes next knows of it, also when the window comes back to the chat.
+    let resume = |id: &str| {
+        Some(Earlier {
+            id: id.into(),
+            chat: name.clone(),
+            spent: 0.0,
+        })
+    };
+    let later = ChatMessage {
+        resume: resume(""),
+        ..say("hi")
+    };
+    let chat = Chat::keeping(kept.path());
+    turn(&chat, &claude, later, NO).await;
+    let last = || claude.requests.lock().unwrap().last().unwrap().clone();
+    assert!(
+        last().message.contains("open steam") && last().message.contains("Opened Steam"),
+        "{}",
+        last().message
+    );
+    let Session::New(id) = last().session else {
+        panic!()
+    };
+
+    // So does one that is in the middle of a conversation, and is told once.
+    let next = |text: &str| ChatMessage {
+        resume: resume(&id),
+        ..say(text)
+    };
+    turn(&chat, &claude, next("open steam"), NO).await;
+    assert_eq!(claude.requests.lock().unwrap().len(), 1);
+    turn(&chat, &claude, next("thanks"), NO).await;
+    assert_eq!(last().session, Session::Resume(id.clone()));
+    assert!(
+        last().message.contains("open steam") && last().message.contains("Opened Steam"),
+        "{}",
+        last().message
+    );
+    turn(&chat, &claude, next("bye"), NO).await;
+    assert!(!last().message.contains("Opened Steam"));
+}
+
+#[tokio::test]
+async fn a_model_looks_at_a_job_that_is_not_known_to_work_yet() {
+    let dir = tempfile::tempdir().unwrap();
+    for stops in [false, true] {
+        let (chat, claude) = (Chat::default(), Fake::default());
+        // One that does not get to its end needs a model, however often it did.
+        let tools = Arc::new(Again {
+            alone: stops,
+            stops,
+            ..Again::default()
+        });
+        let updates = turn(&chat, &claude, again(dir.path(), "open steam", &tools), NO).await;
+        let requests = claude.requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        let told = &requests[0].message;
+        assert!(
+            told.contains("1. Opened Steam.") && told.contains("The window"),
+            "{told}"
+        );
+        assert!(told.ends_with("open steam"), "{told}");
+        assert_eq!(told.contains("press \"Send\"\n"), stops, "{told}");
+        assert_eq!(told.contains("did not get to its end"), stops, "{told}");
+        assert!(!told.contains("Done so far"), "{told}");
+        assert_eq!(texts(&updates), "hello");
+        assert_eq!(tools.did.lock().unwrap().len(), 2);
+        assert_eq!(tools.remembered.lock().unwrap().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn only_what_was_done_with_steps_alone_is_remembered() {
+    let dir = tempfile::tempdir().unwrap();
+    for (text, model, kept) in [
+        ("steps:press \"A\"", "haiku", Some(false)),
+        ("steps:press \"A\"", "ollama:llama3", Some(true)),
+        ("visit:https://example.org", "haiku", Some(false)),
+        ("run:dir", "haiku", None),
+        ("flow:Report", "haiku", None),
+        ("fail", "haiku", None),
+        ("hang", "haiku", None),
+        ("unsure", "haiku", None),
+        ("steps:press \"No\"", "haiku", None),
+    ] {
+        let (chat, claude) = (Chat::default(), Fake::default());
+        let tools = Arc::new(Again::default());
+        let message = ChatMessage {
+            model: Some(model.into()),
+            ..again(dir.path(), text, &tools)
+        };
+        let yes = !text.contains("No");
+        turn(&chat, &claude, message, (yes, false)).await;
+        let kept: Vec<_> = kept
+            .map(|here| (text.to_string(), here))
+            .into_iter()
+            .collect();
+        assert_eq!(*tools.remembered.lock().unwrap(), kept, "{text}");
+    }
+    // Where a plan is wanted nothing is done, and with a yes to nothing it was not this.
+    let (chat, claude) = (Chat::default(), Fake::default());
+    let tools = Arc::new(Again {
+        alone: true,
+        ..Again::default()
+    });
+    let plan = ChatMessage {
+        mode: ChatMode::Plan,
+        ..again(dir.path(), "open steam", &tools)
+    };
+    turn(&chat, &claude, plan, NO).await;
+    assert!(tools.did.lock().unwrap().is_empty() && tools.remembered.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_known_job_that_is_stopped_is_forgotten() {
+    let dir = tempfile::tempdir().unwrap();
+    let (chat, claude) = (Chat::default(), Fake::default());
+    let tools = Arc::new(Again {
+        alone: true,
+        ..Again::default()
+    });
+    let mut seen = Vec::new();
+    let send = chat.send(again(dir.path(), "open steam", &tools), &claude, |update| {
+        if matches!(update, ChatUpdate::Tool { .. }) {
+            chat.stop();
+        }
+        seen.push(update);
+    });
+    send.await.unwrap();
+    assert!(done(&seen).2 && claude.requests.lock().unwrap().is_empty());
+    assert_eq!(*tools.forgot.lock().unwrap(), ["open steam"]);
+    assert!(tools.remembered.lock().unwrap().is_empty());
 }
 
 /// Flow tools with a flow still going.

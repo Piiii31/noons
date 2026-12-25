@@ -17,20 +17,26 @@ struct Roles {
     cheap: String,
 }
 
+fn given(model: &Option<String>) -> Option<String> {
+    model.clone().filter(|name| !name.trim().is_empty())
+}
+
+/// The person's small model.
+pub(crate) fn cheap_model(settings: &Settings) -> String {
+    // Without a model chosen for small jobs, someone who does not use Claude is not sent to it.
+    let own = |name: &String| split_model(Some(name)).provider != Provider::Claude;
+    given(&settings.reading_model)
+        .or_else(|| given(&settings.default_model).filter(own))
+        .unwrap_or_else(|| SMALLEST.into())
+}
+
 /// Puts the person's own models where the flow asks for a role. Done just before a run: what
 /// is saved and shared keeps the roles.
 pub fn fill_roles(flow: &mut Flow, settings: &Settings) {
-    let given = |model: &Option<String>| model.clone().filter(|name| !name.trim().is_empty());
-    let strong = given(&settings.default_model);
-    // Without a model chosen for small jobs, someone who does not use Claude is not sent to it.
-    let cheap = given(&settings.reading_model)
-        .or_else(|| {
-            strong
-                .clone()
-                .filter(|name| split_model(Some(name)).provider != Provider::Claude)
-        })
-        .unwrap_or_else(|| SMALLEST.into());
-    let roles = Roles { strong, cheap };
+    let roles = Roles {
+        strong: given(&settings.default_model),
+        cheap: cheap_model(settings),
+    };
     fill(&mut flow.graph.nodes, &roles);
     // A step that starts flows runs them as the file keeps them.
     for worker in flow.flows.values_mut() {
@@ -62,6 +68,10 @@ fn all_here(nodes: &[Node], here: &impl Fn(&Option<String>) -> bool) -> bool {
                     .as_ref()
                     .is_none_or(|f| f.model.is_none() || here(&f.model))
         }
+        NodeKind::Do(job) => {
+            let after = job.on_fail.as_ref();
+            after.is_none_or(|f| f.model.is_none() || here(&f.model))
+        }
         NodeKind::Split(split) => here(&split.model),
         NodeKind::Merge(merge) => here(&merge.model),
         // A judge left unnamed is a Claude model.
@@ -91,6 +101,11 @@ fn fill(nodes: &mut [Node], roles: &Roles) {
             NodeKind::Agent(agent) => {
                 set(&mut agent.model, roles);
                 if let Some(on_fail) = &mut agent.on_fail {
+                    set(&mut on_fail.model, roles);
+                }
+            }
+            NodeKind::Do(job) => {
+                if let Some(on_fail) = &mut job.on_fail {
                     set(&mut on_fail.model, roles);
                 }
             }

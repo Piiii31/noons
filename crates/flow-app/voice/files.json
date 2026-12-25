@@ -1,0 +1,41 @@
+{
+  "engine": {
+    "windows-x86_64": [
+      "https://github.com/microsoft/onnxruntime/releases/download/v1.24.4/onnxruntime-win-x64-1.24.4.zip",
+      74442783,
+      "d2319fddfb6ea4db99ccc4b60c85c517bcd855721f5daa6a06d40d7cb2ee2357"
+    ],
+    "linux-x86_64": [
+      "https://github.com/microsoft/onnxruntime/releases/download/v1.24.4/onnxruntime-linux-x64-1.24.4.tgz",
+      8155822,
+      "3a211fbea252c1e66290658f1b735b772056149f28321e71c308942cdb54b747"
+    ],
+    "macos-aarch64": [
+      "https://github.com/microsoft/onnxruntime/releases/download/v1.24.4/onnxruntime-osx-arm64-1.24.4.tgz",
+      30937282,
+      "93787795f47e1eee369182e43ed51b9e5da0878ab0346aecf4258979b8bba989"
+    ]
+  },
+  "model": [
+    [
+      "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/14bad591109f9512ad41f964d38c55b3c5d4a67e/nemo128.onnx",
+      138778,
+      "52a876971ab68a567d3654ae5790234601146ca2808381204e00fdc5b99a3c07"
+    ],
+    [
+      "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/14bad591109f9512ad41f964d38c55b3c5d4a67e/vocab.txt",
+      93939,
+      "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d"
+    ],
+    [
+      "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/14bad591109f9512ad41f964d38c55b3c5d4a67e/decoder_joint-model.int8.onnx",
+      23543873,
+      "4a4a463225c6fb65618ce2d26b4a38e825a372a170b7dcbc1cd23a3e6d6dc5b0"
+    ],
+    [
+      "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/14bad591109f9512ad41f964d38c55b3c5d4a67e/encoder-model.int8.onnx",
+      636386400,
+      "9aae7296cc0207f48dab8f983a8a359ec21cf7bdc224d0e70af1a817681cc441"
+    ]
+  ]
+}

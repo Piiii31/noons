@@ -490,17 +490,42 @@ fn tool_choice_only_is_not_an_openrouter_chat_model() {
 }
 
 #[test]
-fn codex_quota_reads_both_windows_without_inference() {
-    let data = concat!(
-        "{\"id\":1,\"result\":{}}\n",
-        r#"{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":10},"secondary":{"usedPercent":100,"resetsAt":2000000000}}}}"#
-    );
-    let mut out = Vec::new();
-    assert_eq!(
-        flow_agent::probe::codex_quota(data.as_bytes(), &mut out).unwrap(),
-        Some(2_000_000_000)
-    );
-    let sent = String::from_utf8(out).unwrap();
+fn codex_says_how_much_of_its_limits_is_used_without_asking_a_model() {
+    let ask = |more: &str, credits: &str| {
+        let data = format!(
+            "{{\"id\":1,\"result\":{{}}}}\n{{\"id\":2,\"result\":{{{more}\"rateLimits\":{{{credits}\
+             \"primary\":{{\"usedPercent\":10,\"windowDurationMins\":300,\"resetsAt\":1900000000}},\
+             \"secondary\":{{\"usedPercent\":100,\"windowDurationMins\":10080,\"resetsAt\":2000000000}}}}}}}}"
+        );
+        let mut out = Vec::new();
+        let usage = flow_agent::probe::codex_usage(data.as_bytes(), &mut out).unwrap();
+        (usage, String::from_utf8(out).unwrap())
+    };
+    let (usage, sent) = ask("", "");
+    let said: Vec<_> = usage.limits.iter().map(|l| (l.minutes, l.used)).collect();
+    assert_eq!(said, [(300, 10.0), (10_080, 100.0)]);
+    assert_eq!(usage.full_until, Some(2_000_000_000));
     assert!(sent.contains("account/rateLimits/read"));
     assert!(!sent.contains("turn/start"));
+    // At 100 % it can still answer, which it says apart.
+    let (usage, _) = ask("\"ordinaryUsageAllowed\":true,", "");
+    assert_eq!(usage.full_until, None);
+    let no = "\"ordinaryUsageAllowed\":false,";
+    assert_eq!(ask(no, "").0.full_until, Some(2_000_000_000));
+    // Credits go on where the limits end.
+    let credits = "\"credits\":{\"hasCredits\":true},";
+    assert_eq!(ask(no, credits).0.full_until, None);
+}
+
+#[test]
+fn a_codex_account_that_pays_by_use_is_told_from_one_that_is_signed_out() {
+    let ask = |account: &str| {
+        let data = format!(
+            "{{\"id\":1,\"result\":{{}}}}\n{{\"id\":2,\"error\":{{\"message\":\"not for you\"}}}}\n\
+             {{\"id\":3,\"result\":{{\"account\":{account},\"requiresOpenaiAuth\":true}}}}"
+        );
+        flow_agent::probe::codex_usage(data.as_bytes(), Vec::new())
+    };
+    assert_eq!(ask("{\"type\":\"apiKey\"}"), Ok(Default::default()));
+    assert!(ask("null").unwrap_err().contains("not for you"));
 }

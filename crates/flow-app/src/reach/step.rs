@@ -1,22 +1,25 @@
 //! The browser and app tools of the steps of a run. The flow file says that its steps may browse,
 //! or in which apps they may work, and the person allowed that when they started it. So a step asks
-//! only about an address that nobody wrote and no page or search showed, about each site it clicks
-//! and types on, and about what sends, buys, deletes or the like. With nobody there to ask, the
+//! only about what is final: it sends, buys, deletes or the like. With nobody there to ask, the
 //! answer is no.
 
-use std::collections::BTreeMap;
 use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use flow_core::{refs, render, to_markdown, Flow, NodeKind, Ref};
+use flow_core::Flow;
 use flow_runner::{
-    Approver, Checkpoint, Right, RunOptions, StepOf, StepTools, ToolAnswer, ToolSpec, Toolbox,
+    Approver, Checkpoint, Fill, RunOptions, StepOf, StepTools, Tell, ToolAnswer, ToolSpec, Toolbox,
 };
 use serde_json::{json, Value};
 
-use super::{desktop, Reach, DOES, OPEN_RIGHT};
+use super::research::{RESEARCH, SEARCHES};
+use super::steps::{filled, read_page, searched, STEPS};
+use super::{desktop, Reach, DOES, LISTEN_RIGHT};
+
+/// Between two looks at which line is being done.
+const TELLS: std::time::Duration = std::time::Duration::from_millis(200);
 
 /// The sites a flow may open pages of: none in the list means any. `None` for a flow that does
 /// not open pages with Noon's browser.
@@ -72,19 +75,18 @@ pub fn with_reach(
         return options;
     }
     let reach = Reach::new(data.into()).only(sites, apps.unwrap_or_default());
-    options.own = Some(step_tools(Arc::new(reach), flow, &options, run, ask));
+    options.own = Some(step_tools(Arc::new(reach), &options, run, ask));
     options
 }
 
 /// The same with what is given, for tests.
 pub fn step_tools(
     reach: Arc<Reach>,
-    flow: &Flow,
     options: &RunOptions,
     run: &str,
     ask: Option<Approver>,
 ) -> StepTools {
-    reach.begins(run, &written(flow, options), &options.workdir);
+    reach.begins(run, &options.workdir);
     StepTools {
         can: reach.can(),
         give: Arc::new(move |step: StepOf| {
@@ -95,62 +97,9 @@ pub fn step_tools(
                 model: step.model.map(String::from),
                 ask: ask.clone(),
                 asking: Default::default(),
-                last: Mutex::default(),
             })
         }),
     }
-}
-
-/// What people wrote of a run: the flow itself, and its prompts with the inputs filled in. What
-/// steps answered is not in it, since a page can put words into an answer.
-fn written(flow: &Flow, options: &RunOptions) -> String {
-    let mut inputs = options.inputs.clone();
-    for (name, spec) in &flow.meta.inputs {
-        if let Some(default) = &spec.default {
-            inputs.entry(name.clone()).or_insert(default.clone());
-        }
-    }
-    let mut text = to_markdown(flow).unwrap_or_default();
-    for value in inputs.values() {
-        text.push('\n');
-        text.push_str(value);
-    }
-    // An address holds the words of an input as a%20b, or as a+b.
-    let coded = |space: &str| {
-        let of = |(name, value): (&String, &String)| {
-            let value = skill_hub::encode(value.trim(), "");
-            (name.clone(), value.replace("%20", space))
-        };
-        inputs.iter().map(of).collect::<BTreeMap<_, _>>()
-    };
-    let ways = [coded("%20"), coded("+"), inputs.clone()];
-    let mut graphs = vec![&flow.graph];
-    while let Some(graph) = graphs.pop() {
-        for node in &graph.nodes {
-            match &node.kind {
-                NodeKind::Agent(agent) => {
-                    // An answer is a gap here, so an address that holds one stays unknown.
-                    let gaps: BTreeMap<String, String> = refs(&agent.prompt)
-                        .into_iter()
-                        .filter_map(|one| match one {
-                            Ref::Output(node) | Ref::Feedback(node) => Some((node, " ".into())),
-                            Ref::Input(_) => None,
-                        })
-                        .collect();
-                    for inputs in &ways {
-                        if let Ok(prompt) = render(&agent.prompt, inputs, &gaps, &gaps) {
-                            text.push('\n');
-                            text.push_str(&prompt);
-                        }
-                    }
-                }
-                NodeKind::Loop(l) => graphs.push(&l.body),
-                NodeKind::Flow(f) => graphs.push(&f.body),
-                _ => {}
-            }
-        }
-    }
-    text
 }
 
 struct Reaching {
@@ -162,8 +111,6 @@ struct Reaching {
     ask: Option<Approver>,
     /// The window holds one question of a step at a time.
     asking: tokio::sync::Mutex<()>,
-    /// The page this step opened last: steps beside it open pages of their own.
-    last: Mutex<Option<String>>,
 }
 
 impl std::fmt::Debug for Reaching {
@@ -179,55 +126,63 @@ impl Drop for Reaching {
 }
 
 impl Reaching {
-    fn last(&self) -> std::sync::MutexGuard<'_, Option<String>> {
-        self.last.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    /// Asks about what the yes at the start does not cover, and gives all that is allowed then.
-    async fn allowed(&self, name: &str, input: &Value) -> Result<Vec<Right>, String> {
-        let wanted = || {
-            let model = self.model.as_deref();
-            let all = self.reach.wants(&self.step, model, name, input);
-            let mut missing = all.clone();
-            missing.retain(|right| !self.reach.covers(&right.key));
-            (all, missing)
+    /// Asks the person about what is final. Says whether they were asked, once it is allowed.
+    async fn allowed(&self, name: &str, input: &Value) -> Result<bool, String> {
+        let wants = || {
+            let mut wants = self.reach.wants(&self.step, name, input);
+            // Who started the flow let it work in apps, which goes with that.
+            wants.retain(|right| self.ask.is_some() || right.key != LISTEN_RIGHT);
+            wants
         };
-        let (all, missing) = wanted();
-        if missing.is_empty() {
-            return Ok(all);
+        if wants().is_empty() {
+            return Ok(false);
         }
         let _one = self.asking.lock().await;
-        // It may have been allowed while another question was waiting.
-        let (all, wants) = wanted();
+        // The page may have changed while another question was waiting.
+        let wants = wants();
         if wants.is_empty() {
-            return Ok(all);
+            return Ok(false);
         }
-        let says: Vec<&str> = wants.iter().map(|right| right.says.as_str()).collect();
-        let yes = match &self.ask {
-            None => false,
-            Some(ask) => ask
-                .ask(Checkpoint {
-                    node: self.step.clone(),
-                    message: format!(
-                        "The step \"{}\" wants to {}.",
-                        self.step,
-                        says.join(", and to ")
-                    ),
-                    input: String::new(),
-                    plan: false,
-                    reconciliation: false,
-                    question: true,
-                })
-                .await
-                .is_some(),
+        let Some(ask) = &self.ask else {
+            return Err("Nobody is there to allow this, so it was not done.".into());
         };
-        let page = !DOES.contains(&name) && wants.iter().any(|r| r.key.starts_with(OPEN_RIGHT));
-        match (yes, &self.ask) {
-            (true, _) => Ok(all),
-            (false, Some(_)) if !page => Err("The person did not allow this, so it was not done.".into()),
-            (false, None) if !page => Err("Nobody is there to allow this, so it was not done.".into()),
-            (false, Some(_)) => Err("The person did not allow this address. It was not opened. Use one a search or a page showed.".into()),
-            (false, None) => Err("Nobody is there to allow an address that no search or page showed, so it was not opened. Use one that was shown.".into()),
+        let says: Vec<&str> = wants.iter().map(|right| right.says.as_str()).collect();
+        let message = format!(
+            "The step \"{}\" wants to {}.",
+            self.step,
+            says.join(", and to ")
+        );
+        let yes = ask.ask(Checkpoint {
+            node: self.step.clone(),
+            message,
+            input: String::new(),
+            plan: false,
+            reconciliation: false,
+            question: true,
+        });
+        match yes.await {
+            Some(_) => Ok(true),
+            None => Err("The person did not allow this, so it was not done.".into()),
+        }
+    }
+}
+
+impl Reaching {
+    /// Calls a tool, and says meanwhile which line it does.
+    async fn calls(&self, name: &str, input: Value, tell: Tell<'_>) -> ToolAnswer {
+        let mut call = self.call(name, input);
+        let mut before = String::new();
+        loop {
+            match tokio::time::timeout(TELLS, &mut call).await {
+                Ok(answer) => return answer,
+                Err(_) => {
+                    let now = self.reach.went(&self.step).doing;
+                    if now != before {
+                        tell(&now);
+                        before = now;
+                    }
+                }
+            }
         }
     }
 }
@@ -239,20 +194,60 @@ impl Toolbox for Reaching {
         tools
     }
 
+    fn job<'a>(
+        &'a self,
+        lines: &'a [String],
+        fill: Fill<'a>,
+        tell: Tell<'a>,
+    ) -> Pin<Box<dyn Future<Output = ToolAnswer> + Send + 'a>> {
+        Box::pin(async move {
+            let lines = lines.iter().map(|line| filled(line, fill));
+            let lines: Vec<String> = lines.collect::<Result<_, _>>()?;
+            let (mut gave, mut said) = (Vec::new(), Vec::new());
+            let mut rest = &lines[..];
+            while let Some(line) = rest.first() {
+                let searches: Vec<String> = rest.iter().map_while(|line| searched(line)).collect();
+                let done = if !searches.is_empty() {
+                    let searches = &searches[..searches.len().min(SEARCHES)];
+                    tell(&searches.join(", "));
+                    let input = json!({ "question": searches.join(", "), "searches": searches });
+                    gave.push(self.call(RESEARCH, input).await?);
+                    searches.len()
+                } else if let Some(url) = read_page(line) {
+                    tell(line);
+                    let input = json!({ "url": url, "whole": true });
+                    gave.push(self.call("browser_navigate", input).await?);
+                    1
+                } else {
+                    let other =
+                        |line: &&String| searched(line).is_none() && read_page(line).is_none();
+                    let steps: Vec<&String> = rest.iter().take_while(other).collect();
+                    let input = json!({ "steps": steps, "alone": true });
+                    self.reach.forget_went(&self.step);
+                    let answer = self.calls(STEPS, input, tell).await;
+                    let went = self.reach.went(&self.step);
+                    gave.extend(went.gave);
+                    let answer = answer?;
+                    let done = went.next.unwrap_or(steps.len());
+                    if done == 0 {
+                        return Err(answer);
+                    }
+                    said.push(answer);
+                    done
+                };
+                rest = &rest[done..];
+            }
+            let all = if gave.is_empty() { said } else { gave };
+            Ok(all.join("\n\n"))
+        })
+    }
+
     fn call<'a>(
         &'a self,
         name: &'a str,
-        mut input: Value,
+        input: Value,
     ) -> Pin<Box<dyn Future<Output = ToolAnswer> + Send + 'a>> {
         Box::pin(async move {
-            if name == "browser_extract" && input["url"].as_str().is_none_or(str::is_empty) {
-                let last = self.last().clone();
-                let last = last.ok_or("this step has opened no page yet: use browser_navigate")?;
-                match input.as_object_mut() {
-                    Some(input) => input.insert("url".into(), json!(last)),
-                    None => return Err("give what to read as an object".into()),
-                };
-            }
             if self.looks && DOES.contains(&name) {
                 return Err(
                     "this step only plans, so it does nothing in an app or on a page".into(),
@@ -264,11 +259,7 @@ impl Toolbox for Reaching {
             let asked = self.allowed(name, &input).await?;
             let model = self.model.as_deref();
             let call = self.reach.call(&self.step, model, name, &input, asked);
-            let answer = call.await;
-            if name == "browser_navigate" && answer.is_ok() {
-                *self.last() = Some(super::url_of(&input));
-            }
-            answer
+            call.await
         })
     }
 }
@@ -306,20 +297,5 @@ mod tests {
             apps(&["Desktop(Notepad.exe)", "Desktop", "Desktop(--mode)"]),
             Some(vec!["notepad".into()])
         );
-    }
-
-    #[test]
-    fn an_address_with_the_words_of_an_input_in_it_is_known() {
-        let file = "---\nflowagent: 1\nname: find\npermissions: [Browse]\ninputs:\n  words: {type: text}\n---\n\n```flow\nnodes:\n  - id: look\n    type: agent\n    prompt: \"Open https://videos.example/results?q={{inputs.words}} and read it.\"\nedges: []\n```\n";
-        let flow = flow_core::parse(file).unwrap();
-        let options = RunOptions {
-            inputs: [("words".into(), "river stones & moss".into())].into(),
-            ..RunOptions::default()
-        };
-        let known = super::super::addresses(&written(&flow, &options));
-        for words in ["river%20stones%20%26%20moss", "river+stones+%26+moss"] {
-            let page = format!("https://videos.example/results?q={words}");
-            assert!(known.contains(&page), "{page}: {known:?}");
-        }
     }
 }

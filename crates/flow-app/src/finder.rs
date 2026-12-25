@@ -20,7 +20,6 @@ use skill_hub::{
 use tokio::sync::mpsc::unbounded_channel;
 use tokio::time::Instant;
 
-use crate::builtin::guidance;
 use crate::create::Need;
 use crate::document::pin_skills;
 use crate::hub::project_skills;
@@ -29,6 +28,8 @@ use crate::skills::about;
 use crate::store::install_reviewed;
 
 /// Searching costs GitHub requests, which are few without a token.
+/// How a skill is judged.
+const JUDGE_SKILL: &str = include_str!("../builtin/judge-skill.md");
 const MOST_NEEDS: usize = 5;
 const MOST_REPOS: usize = 10;
 const MOST_HITS: usize = 3;
@@ -396,7 +397,7 @@ fn asked_of(steps: &[(String, String)], batch: &[Queued]) -> String {
          its quality (good or weak), why in one short sentence for a person who does not \
          program, and warnings, an empty list when there are none.\n\nSteps:\n{listed_steps}\n\
          Skills found:\n{listed_skills}",
-        guidance("judge-skill")
+        JUDGE_SKILL.trim()
     )
 }
 

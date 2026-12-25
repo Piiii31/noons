@@ -1,13 +1,14 @@
 import { useContext, useState, type ReactNode } from "react";
 import { references, type Path } from "../flow/graph";
-import { groupState, groupTools, type Group } from "../flow/permissions";
+import { appsOf, groupState, groupTools, type Group } from "../flow/permissions";
 import { aboutStep, modelName } from "../flow/labels";
+import { lacking } from "../flow/doing";
 import { effortsFor, supportsAuto } from "../flow/models";
 import { OUTPUT_CHOICES } from "../flow/output";
 import { moreSummary, withModel } from "../flow/step";
 import { onlyAnswers } from "../flow/wire";
 import type { NodeRun } from "../flow/runState";
-import type { AgentNode, DebateNode, Flow, FlowNode, McpServer, Participant, StepMode } from "../flow/types";
+import type { AgentNode, DebateNode, DoNode, Flow, FlowNode, McpServer, Participant, StepMode } from "../flow/types";
 import { ConnectorDialog } from "./ConnectorDialog";
 import { Developer } from "./developer";
 import { Extras, type SkillChoice } from "./Extras";
@@ -47,6 +48,8 @@ interface Props {
   onEnter: () => void;
   /** What steps may do belongs to the flow, so it is set for every step at once. */
   onAllow: (group: Group, on: boolean) => void;
+  /** The same for one tool, such as `Desktop(notepad)`. */
+  onAllowTool: (tool: string) => void;
   /** How this step stands in the run on screen, once it has begun there. */
   ran?: { node: NodeRun; waiting: boolean; live: boolean };
 }
@@ -131,6 +134,17 @@ export function NodeSettings(props: Props) {
           onPatch={onPatch}
           onNewConnector={() => setConnectorFor("step")}
           onFindSkill={props.onFindSkill}
+        />
+      )}
+
+      {node.type === "do" && (
+        <DoSettings
+          node={node}
+          pieces={pieces}
+          tools={props.flow.meta.permissions ?? []}
+          kept={Object.keys(props.flow.flows ?? {})}
+          onAllowTool={props.onAllowTool}
+          onPatch={onPatch}
         />
       )}
 
@@ -447,11 +461,11 @@ function AgentSettings(props: {
           onChange={(on) => props.onAllow("web", on)}
         />
         <Switch
-          label="Open full pages"
+          label="Use websites"
           hint={
             browse === "limited"
               ? `Limited to ${groupTools(props.tools, "browse").join(", ")}.`
-              : "Read whole pages with a browser of Noon’s own, and keep a copy of each as a source. Counts for every step."
+              : "Read pages, press and type with a browser of Noon’s own. Counts for every step."
           }
           checked={browse !== "off"}
           onChange={(on) => props.onAllow("browse", on)}
@@ -544,14 +558,71 @@ function AgentSettings(props: {
   );
 }
 
+/** What Noon does by itself, one line for each thing. */
+function DoSettings(props: {
+  node: DoNode;
+  pieces: string[];
+  tools: string[];
+  kept: string[];
+  onAllowTool: (tool: string) => void;
+  onPatch: (patch: Record<string, unknown>) => void;
+}) {
+  const { node, onPatch } = props;
+  return (
+    <>
+      <PromptField
+        label="What should Noon do?"
+        rows={8}
+        value={node.steps.join("\n")}
+        references={props.pieces}
+        hint="One thing on each line, by the names you see on the screen. It costs nothing, and does the same each time. What it reads or collects goes to the next step."
+        onChange={(text) => onPatch({ steps: text.split("\n") })}
+      />
+      {lacking(node.steps, props.tools).map((tool) => {
+        const [app] = appsOf([tool]);
+        return (
+          <p key={tool} className="hint mt-2">
+            {app ? `This flow may not work in ${app} yet.` : "This flow may not use websites yet."}{" "}
+            <button type="button" className="link" onClick={() => props.onAllowTool(tool)}>
+              {app ? `Allow ${app}` : "Allow websites"}
+            </button>
+          </p>
+        );
+      })}
+      <details className="more mt-3">
+        <summary>What a line can say</summary>
+        <ul className="lines-help">
+          {LINES.map(([line, does]) => (
+            <li key={line}>
+              <code>{line}</code> <span className="hint">{does}</span>
+            </li>
+          ))}
+        </ul>
+      </details>
+      <More node={node}>
+        <Failing node={node} kept={props.kept} onPatch={onPatch} />
+      </More>
+    </>
+  );
+}
+
+const LINES: [string, string][] = [
+  ['search "used bikes Tunis price"', "Looks it up and reads the best pages"],
+  ["read https://example.com", "All the text of a page"],
+  ["open https://example.com", "A page in Noon’s own browser, to act on"],
+  ['open https://example.com in "chrome"', "A page in your own browser"],
+  ['open "Notepad"', "An app"],
+  ["collect", "Every entry of the largest list, to its end"],
+  ['read "Name"', "The text at that place"],
+  ['press "Name"', "A button or a link"],
+  ['type "text" in "Box"', "Replaces what the box holds"],
+  ['choose "entry" in "Box"', "Picks from a list"],
+  ["scroll down", "Or up"],
+];
+
 /** What must be so when a step is done, and what is done when it fails. */
 function Checks(props: { node: AgentNode; kept: string[]; onPatch: (patch: Record<string, unknown>) => void }) {
-  const { node, kept, onPatch } = props;
-  const failing = (part: NonNullable<AgentNode["on_fail"]>) => {
-    const next = { ...node.on_fail, ...part };
-    const any = Object.values(next).some((value) => value !== undefined);
-    onPatch({ on_fail: any ? next : undefined });
-  };
+  const { node, onPatch } = props;
   return (
     <>
       <Field
@@ -565,8 +636,30 @@ function Checks(props: { node: AgentNode; kept: string[]; onPatch: (patch: Recor
           onChange={(e) => onPatch({ check: e.target.value || undefined })}
         />
       </Field>
+      <Failing {...props} />
+    </>
+  );
+}
+
+/** What is done when a step fails. */
+function Failing(props: {
+  node: AgentNode | DoNode;
+  kept: string[];
+  onPatch: (patch: Record<string, unknown>) => void;
+}) {
+  const { node, kept, onPatch } = props;
+  const failing = (part: NonNullable<AgentNode["on_fail"]>) => {
+    const next = { ...node.on_fail, ...part };
+    const any = Object.values(next).some((value) => value !== undefined);
+    onPatch({ on_fail: any ? next : undefined });
+  };
+  return (
+    <>
       <span className="label">If it fails</span>
-      <Field label="Try again, times" hint="It is told what went wrong. 1 to 3; empty means not at all.">
+      <Field
+        label="Try again, times"
+        hint={`${node.type === "do" ? "All lines from the start." : "It is told what went wrong."} 1 to 3; empty means not at all.`}
+      >
         <NumberField
           label="Try again, times"
           value={node.on_fail?.retry}

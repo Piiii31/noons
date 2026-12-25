@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { askWords, chatReducer, didWords, EMPTY_CHAT, flowTool, type Chat, type ChatAction } from "./chat";
-import { canKeep, doingNow, isLive, runStateOf, type FlowJob, type JobStep } from "./jobs";
+import { askWords, chatReducer, didWords, EMPTY_CHAT, flowTool, waitsForPerson, type Chat, type ChatAction } from "./chat";
+import { canKeep, doingNow, isLive, runStateOf, type FlowJob, type JobAsk, type JobLimit, type JobStep } from "./jobs";
 import { conversationOf } from "./talks";
 
 const job = (patch: Partial<FlowJob> = {}): FlowJob => ({
@@ -55,6 +55,32 @@ describe("the cards of the flows a model started", () => {
     expect(isLive(job({ state: "failed" }))).toBe(false);
   });
 
+  it("makes the chat wait for the person while it asks, or stands at a limit", () => {
+    const waits = (patch: Partial<FlowJob>) => waitsForPerson(run([said, { type: "job", job: job(patch) }]));
+    const asks = [{ node: "send", message: "Send it?" } as JobAsk];
+    const at = (until: number | null) => [{ node: "send", reason: "limit", until } as JobLimit];
+    expect(waits({})).toBe(false);
+    expect(waits({ state: "paused", asks })).toBe(true);
+    expect(waits({ state: "paused", limits: at(null) })).toBe(true);
+    // The person said to wait for the limit, or stopped the flow.
+    expect(waits({ state: "paused", limits: at(99) })).toBe(false);
+    expect(waits({ state: "stopped", asks })).toBe(false);
+  });
+
+  it("stays in sight while it waits for the person, whichever chat is open", () => {
+    const asks = [{ node: "send", message: "Send it?" } as JobAsk];
+    const card = { type: "job" as const, job: job({ state: "paused", asks }) };
+    const running = { type: "job" as const, job: job() };
+    expect(run([said, running, { type: "cleared" }, card]).items).toEqual([card]);
+    expect(run([said, card, { type: "cleared" }]).items).toEqual([card]);
+    expect(run([said, card, { type: "cleared" }, said]).items[0]).toEqual(card);
+    const items = [{ type: "you" as const, text: "another one" }];
+    const conversation = { id: "c", session: "s", folder: "C:/work", items, cost: 0, used: 0, window: null };
+    expect(run([said, card, { type: "resumed", conversation }]).items).toEqual([...items, card]);
+    // Nobody said anything there, so it is no conversation to go back to.
+    expect(conversationOf(run([card]), 1)).toBeNull();
+  });
+
   it("is kept in a past conversation as a line, not as a live card", () => {
     const chat = run([said, { type: "update", update: { kind: "session", id: "s1", chat: "s1" } }, { type: "job", job: job({ state: "succeeded" }) }]);
     const kept = conversationOf(chat, 1);
@@ -72,7 +98,7 @@ describe("the tools for working with flows", () => {
 
   it("are told in plain words", () => {
     expect(askWords("mcp__noon__run_flow")).toBe("run a flow");
-    expect(askWords("mcp__noon__write_flow")).toBe("save a new flow");
+    expect(askWords("mcp__noon__write_flow")).toBe("save a flow");
     expect(didWords("mcp__noon__start_flow")).toBe("Started the flow");
     expect(didWords("mcp__github__create_issue")).toBe("Used github: create_issue");
   });

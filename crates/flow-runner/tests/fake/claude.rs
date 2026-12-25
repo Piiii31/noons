@@ -123,14 +123,78 @@ fn kept() {
     }
 }
 
-/// The two-way mode of a chat: the message is one line, and so is each answer.
+/// The two-way mode of a chat: the message is one line, and so is each answer. Like the real one,
+/// it takes the next message until its input is closed.
 fn chat() {
-    let message = read_line()["message"]["content"]
-        .as_str()
-        .unwrap_or_default()
-        .to_string();
-    line(json!({ "type": "system", "subtype": "init", "session_id": "s1" }));
-    let said = match message.as_str() {
+    let began = std::time::Instant::now();
+    let given = |flag: &str| std::env::args().skip_while(|arg| arg != flag).nth(1);
+    let mut mode = given("--permission-mode").unwrap_or_default();
+    let mut model = given("--model").unwrap_or_default();
+    let mut farewell = None;
+    for nth in 1.. {
+        let message = loop {
+            let next = read_line();
+            let request = &next["request"];
+            match request["subtype"].as_str() {
+                Some("set_permission_mode") => mode = request["mode"].as_str().unwrap().into(),
+                Some("set_model") if request["model"] == "gone" => {
+                    line(
+                        json!({ "type": "control_response", "response": { "subtype": "error",
+                        "request_id": next["request_id"], "error": "no such model" } }),
+                    );
+                    continue;
+                }
+                Some("set_model") => model = request["model"].as_str().unwrap().into(),
+                _ if next.is_null() => {
+                    if let Some(file) = farewell {
+                        std::fs::write(file, "ended by itself").unwrap();
+                    }
+                    return;
+                }
+                _ => {
+                    break next["message"]["content"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string()
+                }
+            }
+            replied(&next, json!({}));
+        };
+        // What comes before the person's own words, the app's notes, is not what it answers to.
+        let message = message.rsplit("\n\n---\n\n").next().unwrap_or_default();
+        line(json!({ "type": "system", "subtype": "init", "session_id": "s1" }));
+        match message.split_once(' ') {
+            // Which one this is, and what it was told.
+            None if message == "who" => {
+                let who = format!("{} {nth} {mode} {model}", std::process::id());
+                say(&who);
+                finish(&who, false);
+            }
+            None if message == "age" => {
+                let age = began.elapsed().as_millis().to_string();
+                say(&age);
+                finish(&age, false);
+            }
+            None if message == "fail" => finish("no", true),
+            None if message == "leave" => return finish("bye", false),
+            // Something it left running has ended, and it goes on by itself.
+            None if message == "later" => {
+                finish("ok", false);
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                line(json!({ "type": "system", "subtype": "init", "session_id": "s1" }));
+                say("the build has ended");
+            }
+            Some(("farewell", file)) => {
+                farewell = Some(file.to_string());
+                finish("ok", false);
+            }
+            _ => answered(message),
+        }
+    }
+}
+
+fn answered(message: &str) {
+    let said = match message {
         "write" => {
             let input = json!({ "file_path": "x.txt", "content": "hi" });
             line(json!({ "type": "assistant", "message": { "content": [
@@ -193,14 +257,25 @@ fn chat() {
         }
     };
     finish(&said, false);
-    // Like the real one, it ends when its input is closed.
-    let mut rest = String::new();
-    std::io::stdin().read_to_string(&mut rest).unwrap();
 }
 
 /// What it says about itself when a program starts it.
 fn about() {
     let asked = read_line();
+    if asked["message"]["content"] == "/usage" {
+        // With its commands off, the real one sends this to a model.
+        assert!(!std::env::args().any(|arg| arg == "--disable-slash-commands"));
+        line(json!({ "type": "system", "subtype": "init" }));
+        line(
+            json!({ "type": "assistant", "message": { "model": "<synthetic>", "content": [] },
+            "usage_report": { "rate_limits": { "limits": [
+                { "kind": "session", "percent": 71, "resets_at": "2026-12-23T18:10:00+00:00" },
+                { "kind": "weekly_all", "percent": 10, "resets_at": "2026-12-29T18:00:00+00:00" },
+                { "kind": "weekly_scoped", "percent": 100, "resets_at": null },
+            ] } } }),
+        );
+        return finish("", false);
+    }
     assert_eq!(asked["request"]["subtype"], "initialize");
     line(json!({ "type": "system", "subtype": "status" }));
     replied(
@@ -341,6 +416,13 @@ fn main() {
 
     if prompt.starts_with("stand-in helpers") && std::env::args().any(|arg| arg == "--agents") {
         return helpers(prompt.contains("slow"));
+    }
+    // It answers, and then takes its time to end.
+    if let Some(file) = prompt.strip_prefix("farewell ") {
+        finish("ok", false);
+        std::thread::sleep(std::time::Duration::from_millis(1200));
+        std::fs::write(file, "ended by itself").unwrap();
+        return;
     }
     if prompt == "sleep" {
         std::thread::sleep(std::time::Duration::from_secs(60));

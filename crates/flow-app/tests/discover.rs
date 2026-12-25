@@ -213,6 +213,14 @@ impl Bench {
     fn skills(&self) -> PathBuf {
         self.folder.path().join(".claude").join("skills")
     }
+
+    /// A skill about writing news that is installed already.
+    fn has_news_skill(&self) {
+        let here = self.skills().join("zz-local-news");
+        std::fs::create_dir_all(&here).unwrap();
+        let text = "---\ndescription: How we write news here\n---\nOur own rules.";
+        std::fs::write(here.join("SKILL.md"), text).unwrap();
+    }
 }
 
 fn needs(need: &str) -> Value {
@@ -230,19 +238,11 @@ fn said(rights: &[flow_runner::Right]) -> String {
 #[tokio::test]
 async fn looking_lists_what_is_here_then_github_and_installs_nothing() {
     let bench = bench(web());
-    let here = bench.skills().join("zz-local-news");
-    std::fs::create_dir_all(&here).unwrap();
-    std::fs::write(
-        here.join("SKILL.md"),
-        "---\ndescription: How we write news here\n---\nOur own rules.",
-    )
-    .unwrap();
+    bench.has_news_skill();
     let (tools, _) = bench.tools(true);
 
-    let found = tools
-        .call("find_skills", needs("write the news"))
-        .await
-        .unwrap();
+    let wider = json!({ "needs": ["write the news"], "wider": true });
+    let found = tools.call("find_skills", wider).await.unwrap();
 
     let local = found.find("zz-local-news").expect("the installed one");
     let remote = found.find(NEWS).expect("the one on GitHub");
@@ -257,32 +257,75 @@ async fn looking_lists_what_is_here_then_github_and_installs_nothing() {
 }
 
 #[tokio::test]
-async fn the_first_search_in_a_chat_asks_once() {
+async fn what_is_here_and_does_the_job_is_not_looked_for_elsewhere() {
     let bench = bench(web());
-    let (tools, asked) = bench.tools(true);
+    bench.has_news_skill();
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let heard = told.clone();
+    let tools = bench.conductor.toolbox_telling(
+        bench.folder.path().to_path_buf(),
+        None,
+        Arc::new(|_, _| tokio::sync::oneshot::channel().1),
+        Arc::new(move |line: String| heard.lock().unwrap().push(line)),
+    );
 
-    tools.call("find_skills", needs("news")).await.unwrap();
-    tools
-        .call("find_skills", needs("word files"))
-        .await
-        .unwrap();
+    // Typed in a hurry, and still the one that is here.
+    let found = tools.call("find_skills", needs("write the newss"));
+    let found = found.await.unwrap();
 
-    assert_eq!(*asked.lock().unwrap(), ["find_skills"]);
-    assert!(tools.wants("find_programs", &needs("shops")).is_empty());
-    // A new chat asks again.
-    bench.conductor.reset();
-    assert!(said(&tools.wants("find_skills", &needs("news"))).contains("GitHub"));
+    assert!(found.contains("zz-local-news"), "{found}");
+    assert!(!found.contains(NEWS) && *bench.reads.lock().unwrap() == 0);
+    // It may look further when what is here does not do.
+    assert!(found.contains("wider: true"), "{found}");
+    assert!(told.lock().unwrap().is_empty(), "{told:?}");
+
+    // Only what nothing here does goes to GitHub.
+    let both = json!({ "needs": ["write the news", "paint murals"] });
+    let found = tools.call("find_skills", both).await.unwrap();
+
+    let told = told.lock().unwrap().join("\n");
+    assert!(
+        told.contains("Looking on GitHub for: paint murals"),
+        "{told}"
+    );
+    assert!(!told.contains("news"), "{told}");
+    assert!(found.contains("zz-local-news"), "{found}");
 }
 
 #[tokio::test]
-async fn a_no_searches_nothing() {
+async fn an_installed_skill_is_read_by_its_name() {
     let bench = bench(web());
-    let (tools, _) = bench.tools(false);
+    bench.has_news_skill();
+    let (tools, asked) = bench.tools(false);
 
-    let why = tools.call("find_skills", needs("news")).await.unwrap_err();
+    let text = tools.call("read_skill", json!({ "name": "zz-local-news" }));
+    let text = text.await.unwrap();
 
-    assert!(why.contains("not allowed"), "{why}");
-    assert_eq!(*bench.reads.lock().unwrap(), 0);
+    assert!(text.contains("Our own rules."), "{text}");
+    assert!(!text.contains("description:"), "{text}");
+    // Its scripts and templates lie beside it.
+    let folder = bench.skills().join("zz-local-news");
+    assert!(text.contains(&*folder.to_string_lossy()), "{text}");
+    assert_eq!(tools.looks("read_skill"), Some(true));
+    assert!(asked.lock().unwrap().is_empty());
+
+    for name in ["zz-not-here", "../../secret"] {
+        let why = tools.call("read_skill", json!({ "name": name })).await;
+        let why = why.unwrap_err();
+        assert!(why.contains(name) && why.contains("zz-local-news"), "{why}");
+    }
+    assert!(tools.refuses("read_skill", &json!({})).is_some());
+}
+
+#[tokio::test]
+async fn looking_for_skills_and_programs_asks_nothing() {
+    let bench = bench(web());
+    let (tools, asked) = bench.tools(false);
+
+    tools.call("find_skills", needs("news")).await.unwrap();
+    tools.call("find_programs", needs("shops")).await.unwrap();
+
+    assert!(asked.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -311,7 +354,7 @@ async fn a_skill_is_added_only_after_a_yes_to_its_files() {
         .join("zz-news-writing")
         .join("SKILL.md")
         .is_file());
-    assert_eq!(*asked.lock().unwrap(), ["find_skills", "add_skill"]);
+    assert_eq!(*asked.lock().unwrap(), ["add_skill"]);
 }
 
 #[tokio::test]
@@ -341,18 +384,6 @@ async fn what_was_not_found_cannot_be_added() {
         .refuses("add_program", &json!({ "id": "o/r" }))
         .unwrap();
     assert!(why.contains("find_programs"), "{why}");
-}
-
-#[tokio::test]
-async fn with_nobody_to_ask_nothing_is_searched() {
-    let bench = bench(web());
-    let tools = bench
-        .conductor
-        .toolbox(bench.folder.path().to_path_buf(), None);
-
-    let why = tools.call("find_skills", needs("news")).await.unwrap_err();
-
-    assert!(why.contains("not allowed"), "{why}");
 }
 
 #[tokio::test]
@@ -418,11 +449,11 @@ async fn a_program_is_added_after_a_yes_to_its_setup_and_is_ready_for_a_flow() {
     .unwrap();
     assert_eq!(flow.meta.requires.tools[0].repo, "o/shops");
 
-    let again = tools
-        .call("find_programs", needs("find shops"))
-        .await
-        .unwrap();
+    let reads = *bench.reads.lock().unwrap();
+    let again = tools.call("find_programs", needs("a list of shops"));
+    let again = again.await.unwrap();
     assert!(again.contains("On this computer"), "{again}");
+    assert!(again.contains("wider: true") && *bench.reads.lock().unwrap() == reads);
 }
 
 fn model(provider: Provider, model: &str, pays: Pays, tools: Option<bool>) -> Model {
@@ -1109,7 +1140,7 @@ async fn both_chat_engines_can_ask_without_granting_tool_permissions() {
 }
 
 #[tokio::test]
-async fn a_specialized_write_asks_for_discovery_but_never_installs_on_its_own() {
+async fn a_specialized_write_looks_for_skills_but_never_installs_on_its_own() {
     let bench = bench(with_program(web()));
     let (tools, asked) = bench.tools(true);
     let file = flow_core::to_markdown(&proposed("{card: assistant}"))
@@ -1117,11 +1148,7 @@ async fn a_specialized_write_asks_for_discovery_but_never_installs_on_its_own() 
         .replace("Find shops", "Find sales leads for private@example.com");
     let result = tools.call("write_flow", json!({"markdown":file})).await;
     assert!(result.is_err(), "{result:?}");
-    assert!(asked
-        .lock()
-        .unwrap()
-        .iter()
-        .any(|tool| tool == "find_skills"));
+    assert!(asked.lock().unwrap().is_empty());
     assert!(*bench.reads.lock().unwrap() > 0);
     let review = bench
         .conductor
@@ -1188,7 +1215,7 @@ async fn a_paid_or_cooling_route_cannot_bypass_review_during_a_write() {
     assert!(review
         .assignments
         .iter()
-        .any(|a| a.step == "s0" && a.pending && a.detail.contains("cooling")));
+        .any(|a| a.step == "s0" && a.pending && a.detail.contains("again in about 10 minutes")));
     assert!(review
         .assignments
         .iter()

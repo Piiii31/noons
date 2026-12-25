@@ -522,3 +522,86 @@ fn a_backup_flow_is_one_the_file_keeps_and_retries_are_few() {
     let found = errors("nodes: [{id: m, type: agent, prompt: go, check: it works, mode: plan}]");
     assert_eq!(found, [ValidationError::CheckWhilePlanning("m".into())]);
 }
+
+fn does(permissions: &str, steps: &str) -> Vec<ValidationError> {
+    let file = format!(
+        "---\nflowagent: 1\nname: t\npermissions: [{permissions}]\ninputs:\n  shop: {{type: text}}\n---\n\n```flow\nnodes:\n  - id: look\n    type: do\n    steps: [{steps}]\nedges: []\n```\n"
+    );
+    validate(&parse(&file).unwrap()).err().unwrap_or_default()
+}
+
+#[test]
+fn a_step_that_noon_does_says_what_it_works_in() {
+    let fine = [
+        (
+            "Browse",
+            "'open https://a.example/{{inputs.shop}}', collect",
+        ),
+        ("Browse", "'search \"kites {{inputs.shop}}\"'"),
+        ("Browse", "'read https://a.example/'"),
+        (
+            "'Browse(a.example)'",
+            "'open {{inputs.shop}}', 'press \"Next\"'",
+        ),
+        ("'Desktop(steam)'", "'open \"Steam\"', 'press \"Library\"'"),
+        (
+            "'Desktop(chrome)'",
+            "'open https://a.example/ in \"chrome\"', read",
+        ),
+    ];
+    for (permissions, steps) in fine {
+        assert_eq!(does(permissions, steps), [], "{steps}");
+    }
+    // Room between the lines is for the reader.
+    let spaced = "'open https://a.example/', '', ' ', collect";
+    assert_eq!(does("Browse", spaced), []);
+    let wrong = [
+        ("Browse", "", "no steps"),
+        ("Browse", "'press \"Next\"'", "begins with"),
+        (
+            "Browse",
+            "'open https://a.example/', 'do \"buy it\"'",
+            "agent",
+        ),
+        ("Browse", "'open https://a.example/', 'dance'", "`dance`"),
+        (
+            "Browse",
+            "'open https://a.example/', '{{inputs.shop}}'",
+            "begins with",
+        ),
+        ("Read", "'open https://a.example/'", "Browse"),
+        ("'Desktop(steam)'", "'search kites'", "Browse"),
+        ("Read", "'open \"Steam\"'", "Desktop"),
+        (
+            "Browse",
+            "'open https://a.example/{{inputs.shops}}'",
+            "shops",
+        ),
+    ];
+    for (permissions, steps, why) in wrong {
+        let found = does(permissions, steps);
+        let said: Vec<String> = found.iter().map(ToString::to_string).collect();
+        assert!(
+            said.iter().any(|one| one.contains(why)),
+            "{steps}: {said:?}"
+        );
+    }
+    let many = vec!["collect"; 60].join(", ");
+    assert_ne!(
+        does("Browse", &format!("'open https://a.example/', {many}")),
+        []
+    );
+}
+
+#[test]
+fn a_step_that_noon_does_says_what_comes_after_a_failure() {
+    let file = "---\nflowagent: 1\nname: t\npermissions: [Browse]\n---\n\n```flow\nnodes:\n  - id: look\n    type: do\n    steps: ['read https://a.example/']\n    on_fail: {retry: 1, model: cheap, leave_out: true}\nedges: []\n```\n";
+    let flow = parse(file).unwrap();
+    assert_eq!(validate(&flow), Ok(()));
+    let again = to_markdown(&flow).unwrap();
+    assert!(
+        again.contains("type: do") && again.contains("model: cheap"),
+        "{again}"
+    );
+    assert_eq!(parse(&again).unwrap().graph, flow.graph);
+}

@@ -242,15 +242,17 @@ function Detail({ ask, drawn }: { ask: Ask; drawn: Drawn }) {
     return block(text("url"), "The address");
   // What it sees of them is in what a yes lets it.
   if (flow === "desktop_list_windows") return null;
-  if (["desktop_task", "desktop_observe", "desktop_launch_app"].includes(flow ?? ""))
+  if (["desktop_task", "desktop_note", "desktop_observe", "desktop_launch_app"].includes(flow ?? ""))
     return (
       <>
         <p>
           The app <strong>{text("app")}</strong>
         </p>
         {flow === "desktop_task" && block(text("task"), "What it will do there")}
+        {flow === "desktop_note" && block(text("note"), "What to follow there")}
       </>
     );
+  if (flow === "do_steps") return block([ask.input.steps].flat().join("\n"), "What it does, one after the other");
   if (ask.tool === "WebSearch" || flow === "browser_search") return block(text("query"), "The search");
   return block(JSON.stringify(ask.input, null, 2), "What it will be given");
 }
@@ -396,9 +398,11 @@ export function PermissionCard(props: {
       ) : (
         (swap || ask.wants.length > 0) && (
           <p className="hint">
-            {ask.wants.length > 0 && ask.wants.every(once)
-              ? "This yes is for this once. Noon asks again the next time."
-              : `A yes holds for the rest of this chat${ask.wants.some(once) ? ", but what it says is for this once is asked about again" : ""}.`}
+            {flowTool(ask.tool) === "desktop_note"
+              ? 'Noon follows it in that app from now on. You delete it under "This computer".'
+              : ask.wants.length > 0 && ask.wants.every(once)
+                ? "This yes is for this once. Noon asks again the next time."
+                : `A yes holds for the rest of this chat${ask.wants.some(once) ? ", but what it says is for this once is asked about again" : ""}.`}
           </p>
         )
       )}

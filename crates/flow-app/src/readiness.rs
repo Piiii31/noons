@@ -1,11 +1,14 @@
-//! A catalog advertises a route. A successful, synthetic request proves it is
-//! responding now. Never send the workspace, flow, history or connectors.
+//! A catalog advertises a route. A server's model is asked something made up, which proves
+//! that it answers now: never the workspace, flow, history or connectors. A program is asked
+//! how much of its account's limits is used, which counts for all its models and costs nothing.
 use crate::{
     chooser::{Candidate, Pays},
-    providers, Keychain, Settings,
+    claude_status::{claude_status, ClaudeStatus},
+    providers,
+    resting::account,
+    Keychain, Settings,
 };
-use flow_agent::AnyEngine;
-use flow_runner::{split_model, ClaudeCli, ClaudeRequest, Engine, Provider, Reach};
+use flow_runner::{split_model, ClaudeCli, ClaudeRequest, Engine, Provider, Reach, Usage};
 use std::{
     collections::HashMap,
     future::Future,
@@ -24,9 +27,17 @@ type Flight = Arc<OnceCell<(Instant, ResultOf)>>;
 #[derive(Debug, Default)]
 pub(crate) struct Checks {
     kept: Mutex<HashMap<(String, bool), Flight>>,
+    /// Whether the models of a program share the answer of their account.
+    accounts: bool,
 }
 
 impl Checks {
+    pub fn of_accounts() -> Self {
+        Self {
+            accounts: true,
+            ..Self::default()
+        }
+    }
     pub fn clear(&self) {
         self.kept.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
@@ -35,6 +46,10 @@ impl Checks {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .retain(|(name, _), _| {
+                // What one of its models met may be the account's, and asking is free.
+                if name.ends_with(":@account") {
+                    return account(name) != account(model);
+                }
                 if model == "openrouter:@daily-free" {
                     return !name.starts_with("openrouter:")
                         || !(name.ends_with(":free") || name == "openrouter:openrouter/free");
@@ -46,8 +61,11 @@ impl Checks {
                 crate::takeover::normal(Some(name)) != crate::takeover::normal(Some(model))
             });
     }
-    fn key(one: &Candidate, tools: bool) -> (String, bool) {
-        (one.model.clone(), tools)
+    fn key(&self, one: &Candidate, tools: bool) -> (String, bool) {
+        match account(&one.model).filter(|_| self.accounts) {
+            Some(account) => (account.into(), false),
+            None => (one.model.clone(), tools),
+        }
     }
     fn flight(&self, one: &Candidate, tools: bool) -> Flight {
         let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
@@ -55,7 +73,7 @@ impl Checks {
             f.get()
                 .is_none_or(|(at, answer)| at.elapsed() < if answer.is_ok() { GOOD } else { BAD })
         });
-        kept.entry(Self::key(one, tools)).or_default().clone()
+        kept.entry(self.key(one, tools)).or_default().clone()
     }
     pub fn known(&self, one: &Candidate, tools: bool) -> Option<ResultOf> {
         self.flight(one, tools)
@@ -64,11 +82,12 @@ impl Checks {
     }
     pub fn retry(&self, one: &Candidate, tools: bool) {
         let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
-        let key = Self::key(one, tools);
+        let key = self.key(one, tools);
+        let free = key.0.ends_with(":@account");
         if kept
             .get(&key)
             .and_then(|f| f.get())
-            .is_some_and(|(_, r)| r.is_err())
+            .is_some_and(|(_, r)| free || r.is_err())
         {
             kept.remove(&key);
         }
@@ -99,14 +118,49 @@ impl Checks {
     }
 }
 
+/// Whether the check itself may cost something. A program is only asked for its limits.
 pub(crate) fn needs_consent(one: &Candidate) -> bool {
-    one.model.ends_with(':')
-        || one.pays == Pays::PerUse
-        || matches!(one.provider, Provider::Antigravity | Provider::Hermes)
-        || one.provider == Provider::Gemini && one.pays != Pays::Free
-        || (one.provider == Provider::Claude && std::env::var_os("ANTHROPIC_API_KEY").is_some())
-        || (one.provider == Provider::Codex && std::env::var_os("CODEX_API_KEY").is_some())
-        || one.price.is_some_and(|p| p > 0.0)
+    one.provider.reach() == Reach::Server
+        && (one.model.ends_with(':')
+            || one.pays == Pays::PerUse
+            || one.price.is_some_and(|p| p > 0.0))
+}
+
+/// How much of its limits the account of a program has used. Only Claude Code and Codex can
+/// say; the others only have to be there.
+pub(crate) async fn usage(settings: &Settings, provider: Provider) -> Result<Usage, String> {
+    let program = settings.resolve_program(provider)?.path;
+    match provider {
+        Provider::Claude => {
+            let cli = ClaudeCli {
+                program: program.clone(),
+                hide_window: true,
+            };
+            let usage = cli.usage().await.map_err(|e| e.to_string())?;
+            if !usage.limits.is_empty() {
+                return Ok(usage);
+            }
+            // An account that pays by use says nothing, and neither does nobody.
+            let status = tokio::task::spawn_blocking(move || claude_status(Some(&program)));
+            match status.await.map_err(|e| e.to_string())? {
+                ClaudeStatus::SignedOut { .. } => Err("Claude Code is not signed in.".into()),
+                _ => Ok(usage),
+            }
+        }
+        Provider::Codex => tokio::task::spawn_blocking(move || {
+            flow_agent::probe::codex_used(&program, Duration::from_secs(20))
+        })
+        .await
+        .map_err(|e| e.to_string())?,
+        _ => Ok(Usage::default()),
+    }
+}
+
+pub(crate) fn verdict(usage: &Usage) -> ResultOf {
+    match usage.full_until {
+        Some(until) => Err(format!("Usage limit until {until}")),
+        None => Ok("Ready".into()),
+    }
 }
 
 pub(crate) async fn live(data: &Path, one: &Candidate, tools: bool) -> ResultOf {
@@ -116,19 +170,10 @@ pub(crate) async fn live(data: &Path, one: &Candidate, tools: bool) -> ResultOf 
     if target.provider != provider {
         return Err("The model does not belong to the selected provider.".into());
     }
-    if provider == Provider::Codex {
-        let cli = settings.resolve_program(provider)?.path;
-        let quota = tokio::task::spawn_blocking(move || {
-            flow_agent::probe::codex_exhausted(&cli, Duration::from_secs(5))
-        })
-        .await;
-        if let Ok(Ok(Some(reset))) = quota {
-            if reset == 0 || reset > flow_runner::unix_now() {
-                return Err(format!("Codex allowance exhausted until {reset}"));
-            }
-        }
+    if provider.reach() == Reach::Program {
+        return verdict(&usage(&settings, provider).await?);
     }
-    if tools && provider.reach() == Reach::Server {
+    if tools {
         let name = target.model.ok_or("No server model selected.")?;
         let tested = tokio::task::spawn_blocking(move || {
             providers::test_of(&settings, &Keychain, provider, &name)
@@ -143,43 +188,24 @@ pub(crate) async fn live(data: &Path, one: &Candidate, tools: bool) -> ResultOf 
         }
         return Ok(format!("Tool check passed ({} ms)", tested.millis));
     }
-    // Don't let a stand-in answer the test for a missing CLI.
-    let program = if provider == Provider::Claude {
-        settings.claude_program()?
-    } else {
-        Default::default()
-    };
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
-    let engine = AnyEngine::new(
-        ClaudeCli {
-            program,
-            hide_window: true,
-        },
-        providers::agent_engine(dir.path(), &settings, Keychain),
-    );
-    reply(&engine, &one.model, dir.path(), tools).await
+    let engine = providers::agent_engine(dir.path(), &settings, Keychain);
+    reply(&engine, &one.model, dir.path()).await
 }
 
 /// When a caller supplies the entire engine, it also owns the test request.
 /// This path never opens the desktop credential store or starts a CLI itself.
 pub(crate) async fn injected<E: Engine>(engine: Arc<E>, model: String) -> ResultOf {
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
-    reply(engine.as_ref(), &model, dir.path(), false).await
+    reply(engine.as_ref(), &model, dir.path()).await
 }
 
-async fn reply<E: Engine>(engine: &E, model: &str, cwd: &Path, tools: bool) -> ResultOf {
+async fn reply<E: Engine>(engine: &E, model: &str, cwd: &Path) -> ResultOf {
     let started = Instant::now();
-    let nonce = uuid::Uuid::new_v4().to_string();
     let req = ClaudeRequest {
         cwd: cwd.into(),
         model: Some(model.into()),
-        prompt: if tools {
-            format!(
-                r#"Noon tool protocol check. Do not run commands or native tools. Request the synthetic noon_echo tool by writing only this block, then stop: <tool_call>{{"name":"noon_echo","arguments":{{"nonce":"{nonce}"}}}}</tool_call>"#
-            )
-        } else {
-            "Connectivity test. Reply with only NOON_OK. Do not use tools.".into()
-        },
+        prompt: "Connectivity test. Reply with only NOON_OK. Do not use tools.".into(),
         effort: Some("low".into()),
         timeout: Some(WAIT),
         max_turns: Some(1),
@@ -216,16 +242,6 @@ async fn reply<E: Engine>(engine: &E, model: &str, cwd: &Path, tools: bool) -> R
             "The provider rejected the test. Check sign-in and model access."
         }
         .into());
-    }
-    if tools {
-        let (calls, _) = flow_agent::repair::written_calls(&result.text, &["noon_echo"]);
-        if calls.len() != 1 || calls[0].arguments["nonce"] != nonce {
-            return Err("The CLI did not request the synthetic test tool.".into());
-        }
-        return Ok(format!(
-            "Tool protocol check passed ({} ms)",
-            started.elapsed().as_millis()
-        ));
     }
     if result.text.trim() != "NOON_OK" {
         return Err("The model did not return the expected test answer.".into());
@@ -292,6 +308,58 @@ mod tests {
             .await
             .is_ok());
     }
+    #[tokio::test]
+    async fn an_account_is_asked_once_for_all_its_models_and_needs_no_consent() {
+        let checks = Checks::of_accounts();
+        let of = |name: &str, provider| Candidate {
+            model: name.into(),
+            provider,
+            ..model(Pays::PerUse)
+        };
+        let calls = AtomicUsize::new(0);
+        let ask = || async {
+            calls.fetch_add(1, Ordering::Relaxed);
+            Ok("Ready".into())
+        };
+        let (sonnet, opus) = (of("sonnet", Provider::Claude), of("opus", Provider::Claude));
+        assert!(checks.check(&sonnet, true, false, ask()).await.is_ok());
+        assert!(checks.check(&opus, false, false, ask()).await.is_ok());
+        assert_eq!(checks.known(&opus, true), Some(Ok("Ready".into())));
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        // The account of another program is another question.
+        let codex = of("codex:a", Provider::Codex);
+        assert!(checks.known(&codex, false).is_none());
+        // A model that uses no tools is told apart without asking.
+        let plain = Candidate {
+            tools: Some(false),
+            ..of("haiku", Provider::Claude)
+        };
+        assert!(checks.check(&plain, true, false, ask()).await.is_err());
+        // A limit that one model met may be the account's, so it is asked anew.
+        checks.invalidate("codex:a");
+        assert!(checks.known(&opus, false).is_some());
+        checks.invalidate("sonnet");
+        assert!(checks.known(&opus, false).is_none());
+        // So it is for a person who presses, whatever the last answer was.
+        assert!(checks.check(&opus, false, false, ask()).await.is_ok());
+        checks.retry(&sonnet, true);
+        assert!(checks.known(&opus, false).is_none());
+    }
+
+    #[test]
+    fn a_full_account_says_until_when() {
+        let limit = |used| flow_runner::Allowance {
+            minutes: 300,
+            used,
+            resets_at: Some(77),
+        };
+        let said = |used| verdict(&flow_runner::Usage::new(vec![limit(used)], None));
+        assert_eq!(said(13.0), Ok("Ready".into()));
+        assert_eq!(said(100.0), Err("Usage limit until 77".into()));
+        // A program that does not say is not at its limit.
+        assert_eq!(verdict(&flow_runner::Usage::default()), Ok("Ready".into()));
+    }
+
     #[test]
     fn account_rejection_is_shared_but_model_failures_are_local() {
         let held = crate::Resting::default();

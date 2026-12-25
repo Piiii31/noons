@@ -281,6 +281,7 @@ impl From<Node> for Mapping {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum NodeKind {
     Agent(AgentNode),
+    Do(DoNode),
     Split(SplitNode),
     Debate(DebateNode),
     Merge(MergeNode),
@@ -290,7 +291,72 @@ pub enum NodeKind {
     Output(OutputNode),
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// Something Noon does by itself, in apps and on pages, without a model: it costs nothing and
+/// does the same each time. It hands on what its lines read, collected or searched.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DoNode {
+    /// The lines of `do_steps`, and besides them `search "words"` and `read https://...`.
+    #[serde(deserialize_with = "written_lines")]
+    pub steps: Vec<String>,
+    /// What is done when a line does not work any more, such as when a button is gone. `model`
+    /// finishes the job then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_fail: Option<OnFail>,
+}
+
+/// Room between the lines is for the reader.
+fn written_lines<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<String>, D::Error> {
+    let mut lines = Vec::<String>::deserialize(from)?;
+    lines.retain(|line| !line.trim().is_empty());
+    Ok(lines)
+}
+
+/// The most lines of such a step.
+pub const MOST_LINES: usize = 40;
+
+/// What a line of a step needs that Noon does by itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineNeeds {
+    /// Noon's own browser: the permission `Browse`.
+    Pages,
+    /// An app: the permission `Desktop(app)`.
+    App,
+    /// One of the two, whichever its value turns out to be.
+    Either,
+    /// What a line before it opened.
+    Opened,
+}
+
+/// The first word of a line in small letters, and what follows it.
+pub fn line_parts(line: &str) -> (String, &str) {
+    let line = line.trim();
+    let (verb, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+    (verb.to_lowercase(), rest.trim())
+}
+
+/// What a line needs, or why it is none.
+pub fn line_needs(line: &str) -> Result<LineNeeds, String> {
+    let (verb, rest) = line_parts(line);
+    let page = ["http://", "https://", "www."]
+        .iter()
+        .any(|with| rest.trim_start_matches(['"', '\'']).starts_with(with));
+    Ok(match verb.as_str() {
+        "search" => LineNeeds::Pages,
+        "open" if page && rest.contains(" in ") => LineNeeds::App,
+        "open" | "read" if page => LineNeeds::Pages,
+        "open" if rest.trim_start_matches(['"', '\'']).starts_with("{{") => LineNeeds::Either,
+        "open" | "in" => LineNeeds::App,
+        "press" | "type" | "add" | "choose" | "key" | "hover" | "drag" | "scroll" | "collect"
+        | "read" | "wait" | "back" | "accept" | "dismiss" => LineNeeds::Opened,
+        "do" => {
+            return Err("`do` asks a model, and this step has none: use an agent step for it".into())
+        }
+        _ => return Err(format!("`{verb}` is no line. Each begins with one of: open, in, press, type, add, choose, key, hover, drag, scroll, collect, read, search, wait, back, accept, dismiss")),
+    })
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentNode {
     /// Absent on legacy cards. The resolved model is kept separate from policy.

@@ -1,7 +1,7 @@
-//! What Noon shows over other programs. While it works in an app, by itself or through Freefall:
-//! light along the sides of the screen, and a cursor of Noon's own that goes to what is used. And
-//! a small card in a corner, with Stop, which also tells someone who looked away that something
-//! ended or needs them.
+//! What Noon shows over other programs. While it works in an app: light along the sides of the
+//! screen, and a cursor of Noon's own that goes to what is used. While it shows the person how:
+//! marks at what they use. And a small card in a corner, with Stop, which also tells someone who
+//! looked away that something ended or needs them.
 //!
 //! On Linux and on a Mac the system's own notifications say that something ended.
 
@@ -9,7 +9,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
-use flow_app::reach::{self, Now};
+use flow_app::reach::{self, Mark, Now};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tauri::{
@@ -25,12 +25,12 @@ pub const CARD: &str = "card";
 const WIDE: f64 = 360.0;
 const HIGH: f64 = 92.0;
 const ROOM: f64 = 16.0;
-/// How long the light takes to go, as overlay.html says.
+/// How far from what is marked its label may be.
+const NEAR: f64 = 48.0;
+/// How long the light takes to go, as glow.html says.
 const FADE: Duration = Duration::from_millis(300);
-/// Freefall's picture of a window is the window with this much more on each side, cut at the
-/// edges of the screen. Measured at 100 %.
-const MORE: i32 = 8;
-
+/// How long Noon waits until what it marks is drawn.
+const DRAWN: Duration = Duration::from_secs(3);
 /// What someone who looked away is told.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Notice {
@@ -45,10 +45,10 @@ struct Shown {
 }
 
 /// What there is to show. One thread draws it, so that the windows are changed in order, and
-/// answers each nudge once that is done.
+/// answers each nudge once that is done: whether the person can see something marked.
 pub struct Overlay {
     shown: Mutex<Shown>,
-    nudge: Sender<Sender<()>>,
+    nudge: Sender<Sender<bool>>,
 }
 
 /// A part of the screen, in its own pixels. On a Mac in points, which it does not zoom.
@@ -58,6 +58,17 @@ struct Area {
     top: i32,
     right: i32,
     bottom: i32,
+}
+
+impl From<[i32; 4]> for Area {
+    fn from([left, top, right, bottom]: [i32; 4]) -> Self {
+        Area {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    }
 }
 
 impl Area {
@@ -90,6 +101,20 @@ impl Area {
     fn holds(self, (x, y): (i32, i32)) -> bool {
         (self.left..self.right).contains(&x) && (self.top..self.bottom).contains(&y)
     }
+
+    fn middle(self) -> (i32, i32) {
+        ((self.left + self.right) / 2, (self.top + self.bottom) / 2)
+    }
+
+    /// With as much room round it.
+    fn grown(self, by: i32) -> Self {
+        Area {
+            left: self.left - by,
+            top: self.top - by,
+            right: self.right + by,
+            bottom: self.bottom + by,
+        }
+    }
 }
 
 /// How much larger things are on this screen, in what its places are told in.
@@ -106,60 +131,23 @@ struct Seen {
     window: isize,
     area: Area,
     screen: Area,
-    scale: f64,
 }
 
-/// The part of the screen a picture of this window shows, when the picture's size says so.
-fn pictured(picture: (u32, u32), seen: &Seen) -> Option<Area> {
-    let (wide, high) = (i64::from(picture.0), i64::from(picture.1));
-    let scaled = (f64::from(MORE) * seen.scale).round() as i32;
-    let parts = [MORE, scaled].map(|more| Area {
-        left: (seen.area.left - more).max(seen.screen.left),
-        top: (seen.area.top - more).max(seen.screen.top),
-        right: (seen.area.right + more).min(seen.screen.right),
-        bottom: (seen.area.bottom + more).min(seen.screen.bottom),
-    });
-    parts.into_iter().find(|part| {
-        let (w, h) = (i64::from(part.wide()), i64::from(part.high()));
-        // The same shape, but for one pixel: a large picture may have been made smaller.
-        wide > 0 && high > 0 && (wide * h - high * w).abs() <= w.max(h)
-    })
-}
-
-/// Which window is worked in, and where on the screen it goes on. Of Freefall's work there is
-/// nothing when no window or more than one fits its picture: a cursor in the wrong place is worse
-/// than none.
+/// Which window is worked in, and the place on the screen of what is used there.
 fn aim(now: &Now, windows: &[Seen]) -> Option<(Seen, Vec<(i32, i32)>)> {
-    if let Some((window, at)) = now.spot {
-        let seen = windows.iter().find(|seen| seen.window == window)?;
-        let path = at.into_iter().filter(|at| seen.area.holds(*at));
-        return Some((*seen, path.collect()));
-    }
-    let mut fit = windows
-        .iter()
-        .filter_map(|seen| Some((*seen, pictured(now.picture, seen)?)));
-    let (seen, part) = fit.next()?;
-    if fit.next().is_some() {
-        return None;
-    }
-    let on = |at: u32, of: u32, all: i32| (i64::from(at) * i64::from(all) / i64::from(of)) as i32;
-    let path = now.path.iter().map(|&(x, y)| {
-        (
-            part.left + on(x, now.picture.0, part.wide()),
-            part.top + on(y, now.picture.1, part.high()),
-        )
-    });
-    Some((seen, path.filter(|at| seen.area.holds(*at)).collect()))
+    let (window, at) = now.spot?;
+    let seen = windows.iter().find(|seen| seen.window == window)?;
+    let path = at.into_iter().filter(|at| seen.area.holds(*at));
+    Some((*seen, path.collect()))
 }
 
-/// The first corner where a card of this size leaves the app free, or else what is used next in
-/// it: Freefall does not click where another window is on top.
+/// The first corner where a card of this size leaves the app free, or else what is used in it.
 fn corner(
     work: Area,
     (wide, high): (i32, i32),
     room: i32,
     app: Option<Area>,
-    path: &[(i32, i32)],
+    used: &[Area],
 ) -> Area {
     let left = work.left + room;
     let right = work.right - room - wide;
@@ -172,7 +160,7 @@ fn corner(
         bottom: y + high,
     });
     let free = |card: &&Area| app.is_none_or(|app| !card.touches(app));
-    let clear = |card: &&Area| !path.iter().any(|at| card.holds(*at));
+    let clear = |card: &&Area| !used.iter().any(|one| card.touches(*one));
     *corners
         .iter()
         .find(free)
@@ -189,27 +177,26 @@ pub fn start(app: &AppHandle) {
     });
     let watching = app.clone();
     reach::watch(move |now| {
-        let uses = |now: &Now| !now.path.is_empty() || now.spot.is_some_and(|(_, at)| at.is_some());
-        let uses = now.as_ref().is_some_and(uses);
+        let marks = now.as_ref().is_some_and(|now| now.marks.is_some());
         let drawn = change(&watching, |shown| shown.now = now);
-        // The next step waits for this: the card may have to leave the place it clicks.
-        if uses {
-            let _ = drawn.recv_timeout(Duration::from_secs(1));
-        }
+        // Work in an app never waits for this. Where the card lies over what the mouse clicks, that
+        // waits for it to leave.
+        marks && drawn.recv_timeout(DRAWN).unwrap_or(false)
     });
     let app = app.clone();
     std::thread::spawn(move || {
         for drawn in nudged {
-            if let Err(why) = draw(&app) {
+            let seen = draw(&app).unwrap_or_else(|why| {
                 eprintln!("what Noon shows over other programs could not be drawn: {why}");
-            }
-            let _ = drawn.send(());
+                false
+            });
+            let _ = drawn.send(seen);
         }
     });
 }
 
 /// Changes what there is to show. What comes back says when it is drawn.
-fn change(app: &AppHandle, to: impl FnOnce(&mut Shown)) -> Receiver<()> {
+fn change(app: &AppHandle, to: impl FnOnce(&mut Shown)) -> Receiver<bool> {
     let overlay = app.state::<Overlay>();
     to(&mut overlay.shown.lock().unwrap_or_else(PoisonError::into_inner));
     let (done, drawn) = mpsc::channel();
@@ -222,40 +209,43 @@ pub fn loaded(app: &AppHandle) {
     change(app, |_| ());
 }
 
+/// Tells someone who is in another app something at once.
+pub fn says(app: &AppHandle, title: &str, text: &str) {
+    if system::has_cards() {
+        let (title, text) = (title.into(), text.into());
+        change(app, |shown| shown.notice = Some(Notice { title, text }));
+    }
+}
+
 /// The person looks at Noon, and sees there what a card would say.
 pub fn seen(app: &AppHandle) {
     change(app, |shown| shown.notice = None);
 }
 
-fn draw(app: &AppHandle) -> tauri::Result<()> {
+/// Says whether something is marked that the person can see.
+fn draw(app: &AppHandle) -> tauri::Result<bool> {
     let overlay = app.state::<Overlay>();
     let shown = overlay.shown.lock().unwrap_or_else(PoisonError::into_inner);
     let Shown { now, notice } = shown.clone();
     drop(shown);
 
+    let mut seen_marks = false;
     let quiet = system::full_screen();
     let now = now.filter(|_| !quiet);
     let notice = notice.filter(|_| !quiet);
     let windows = now.as_ref().map_or_else(Vec::new, |now| {
         let found = reach::windows_of(&now.app).into_iter();
-        let seen = found.filter_map(|(window, [left, top, right, bottom])| {
-            let area = Area {
-                left,
-                top,
-                right,
-                bottom,
-            };
-            let middle = ((left + right) / 2, (top + bottom) / 2);
-            let monitor = app.monitor_from_point(middle.0.into(), middle.1.into());
+        let seen = found.filter_map(|(window, area)| {
+            let area = Area::from(area);
+            let (x, y) = area.middle();
+            let monitor = app.monitor_from_point(x.into(), y.into());
             let monitor = monitor.ok().flatten()?;
-            let scale = monitor.scale_factor();
             // On a zoomed screen of Linux some apps tell a place in its pixels, and some do not.
-            let sure = cfg!(not(target_os = "linux")) || scale == 1.0;
+            let sure = cfg!(not(target_os = "linux")) || monitor.scale_factor() == 1.0;
             Some(Seen {
                 window,
                 area: if sure { area } else { Area::default() },
                 screen: Area::new(*monitor.position(), *monitor.size(), &monitor),
-                scale,
             })
         });
         seen.collect()
@@ -272,57 +262,81 @@ fn draw(app: &AppHandle) -> tauri::Result<()> {
             .and_then(|main| main.current_monitor().ok().flatten()),
     };
     let Some(monitor) = monitor.or(app.primary_monitor()?) else {
-        return Ok(());
+        return Ok(false);
     };
     let work = work_area(&monitor);
-
-    let app_in = now.map(|now| now.app);
-    let cards = usize::from(app_in.is_some()) + usize::from(notice.is_some());
     let size = |at_100: f64| (at_100 * zoom(&monitor)).round() as i32;
+
+    let (app_in, mut marks) = now.map(|now| (now.app, now.marks)).unzip();
+    let marks = marks.as_mut().and_then(Option::as_mut);
+    let points = path.iter().map(|&(x, y)| Area::from([x, y, x + 1, y + 1]));
+    let marked = marks.iter().flat_map(|marks| marks.iter());
+    let marked = marked.map(|mark| Area::from(mark.area).grown(size(NEAR)));
+    let used: Vec<Area> = points.chain(marked).collect();
+    let cards = usize::from(app_in.is_some()) + usize::from(notice.is_some());
     let card = corner(
         work,
         (size(WIDE), size(HIGH * cards as f64)),
         size(ROOM),
         at.map(|seen| seen.area),
-        &path,
+        &used,
     );
     // First, so that it is out of the way of what comes next.
+    let shows = marks.as_ref().map(|marks| !marks.is_empty());
+    let said = json!({ "working": app_in, "shows": shows, "notice": notice });
+    let said = format!("window.noonCard?.({said})");
     if cards > 0 {
-        let said = json!({ "working": app_in, "notice": notice });
-        put(app, CARD, card, &format!("window.noonCard?.({said})"))?;
+        put(app, CARD, card, &said)?;
     } else if let Some(window) = app.get_webview_window(CARD) {
+        // Told too, or its Stop stays pressed for the next work in that app.
+        window.eval(&said)?;
         window.hide()?;
     }
     // Without that, the light would hide the whole screen.
-    let at = at.filter(|_| system::see_through());
+    let mut at = at.filter(|_| system::see_through());
     if let (Some(seen), Some(app_in)) = (at, app_in) {
         // Nothing is pointed at through a window that lies over the app.
-        path.retain(|spot| system::on_top(&app_in, seen.window, *spot));
-        let part = |at: i32, from: i32, all: i32| f64::from(at - from) / f64::from(all);
-        let path = path.iter().map(|&(x, y)| {
-            [
-                part(x, work.left, work.wide()),
-                part(y, work.top, work.high()),
-            ]
-        });
-        let path: Vec<[f64; 2]> = path.collect();
-        put(
-            app,
-            GLOW,
-            work,
-            &format!("window.noonGlow?.({})", json!(path)),
-        )?;
-        // The light would lie over the card.
-        if let Some(window) = app.get_webview_window(CARD) {
-            #[cfg(windows)]
-            system::raise(window.hwnd()?.0);
-            // Said again, GNOME also puts it over the light.
-            #[cfg(target_os = "linux")]
-            window.set_always_on_top(true)?;
-            // Shown again, it goes to the front of those that are always on top.
-            #[cfg(target_os = "macos")]
-            window.show()?;
+        let on_top = |spot| system::on_top(&app_in, seen.window, spot);
+        let part = |[left, top, right, bottom]: [i32; 4]| {
+            let across = |x: i32| f64::from(x - work.left) / f64::from(work.wide());
+            let down = |y: i32| f64::from(y - work.top) / f64::from(work.high());
+            [across(left), down(top), across(right), down(bottom)]
+        };
+        let told = match marks {
+            None => {
+                path.retain(|spot| on_top(*spot));
+                let path = path.iter().map(|&(x, y)| part([x, y, x, y]));
+                let path: Vec<_> = path.map(|[x, y, ..]| [x, y]).collect();
+                json!(path).to_string()
+            }
+            Some(marks) => {
+                let there = |area: Area| work.touches(area) && on_top(area.middle());
+                // Where the window is not known, neither are they.
+                marks.retain(|mark| seen.area.wide() > 0 && there(mark.area.into()));
+                if marks.is_empty() {
+                    at = None;
+                }
+                let mark = |mark: &Mark| {
+                    json!({
+                        "shape": mark.shape,
+                        "step": mark.step,
+                        "label": mark.label,
+                        "area": part(mark.area),
+                    })
+                };
+                let marks: Vec<_> = marks.iter().map(mark).collect();
+                format!("null, {}", json!(marks))
+            }
+        };
+        if at.is_some() {
+            put(app, GLOW, work, &format!("window.noonGlow?.({told})"))?;
+            // The light would lie over the card, and a menu that has opened lies over the marks.
+            let both = [GLOW, CARD].map(|label| app.get_webview_window(label));
+            for window in both.iter().flatten() {
+                raise(window)?;
+            }
         }
+        seen_marks = at.is_some() && shows.is_some();
     }
     if let Some(window) = app.get_webview_window(GLOW).filter(|_| at.is_none()) {
         if window.is_visible()? {
@@ -331,6 +345,19 @@ fn draw(app: &AppHandle) -> tauri::Result<()> {
             window.hide()?;
         }
     }
+    Ok(seen_marks)
+}
+
+/// Puts one of the two windows over the other, and over all else.
+fn raise(window: &WebviewWindow) -> tauri::Result<()> {
+    #[cfg(windows)]
+    system::raise(window.hwnd()?.0);
+    // Said again, GNOME also puts it over the light.
+    #[cfg(target_os = "linux")]
+    window.set_always_on_top(true)?;
+    // Shown again, it goes to the front of those that are always on top.
+    #[cfg(target_os = "macos")]
+    window.show()?;
     Ok(())
 }
 
@@ -372,8 +399,7 @@ fn put(app: &AppHandle, label: &str, area: Area, say: &str) -> tauri::Result<()>
     Ok(())
 }
 
-/// A window on top of the others that never takes the keyboard. The light lets clicks through,
-/// which is also why Freefall can click under it.
+/// A window on top of the others that never takes the keyboard. The light lets clicks through.
 fn make(app: &AppHandle, label: &str) -> tauri::Result<WebviewWindow> {
     let page = WebviewUrl::App(format!("{label}.html").into());
     let window = WebviewWindowBuilder::new(app, label, page)
@@ -448,15 +474,16 @@ pub fn card_press(app: AppHandle, press: Press) -> tauri::Result<()> {
 mod system {
     use std::ffi::c_void;
 
+    pub use flow_app::reach::on_top;
     use windows_sys::core::BOOL;
-    use windows_sys::Win32::Foundation::{HWND, POINT};
+    use windows_sys::Win32::Foundation::HWND;
     use windows_sys::Win32::UI::Shell::{
         SHQueryUserNotificationState, QUNS_BUSY, QUNS_PRESENTATION_MODE,
         QUNS_RUNNING_D3D_FULL_SCREEN,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetAncestor, SetWindowPos, SystemParametersInfoW, WindowFromPoint, GA_ROOT, HWND_TOPMOST,
-        SPI_GETSCREENREADER, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        SetWindowPos, SystemParametersInfoW, HWND_TOPMOST, SPI_GETSCREENREADER, SWP_NOACTIVATE,
+        SWP_NOMOVE, SWP_NOSIZE,
     };
 
     /// A game, a film or a talk fills the screen.
@@ -490,13 +517,6 @@ mod system {
 
     pub fn see_through() -> bool {
         true
-    }
-
-    /// Whether this window is what one would click at a place.
-    pub fn on_top(_app: &str, window: isize, (x, y): (i32, i32)) -> bool {
-        // SAFETY: both only ask, and take any place and any window.
-        let there = unsafe { GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) };
-        there as isize == window
     }
 }
 
@@ -566,59 +586,19 @@ mod tests {
                 bottom: top + high,
             },
             screen: SCREEN,
-            scale: 1.0,
         }
     }
 
-    fn now(picture: (u32, u32), at: (u32, u32)) -> Now {
-        Now {
-            app: "testpad".into(),
-            picture,
-            path: vec![at],
-            ..Now::default()
-        }
-    }
-
-    /// Sizes as Freefall 0.2 gave them for a small app at 100 %.
     #[test]
-    fn the_cursor_goes_where_freefall_does() {
-        let at = |now: &Now, one: Seen| aim(now, &[one]).map(|(_, path)| path);
-        let pad = seen(647, 306, 626, 413);
-        assert_eq!(at(&now((642, 429), (81, 362)), pad), Some(vec![(720, 660)]));
-        // At full size the picture is cut at the edges of the screen.
-        let full = seen(0, 0, 1920, 1032);
-        assert_eq!(
-            at(&now((1920, 1040), (72, 346)), full),
-            Some(vec![(72, 346)])
-        );
-        // A picture made half as large.
-        assert_eq!(at(&now((321, 214), (40, 181)), pad), Some(vec![(719, 660)]));
-    }
-
-    #[test]
-    fn there_is_no_cursor_when_the_place_is_not_sure() {
-        let pad = seen(647, 306, 626, 413);
-        let asked = now((642, 429), (81, 362));
-        // The window has another size by now, two windows fit, or none is there.
-        assert!(aim(&asked, &[seen(647, 306, 700, 413)]).is_none());
-        assert!(aim(&asked, &[pad, seen(100, 100, 626, 413)]).is_none());
-        assert!(aim(&asked, &[]).is_none());
-        assert!(aim(&now((0, 0), (0, 0)), &[pad]).is_none());
-        // A place outside the window is not pointed at.
-        let (_, path) = aim(&now((642, 429), (900, 20)), &[pad]).unwrap();
-        assert!(path.is_empty());
-    }
-
-    #[test]
-    fn noons_own_work_is_shown_in_the_window_it_names() {
+    fn work_is_shown_in_the_window_it_is_done_in() {
         let (mut front, pad) = (seen(100, 100, 626, 413), seen(647, 306, 626, 413));
         front.window = 2;
         let at = |window, at| {
-            let own = Now {
+            let now = Now {
                 spot: Some((window, at)),
                 ..Now::default()
             };
-            aim(&own, &[front, pad]).map(|(seen, path)| (seen.window, path))
+            aim(&now, &[front, pad]).map(|(seen, path)| (seen.window, path))
         };
         assert_eq!(at(1, Some((720, 660))), Some((1, vec![(720, 660)])));
         // An entry of a menu can hang out of the window.
@@ -642,7 +622,12 @@ mod tests {
         assert_eq!(at(Some(seen(1400, 700, 400, 300).area), &[]), (1544, 16));
         assert_eq!(at(Some(seen(960, 0, 960, 1032).area), &[]), (16, 924));
         assert_eq!(at(Some(work), &[]), (1544, 924));
-        assert_eq!(at(Some(work), &[(1600, 1000)]), (1544, 16));
+        let used = Area::from([1600, 1000, 1601, 1001]);
+        assert_eq!(at(Some(work), &[used]), (1544, 16));
+        // The label of what is marked is somewhere round it.
+        let marked = Area::from([1400, 900, 1500, 930]);
+        assert_eq!(at(Some(work), &[marked]), (1544, 924));
+        assert_eq!(at(Some(work), &[marked.grown(48)]), (1544, 16));
     }
 
     /// The pages say what is said here, and where: a name that differs shows nothing.

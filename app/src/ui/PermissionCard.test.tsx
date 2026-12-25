@@ -53,6 +53,28 @@ test("a task in an app shows the app and all of the task", () => {
   expect(draw(plan({ tool: "mcp__noon__desktop_task", input: { app: "notepad", task: "Send it" }, wants }))).toContain("is asked about again");
 });
 
+test("steps that are done in one go are all shown, a line for each", () => {
+  const steps = ['press "Send"', 'type "<b>Bo</b>" in "Your name"'];
+  const wants = ['press "Send" in mail, this once'];
+  const html = draw(plan({ tool: "mcp__noon__do_steps", input: { steps }, summary: steps.join(", "), wants }));
+  expect(html).toContain("Claude wants to do these steps");
+  expect(html).toContain("press &quot;Send&quot;\ntype &quot;&lt;b&gt;Bo&lt;/b&gt;&quot; in &quot;Your name&quot;</pre>");
+  expect(html).toContain("This yes is for this once.");
+  // A small model writes them as one text.
+  expect(draw(plan({ tool: "do_steps", input: { steps: 'in "mail"\npress "Send"' }, wants }))).toContain("in &quot;mail&quot;\npress");
+});
+
+test("a note for an app is read before it is kept, and the card says where it goes", () => {
+  const note = "Sign with <b>Best, Sam</b>";
+  const wants = ["keep this note for mail"];
+  const html = draw(plan({ tool: "mcp__noon__desktop_note", input: { app: "mail", note }, summary: `mail: ${note}`, wants }));
+  expect(html).toContain("Claude wants to keep a note for an app");
+  expect(html).toContain("<strong>mail</strong>");
+  expect(html).toContain("Sign with &lt;b&gt;Best, Sam&lt;/b&gt;</pre>");
+  expect(html).toContain("You delete it under &quot;This computer&quot;.");
+  expect(html).not.toContain("rest of this chat");
+});
+
 test("working in an app shows all of the text, or the button", () => {
   const act = (input: Record<string, unknown>, summary = "") =>
     draw(plan({ tool: "mcp__noon__desktop_act", input: { app: "notepad", ...input }, summary }));
@@ -122,7 +144,7 @@ describe("a flow a model wants to run", () => {
 
   test("shows a flow that is to be saved, in full", () => {
     const html = draw(run({ tool: "write_flow", input: { markdown: "---\nname: Swarm\n---" } }));
-    expect(html).toContain("wants to save a new flow");
+    expect(html).toContain("wants to save a flow");
     expect(html).toContain("name: Swarm");
   });
 });

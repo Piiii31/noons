@@ -4,7 +4,7 @@
 //! Nearly all of it is done while the app stays where it is. Only a list that drops down and a key
 //! that none of the app's menus has wait until the person's hands are off the keyboard.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
 use std::ffi::c_void;
 use std::fs;
@@ -24,18 +24,24 @@ use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
 use core_foundation::number::CFNumber;
 use core_foundation::string::{CFString, CFStringRef};
 use core_foundation::url::{kCFURLLocalizedNameKey, CFURLRef, CFURL};
-use core_graphics::event::{CGEvent, CGEventFlags, CGEventTapLocation};
+use core_graphics::access::ScreenCaptureAccess;
+use core_graphics::event::{
+    CGEvent, CGEventFlags, CGEventTapLocation, CGEventType, CGMouseButton, ScrollEventUnit,
+};
 use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 use core_graphics::geometry::{CGPoint, CGRect, CGSize};
 use core_graphics::window as cg;
 use objc2_app_kit::NSRunningApplication;
 
-use super::apps::{self, Deed, Desk, Go, Opened, Thing};
+use super::apps::mouse::{self, Mouse, Stir};
+use super::apps::{self, Deed, Desk, Go, Hand, Opened, Shot, Thing};
 use super::desktop;
 
 /// The most that is read of a window: things in all, things in one other thing, and for how long.
 const MOST_THINGS: usize = 1_500;
 const MOST_IN_ONE: usize = 100;
+/// The same for a list that is read with what is out of sight.
+const MOST_AWAY: usize = 10_000;
 const MOST_TIME: Duration = Duration::from_secs(5);
 /// The most entries of one list that are looked at.
 const MOST_ENTRIES: CFIndex = 1_000;
@@ -54,6 +60,9 @@ const TO_LOOK: Duration = Duration::from_secs(3);
 const TO_START: Duration = Duration::from_secs(10);
 
 const NO_KEYS: &str = "none of the app's menus has that shortcut, and on a Mac Noon presses such keys only through a menu. Use `click` on a button or on an entry of a menu";
+const NO_MOUSE: &str = "the Mac does not let Noon use the mouse";
+/// So many lines are one notch of the wheel.
+const LINES: i32 = 5;
 const NOT_ALLOWED: &str = "This Mac does not let Noon work in apps yet. Tell the person to press \"This computer\" below the message box in Noon, then \"Let Noon work in apps\": that opens the page of the System Settings where they allow it";
 
 /// What the service answers when something does not work.
@@ -74,6 +83,7 @@ extern "C" {
     fn AXUIElementGetTypeID() -> CFTypeID;
     fn AXUIElementCreateApplication(process: i32) -> CFTypeRef;
     fn AXUIElementCreateSystemWide() -> CFTypeRef;
+    fn AXUIElementCopyElementAtPosition(app: CFTypeRef, x: f32, y: f32, to: *mut CFTypeRef) -> i32;
     fn AXUIElementSetMessagingTimeout(of: CFTypeRef, seconds: f32) -> i32;
     fn AXUIElementCopyMultipleAttributeValues(
         of: CFTypeRef,
@@ -142,11 +152,26 @@ pub(super) fn allowed() -> bool {
     allows(None, false)
 }
 
-/// Opens the page of the System Settings where the person allows it, with Noon in its list.
-pub(super) fn ask_to_allow() {
-    allows(Some("*"), true);
+/// Whether the person lets Noon see what windows look like.
+pub(super) fn sees() -> bool {
+    ScreenCaptureAccess.preflight()
+}
+
+/// Opens the page of the System Settings where the person allows it, with Noon in its list: to work
+/// in apps, or to see what they look like.
+pub(super) fn ask_to_allow(looks: bool) {
+    let list = match looks {
+        true => {
+            ScreenCaptureAccess.request();
+            "ScreenCapture"
+        }
+        false => {
+            allows(Some("*"), true);
+            "Accessibility"
+        }
+    };
     // It has this address on each version, whatever the list is called there.
-    let page = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
+    let page = format!("x-apple.systempreferences:com.apple.preference.security?Privacy_{list}");
     let opened = Command::new("/usr/bin/open").arg(page).status();
     if let Err(why) = opened {
         eprintln!("the System Settings could not be opened: {why}");
@@ -500,6 +525,77 @@ fn idle() -> Duration {
     since(ANY)
 }
 
+/// The person's mouse. The Mac lends it with the permission Noon has for the apps.
+#[derive(Default)]
+struct Own {
+    /// Its button is down, so what comes is dragging.
+    down: Cell<bool>,
+}
+
+impl Mouse for Own {
+    fn idle(&self) -> Duration {
+        idle()
+    }
+
+    fn at(&self) -> Result<(i32, i32), String> {
+        let at = CGEvent::new(hand()?).map_err(|()| NO_MOUSE)?.location();
+        Ok((at.x.round() as i32, at.y.round() as i32))
+    }
+
+    fn stir(&self, to: (i32, i32), all: &[Stir]) -> Result<(), String> {
+        let at = CGPoint::new(to.0.into(), to.1.into());
+        let mouse = |what| {
+            let event = CGEvent::new_mouse_event(hand()?, what, at, CGMouseButton::Left);
+            event.map_err(|()| NO_MOUSE.to_string())
+        };
+        // All of them first, so that a button never stays down.
+        let mut events = vec![mouse(match self.down.get() {
+            true => CGEventType::LeftMouseDragged,
+            false => CGEventType::MouseMoved,
+        })?];
+        for one in all {
+            if !matches!(one, Stir::Turn { .. }) {
+                self.down.set(*one == Stir::Down);
+            }
+            events.push(match one {
+                Stir::Down => mouse(CGEventType::LeftMouseDown)?,
+                Stir::Up => mouse(CGEventType::LeftMouseUp)?,
+                Stir::Turn { up } => {
+                    let lines = if *up { LINES } else { -LINES };
+                    CGEvent::new_scroll_event(hand()?, ScrollEventUnit::LINE, 1, lines, 0, 0)
+                        .map_err(|()| NO_MOUSE)?
+                }
+            });
+        }
+        events.iter().for_each(|e| e.post(CGEventTapLocation::HID));
+        Ok(())
+    }
+}
+
+/// Where Noon's own keys and clicks come from. The person's keys play no part in one of this kind.
+fn hand() -> Result<CGEventSource, String> {
+    CGEventSource::new(CGEventSourceStateID::Private).map_err(|()| NO_MOUSE.into())
+}
+
+/// Whether one thing is another, or has it in it.
+fn holds(outer: &CFType, inner: &CFType) -> bool {
+    let up = |one: &CFType| ask(one, &["AXParent"]).ok()?.thing("AXParent");
+    let mut all = std::iter::successors(Some(inner.clone()), up).take(200);
+    all.any(|one| one == *outer)
+}
+
+/// Whether a click at a place goes to this thing or to something in it. An app that does not tell
+/// so exactly names something around it, or nothing.
+fn lies(app: &CFType, it: &CFType, (x, y): (i32, i32)) -> bool {
+    let mut there: CFTypeRef = ptr::null();
+    // SAFETY: it only asks, and what it gives is let go of here.
+    let there = unsafe {
+        AXUIElementCopyElementAtPosition(app.as_CFTypeRef(), x as f32, y as f32, &mut there);
+        (!there.is_null()).then(|| CFType::wrap_under_create_rule(there))
+    };
+    there.is_none_or(|there| holds(it, &there) || holds(&there, it))
+}
+
 /// The keys that are at the same place on every keyboard, by their numbers there. Where a letter is
 /// depends on the language, so letters are pressed only through the menus.
 const CODES: [(&str, u16); 26] = [
@@ -540,8 +636,7 @@ fn strike(said: &str) -> Result<(), String> {
         .find(|(name, _)| *name == last)
         .ok_or(NO_KEYS)?;
     let refused = |()| "the Mac did not take the keys".to_string();
-    // The person's own keys play no part in one of this kind.
-    let source = CGEventSource::new(CGEventSourceStateID::Private).map_err(refused)?;
+    let source = hand()?;
     for down in [true, false] {
         let hit = CGEvent::new_keyboard_event(source.clone(), *code, down).map_err(refused)?;
         let mut held = hit.get_flags();
@@ -681,13 +776,29 @@ struct Reading {
     sight: [i32; 4],
     /// What is taken in now is part of something that can be pressed.
     pressed: bool,
+    /// What is out of sight is taken in too.
+    away: bool,
     things: Vec<Thing>,
     until: Instant,
 }
 
 impl Reading {
+    fn of(window: &Opened, sight: [i32; 4]) -> Reading {
+        Reading {
+            page: desktop::browser(&window.app),
+            behind: false,
+            title: window.title.clone(),
+            sight,
+            pressed: false,
+            away: false,
+            things: Vec::new(),
+            until: Instant::now() + MOST_TIME,
+        }
+    }
+
     fn full(&self) -> bool {
-        self.things.len() >= MOST_THINGS || Instant::now() >= self.until
+        let most = if self.away { MOST_AWAY } else { MOST_THINGS };
+        self.things.len() >= most || Instant::now() >= self.until
     }
 
     fn say(&mut self, deep: usize, words: &str) {
@@ -724,8 +835,10 @@ pub(super) fn desk() -> Result<Box<dyn Desk>, String> {
 }
 
 /// What is in a thing. A long list gives only what shows of it.
-fn inside_of(one: &CFType, kind: &str) -> Vec<CFType> {
+fn inside_of(one: &CFType, kind: &str, away: bool) -> Vec<CFType> {
     let part = match kind {
+        "AXTable" | "AXOutline" if away => "AXRows",
+        _ if away => "AXChildren",
         "AXTable" | "AXOutline" => "AXVisibleRows",
         "AXList" => "AXVisibleChildren",
         _ => "AXChildren",
@@ -1065,11 +1178,11 @@ impl Seer {
     /// Takes in what is in a thing.
     fn inside(&self, of: &CFType, kind: &str, deep: usize, to: &mut Reading) {
         let mut shown = 0;
-        for one in inside_of(of, kind) {
+        for one in inside_of(of, kind, to.away) {
             if to.full() {
                 return;
             }
-            if shown == MOST_IN_ONE {
+            if shown == MOST_IN_ONE && !to.away {
                 let more = "There is more here: scroll, or look for it another way";
                 return to.say(deep, more);
             }
@@ -1089,7 +1202,7 @@ impl Seer {
             "AXSheet" | "AXPopover" | "AXMenu" | "AXDrawer"
         );
         let area = told.area();
-        if !over && area.is_some_and(|area| !meets(area, to.sight)) {
+        if !over && !to.away && area.is_some_and(|area| !meets(area, to.sight)) {
             return false;
         }
         let Some(mut role) = role_of(&kind, &sort) else {
@@ -1192,7 +1305,7 @@ impl Seer {
             _ if plain => !to.pressed && can(one, "AXPress"),
             _ => false,
         };
-        if presses && plain {
+        if presses && plain && role != "img" {
             role = "button";
         }
         if role == "img" && name.is_empty() {
@@ -1220,7 +1333,6 @@ impl Seer {
             ("has the focus", told.is("AXFocused") == Some(true)),
         ];
         let marks = marks.iter().filter(|(_, holds)| *holds);
-        let [left, top, right, bottom] = area.unwrap_or_default();
         // Those that nobody named are called so by the Mac's own tools.
         let id = Some(told.text("AXIdentifier")).filter(|id| !id.starts_with("_NS:"));
         let at = to.things.len();
@@ -1234,7 +1346,7 @@ impl Seer {
             marks: marks.map(|(mark, _)| mark.to_string()).collect(),
             usable: (enabled && (presses || types)) || scrolls || page,
             secret,
-            at: ((left + right) / 2, (top + bottom) / 2),
+            area: area.unwrap_or_default(),
         });
         self.keep(&key, one, &kind, Some(holder));
         for entry in unfolds.unwrap_or_default() {
@@ -1471,7 +1583,7 @@ impl Seer {
         } else {
             "AXScrollDownByPage"
         };
-        let end = "it does not go further that way".to_string();
+        let end = apps::AT_END.to_string();
         let mut at = Some(one.it.clone());
         for _ in 0..4 {
             let Some(area) = at else { break };
@@ -1500,6 +1612,31 @@ impl Seer {
             at = told.thing("AXParent");
         }
         self.scroll_to_next(&one.it, up)?.then_some(()).ok_or(end)
+    }
+
+    /// The same with the person's mouse, or a press with it. The window comes to the front for that.
+    fn there(
+        &self,
+        window: &Opened,
+        thing: Option<&Thing>,
+        deed: &Deed,
+        go: Go,
+    ) -> Result<(), String> {
+        let place = self.place(window)?;
+        let thing = thing.ok_or(apps::NO_PLACES)?;
+        let one = self.found.borrow().get(&thing.key).cloned();
+        let one = one.ok_or("it is gone")?;
+        self.bring(&place, None, go)?;
+        let [left, top, right, bottom] = thing.area;
+        let at = ((left + right) / 2, (top + bottom) / 2);
+        // Where something is let go only the window counts.
+        let clear = |spot| {
+            on_top(&window.app, window.window, spot)
+                && (spot != at || lies(&place.1, &one.it, spot))
+        };
+        // No app goes on by more than about so many dots for each, and nothing may be left out.
+        let notches = ((bottom - top) / 120).clamp(1, 10) as usize;
+        mouse::lent(&Own::default(), at, deed, notches, &clear, go)
     }
 
     /// How far its bar goes for one page.
@@ -1632,15 +1769,8 @@ impl Desk for Seer {
         let sheet = sheets.next();
         let mut turn = 0;
         loop {
-            let mut reading = Reading {
-                page,
-                behind: !in_front(app),
-                title: window.title.clone(),
-                sight: top_told.area().unwrap_or(window.area),
-                pressed: false,
-                things: Vec::new(),
-                until: Instant::now() + MOST_TIME,
-            };
+            let mut reading = Reading::of(window, top_told.area().unwrap_or(window.area));
+            reading.behind = !in_front(app);
             if !page && sheet.is_none() {
                 for (at, menu) in menus(app).iter().enumerate() {
                     self.take_entry(menu, 1, at == 0, &mut reading);
@@ -1684,13 +1814,86 @@ impl Desk for Seer {
         }
     }
 
+    fn all_in(&self, window: &Opened, on: &Thing) -> Result<Vec<Thing>, String> {
+        let one = self.found.borrow().get(&on.key).cloned();
+        let one = one.ok_or(apps::CHANGED)?;
+        let mut to = Reading::of(window, on.area);
+        to.away = true;
+        self.inside(&one.it, &one.kind, 0, &mut to);
+        Ok(to.things)
+    }
+
+    fn brings(&self, window: &Opened, key: &str) -> Result<(), String> {
+        let known = || self.found.borrow().get(key).map(|one| one.it.clone());
+        let one = known().or_else(|| {
+            let mut to = Reading::of(window, window.area);
+            to.away = true;
+            self.inside(&self.place(window).ok()?.2, "AXWindow", 0, &mut to);
+            known()
+        });
+        let one = one.ok_or(apps::CHANGED)?;
+        if act(&one, "AXScrollToVisible").is_ok() {
+            return Ok(());
+        }
+        // Lists of the Mac's own do not know that. So their bar goes down as far as this is in it.
+        let area = |of: &CFType| ask(of, &["AXPosition", "AXSize"]).ok()?.area();
+        let [_, top, ..] = area(&one).ok_or(apps::CHANGED)?;
+        let mut at = Some(one);
+        for _ in 0..20 {
+            let Some(outer) = at else { break };
+            let told = ask(&outer, &["AXVerticalScrollBar", "AXParent"]).map_err(why)?;
+            let all = list(&outer, "AXContents").unwrap_or_default();
+            let all = all.first().and_then(area);
+            let parts = told.thing("AXVerticalScrollBar").zip(area(&outer)).zip(all);
+            if let Some(((bar, seen), all)) = parts {
+                let [seen, all] = [seen, all].map(|[_, top, _, bottom]| (top, bottom - top));
+                let (down, most) = (top - all.0 - seen.1 / 2, (all.1 - seen.1).max(1));
+                let far = (f64::from(down) / f64::from(most)).clamp(0.0, 1.0);
+                return set(&bar, "AXValue", &CFNumber::from(far));
+            }
+            at = told.thing("AXParent");
+        }
+        Err(apps::CHANGED.into())
+    }
+
+    fn lets_go(&self) {
+        mouse::back(&Own::default());
+    }
+
+    fn hands(&self, deed: &Deed) -> &'static [Hand] {
+        match deed {
+            Deed::Press | Deed::Scroll { .. } => &[Hand::Quiet, Hand::Mouse],
+            Deed::Hover | Deed::Drag { .. } => &[Hand::Mouse],
+            _ => &[Hand::Quiet],
+        }
+    }
+
+    /// Noon tells no app here of a click at a place, so this only helps a model to understand.
+    fn picture(&self, window: isize) -> Option<Shot> {
+        if !sees() {
+            return None;
+        }
+        let area = drawn(true).into_iter().find(|one| one.window == window)?;
+        let file = tempfile::Builder::new().suffix(".png").tempfile().ok()?;
+        let made = Command::new("/usr/sbin/screencapture")
+            .args(["-x", "-o", "-l", &window.to_string()])
+            .arg(file.path())
+            .status();
+        made.ok().filter(|made| made.success())?;
+        Shot::read(file.path(), area.area)
+    }
+
     fn does(
         &self,
         window: &Opened,
         thing: Option<&Thing>,
         deed: &Deed,
+        hand: Hand,
         go: Go,
     ) -> Result<(), String> {
+        if hand == Hand::Mouse {
+            return self.there(window, thing, deed, go);
+        }
         let place = self.place(window)?;
         let one = thing.and_then(|thing| self.found.borrow().get(&thing.key).cloned());
         let needed = || one.as_ref().ok_or("it is gone".to_string());
@@ -1716,10 +1919,13 @@ impl Desk for Seer {
             Deed::Write(text) => self.write(needed()?, text, false, page)?,
             Deed::Add(text) => self.write(needed()?, text, true, page)?,
             Deed::Keys(keys) => self.keys(&place, one.as_ref(), &keys.said, go)?,
+            Deed::Focus if thing.is_none() => self.bring(&place, None, go)?,
             Deed::Focus => set(&needed()?.it, "AXFocused", &CFBoolean::true_value())?,
             Deed::Scroll { up } => self.scroll(needed()?, *up)?,
+            Deed::Click { .. } | Deed::Hover | Deed::Drag { .. } => {
+                return Err(apps::NO_PLACES.into())
+            }
         }
-        sleep(SETTLE);
         Ok(())
     }
 

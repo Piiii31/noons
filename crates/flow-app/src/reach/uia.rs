@@ -2,65 +2,99 @@
 //! Automation. A desk is made for one call and stays on the thread of that call.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::c_void;
 use std::path::Path;
-use std::sync::mpsc;
+use std::sync::{mpsc, Mutex, MutexGuard, PoisonError};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use windows::core::{w, Interface, BOOL, BSTR, GUID, HSTRING, PCWSTR, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, PROPERTYKEY, RECT, WPARAM};
+use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
+use windows::Media::Ocr::{OcrEngine, OcrResult};
+use windows::Storage::Streams::DataWriter;
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, PROPERTYKEY, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DWMWINDOWATTRIBUTE,
 };
+use windows::Win32::Graphics::Gdi::{
+    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GdiFlush, ScreenToClient,
+    SelectObject, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS,
+};
+use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT,
     COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED,
 };
+use windows::Win32::System::DataExchange::GetClipboardSequenceNumber;
 use windows::Win32::System::Ole::{
     SafeArrayDestroy, SafeArrayGetElement, SafeArrayGetLBound, SafeArrayGetUBound,
 };
 use windows::Win32::System::SystemInformation::GetTickCount;
+use windows::Win32::System::SystemServices::MK_LBUTTON;
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::Controls::{GetComboBoxInfo, COMBOBOXINFO, EM_REPLACESEL, EM_SETSEL};
+use windows::Win32::UI::HiDpi::{
+    GetWindowDpiAwarenessContext, LogicalToPhysicalPointForPerMonitorDPI,
+    PhysicalToLogicalPointForPerMonitorDPI, SetThreadDpiAwarenessContext,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetLastInputInfo, IsWindowEnabled, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
-    KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, LASTINPUTINFO,
-    VIRTUAL_KEY, VK_CONTROL, VK_DELETE, VK_END, VK_PRIOR, VK_RETURN, VK_SHIFT,
+    GetLastInputInfo, IsWindowEnabled, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE,
+    KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
+    LASTINPUTINFO, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+    MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK,
+    MOUSEEVENTF_WHEEL, MOUSEINPUT, MOUSE_EVENT_FLAGS, VIRTUAL_KEY, VK_CONTROL, VK_DELETE, VK_END,
+    VK_PRIOR, VK_RETURN, VK_SHIFT,
 };
 use windows::Win32::UI::Shell::{
     BHID_EnumItems, IEnumShellItems, IShellItem, IShellItem2, SHCreateItemFromParsingName,
     ShellExecuteW, SIGDN, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, EnumWindows, GetAncestor, GetClassNameW, GetDlgCtrlID, GetForegroundWindow,
-    GetParent, GetWindow, GetWindowLongW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
+    ChildWindowFromPointEx, EnumChildWindows, EnumWindows, GetAncestor, GetClassNameW,
+    GetCursorPos, GetDlgCtrlID, GetForegroundWindow, GetParent, GetSystemMetrics, GetWindow,
+    GetWindowLongW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
     IsWindowVisible, PostMessageW, SendMessageTimeoutW, SetForegroundWindow, ShowWindow,
-    CBN_SELCHANGE, CBN_SELENDOK, CBS_DROPDOWNLIST, CB_FINDSTRINGEXACT, CB_GETDROPPEDSTATE,
-    CB_SETCURSEL, CB_SHOWDROPDOWN, GA_ROOT, GA_ROOTOWNER, GWL_EXSTYLE, GWL_STYLE, GW_OWNER,
-    LBN_SELCHANGE, LB_GETCURSEL, SMTO_ABORTIFHUNG, SW_SHOWNOACTIVATE, SW_SHOWNORMAL, WM_COMMAND,
-    WM_GETTEXTLENGTH, WS_EX_TRANSPARENT,
+    SystemParametersInfoW, WindowFromPoint, CBN_SELCHANGE, CBN_SELENDOK, CBS_DROPDOWNLIST,
+    CB_FINDSTRINGEXACT, CB_GETDROPPEDSTATE, CB_SETCURSEL, CB_SHOWDROPDOWN, CWP_SKIPDISABLED,
+    CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, GA_ROOT, GA_ROOTOWNER, GWL_EXSTYLE, GWL_STYLE,
+    GW_OWNER, HTCLIENT, HTTRANSPARENT, LBN_SELCHANGE, LB_GETCURSEL, PW_RENDERFULLCONTENT,
+    SMTO_ABORTIFHUNG, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_SWAPBUTTON, SM_XVIRTUALSCREEN,
+    SM_YVIRTUALSCREEN, SPI_GETWHEELSCROLLLINES, SW_SHOWNOACTIVATE, SW_SHOWNORMAL, WHEEL_DELTA,
+    WM_COMMAND, WM_GETOBJECT, WM_GETTEXTLENGTH, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WS_EX_TRANSPARENT,
 };
 
-use super::apps::{self, Deed, Desk, Go, Keys, Opened, Thing, STOPPED};
+use super::act::{secret, NOT_TYPED};
+use super::apps::mouse::{self, Mouse, Stir};
+use super::apps::{
+    self, inside, Deed, Desk, Go, Hand, Keys, Opened, Shot, Thing, Word, AT_END, CHANGED, CROSS,
+    NO_PLACES, STOPPED,
+};
 use super::desktop;
 
 /// The most that is read of a window: things in all, things in one other thing, and for how long.
 const MOST_THINGS: usize = 1_500;
+/// The same with what is out of sight.
+const MOST_AWAY: usize = 10_000;
 const MOST_IN_ONE: usize = 100;
 const MOST_TIME: Duration = Duration::from_secs(5);
+/// A window that is read in one go within this time is never read another way.
+const FAST: Duration = Duration::from_millis(120);
+/// How long a web page gets to tell what is in it, when it is first asked.
+const TO_WAKE: Duration = Duration::from_millis(2_100);
 /// The most signs that are read of one text.
 const MOST_TEXT: i32 = 20_000;
 /// How long an app gets to show what came of something.
 const SETTLE: Duration = Duration::from_millis(400);
 /// A press that has not come back by then has opened a question that waits for its answer.
 const PRESSED: Duration = Duration::from_millis(1_500);
-/// How long Noon waits for that before it steps aside. Someone who writes on in Noon stays there.
+/// How long Noon waits for the person's hands before it steps aside. Someone who writes on in Noon
+/// stays there.
 const TO_LOOK: Duration = Duration::from_secs(3);
 
 /// Everything that is asked of a thing in one go: each question by itself takes a trip to the app.
@@ -115,6 +149,8 @@ impl Drop for Com {
 struct Seer {
     uia: IUIAutomation,
     cache: IUIAutomationCacheRequest,
+    /// The same for a thing with all that is in it.
+    whole: IUIAutomationCacheRequest,
     all: IUIAutomationCondition,
     /// What was read last, by its key.
     found: RefCell<HashMap<String, IUIAutomationElement>>,
@@ -123,9 +159,13 @@ struct Seer {
 }
 
 pub(super) fn desk() -> Result<Box<dyn Desk>, String> {
+    Ok(Box::new(seer()?))
+}
+
+fn seer() -> Result<Seer, String> {
     let com = Com::new(COINIT_MULTITHREADED)?;
     // SAFETY: calls to Windows' own objects, which live as long as this holds them.
-    let seer = unsafe {
+    unsafe {
         let made = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER);
         let uia: IUIAutomation = made.map_err(why)?;
         // An app that hangs holds a question up for this long, in milliseconds.
@@ -135,19 +175,25 @@ pub(super) fn desk() -> Result<Box<dyn Desk>, String> {
             // Else whatever is used gets the focus first, and a browser comes to the front with it.
             uia.SetAutoSetFocus(false).map_err(why)?;
         }
-        let cache = uia.CreateCacheRequest().map_err(why)?;
-        for one in ASKED {
-            cache.AddProperty(one).map_err(why)?;
-        }
-        Seer {
+        let asks = |far: TreeScope| {
+            let cache = uia.CreateCacheRequest()?;
+            for one in ASKED {
+                cache.AddProperty(one)?;
+            }
+            cache.SetTreeScope(far)?;
+            Ok(cache)
+        };
+        let cache = asks(TreeScope_Element).map_err(why)?;
+        let whole = asks(TreeScope_Subtree).map_err(why)?;
+        Ok(Seer {
             all: uia.ControlViewCondition().map_err(why)?,
             uia,
             cache,
+            whole,
             found: RefCell::default(),
             _com: com,
-        }
-    };
-    Ok(Box::new(seer))
+        })
+    }
 }
 
 fn why(e: windows::core::Error) -> String {
@@ -160,6 +206,14 @@ pub(super) fn windows() -> Vec<Opened> {
     // SAFETY: `add` is called before this returns, with the pointer to `all` given here.
     let _ = unsafe { EnumWindows(Some(add), LPARAM((&raw mut all) as isize)) };
     all.into_iter().filter_map(opened).collect()
+}
+
+/// Whether a window of an app, or a menu of it, is what one would click at a place.
+pub fn on_top(app: &str, window: isize, (x, y): (i32, i32)) -> bool {
+    // SAFETY: both only ask, and take any place and any window.
+    let there = unsafe { GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) };
+    let menu = |one: Opened| one.app == app && one.title.is_empty();
+    there.0 as isize == window || opened(there).is_some_and(menu)
 }
 
 /// Shows a window that is minimized. Windows puts it behind the one the person works in.
@@ -292,8 +346,21 @@ fn program(process: u32) -> Option<String> {
         read.ok()?;
     }
     let path = String::from_utf16_lossy(&name[..length as usize]);
-    let name = Path::new(&path).file_stem()?.to_string_lossy();
-    Some(name.to_lowercase())
+    called(Path::new(&path), Path::is_file)
+}
+
+/// What a program is called: notepad. A helper that shows the windows of an app is called as that:
+/// those of Steam belong to steamwebhelper.
+fn called(path: &Path, is_there: impl Fn(&Path) -> bool) -> Option<String> {
+    let name = path.file_stem()?.to_string_lossy().to_lowercase();
+    let its_app = |folder: &Path| {
+        let app = folder.file_name()?.to_string_lossy().to_lowercase();
+        let helps = name.strip_prefix(&app)?.contains("helper");
+        (helps && is_there(&folder.join(format!("{app}.exe")))).then_some(app)
+    };
+    let app = path.ancestors().skip(1).find_map(its_app);
+    let app = app.filter(|_| desktop::kept_out(&name).is_none());
+    Some(app.unwrap_or(name))
 }
 
 /// What is read of a window so far.
@@ -301,13 +368,18 @@ struct Reading {
     window: HWND,
     /// It is a browser's, so its links are those of a page.
     page: bool,
+    /// It came in one go, so what is in each thing is there already.
+    whole: bool,
+    /// What is out of sight counts too.
+    away: bool,
     things: Vec<Thing>,
     until: Instant,
 }
 
 impl Reading {
     fn full(&self) -> bool {
-        self.things.len() >= MOST_THINGS || Instant::now() >= self.until
+        let most = if self.away { MOST_AWAY } else { MOST_THINGS };
+        self.things.len() >= most || Instant::now() >= self.until
     }
 }
 
@@ -397,11 +469,58 @@ fn page(one: &IUIAutomationElement) -> Option<String> {
     }
 }
 
+/// How long it took last to read a window, by what it is called: in one go, and piece by piece. It is
+/// nothing as long as nobody knows.
+type Took = BTreeMap<(isize, String), [Duration; 2]>;
+static TOOK: Mutex<Took> = Mutex::new(BTreeMap::new());
+
+fn took() -> MutexGuard<'static, Took> {
+    TOOK.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 impl Seer {
+    /// What is in a window. In one go each thing does not take a trip to the app, but what is out of
+    /// sight comes along. So of a long page the faster way is taken.
+    fn all_of(&self, window: &Opened, away: bool) -> Result<Reading, String> {
+        let handle = HWND(window.window as *mut c_void);
+        let called = (window.window, window.title.clone());
+        let [whole, pieces] = took().get(&called).copied().unwrap_or_default();
+        let fast = whole < FAST || (!pieces.is_zero() && whole < pieces);
+        // Beside an open drop-down list Windows gives all the other windows on the screen.
+        let mut whole = fast && !parts_of(handle).into_iter().any(is_combo);
+        let mut since = Instant::now();
+        // SAFETY: it takes any window, and one that is gone is an error.
+        let read = |cache| unsafe { self.uia.ElementFromHandleBuildCache(handle, cache) };
+        let mut top = read(if whole { &self.whole } else { &self.cache });
+        if whole && top.is_err() {
+            took().insert(called.clone(), [Duration::MAX, Duration::ZERO]);
+            (whole, since) = (false, Instant::now());
+            top = read(&self.cache);
+        }
+        let top = top.map_err(why)?;
+        let mut reading = Reading {
+            window: handle,
+            page: desktop::browser(&window.app),
+            whole,
+            away,
+            things: Vec::new(),
+            until: Instant::now() + MOST_TIME,
+        };
+        let key = mark(&top).unwrap_or_default();
+        self.inside(&top, &key, 0, &mut reading);
+        took().entry(called).or_default()[usize::from(!whole)] = since.elapsed();
+        Ok(reading)
+    }
+
     /// Takes in what is in a thing, and what is in that.
     fn inside(&self, of: &IUIAutomationElement, key: &str, deep: usize, to: &mut Reading) {
         // SAFETY: questions to objects that are held here.
-        let all = unsafe { of.FindAllBuildCache(TreeScope_Children, &self.all, &self.cache) };
+        let all = unsafe {
+            match to.whole {
+                true => of.GetCachedChildren(),
+                false => of.FindAllBuildCache(TreeScope_Children, &self.all, &self.cache),
+            }
+        };
         let Ok(all) = all else { return };
         let count = unsafe { all.Length() }.unwrap_or(0);
         let mut shown = 0;
@@ -417,7 +536,7 @@ impl Seer {
                 continue;
             }
             shown += 1;
-            if shown == MOST_IN_ONE && at + 1 < count {
+            if shown == MOST_IN_ONE && at + 1 < count && !to.away {
                 to.things.push(Thing {
                     deep,
                     role: "text".into(),
@@ -456,11 +575,11 @@ impl Seer {
         ];
         // The entries of an open menu may say they cannot be seen, as they are outside the bar it
         // hangs from. Those of a closed one have no size.
-        let unseen = is(one, UIA_IsOffscreenPropertyId) && kind != UIA_MenuItemControlTypeId;
+        let unseen =
+            !to.away && is(one, UIA_IsOffscreenPropertyId) && kind != UIA_MenuItemControlTypeId;
         if unseen || skipped.contains(&kind) {
             return false;
         }
-        let middle = ((at.left + at.right) / 2, (at.top + at.bottom) / 2);
         if kind == UIA_TitleBarControlTypeId {
             return self.cross(one, deep, to);
         }
@@ -513,6 +632,8 @@ impl Seer {
             let range = range.and_then(|v| f64::try_from(&v).ok());
             text = range.map(|n| n.to_string()).unwrap_or_default();
         }
+        // A browser says it of each text that is cut off at its end.
+        let scrolls = scrolls && !matches!(role, "text" | "link" | "button");
         let enabled = is(one, UIA_IsEnabledPropertyId);
         let mut marks = Vec::new();
         for (mark, holds) in [
@@ -555,10 +676,12 @@ impl Seer {
             marks,
             usable: enabled && (presses || types || scrolls),
             secret,
-            at: middle,
+            area: [at.left, at.top, at.right, at.bottom],
         });
         self.found.borrow_mut().insert(key.into(), one.clone());
-        if !matches!(role, "textbox" | "slider" | "progressbar") {
+        // A date on a web page has no text of its own, but a box for each of its parts.
+        let whole = role == "textbox" && is(one, UIA_IsTextPatternAvailablePropertyId);
+        if !whole && !matches!(role, "slider" | "progressbar") {
             self.inside(one, key, deep + 1, to);
         }
         true
@@ -577,19 +700,28 @@ impl Seer {
         let Some((cross, key)) = cross.ok().and_then(|c| Some((c.clone(), mark(&c)?))) else {
             return false;
         };
+        // SAFETY: as above.
+        let at = unsafe { cross.CachedBoundingRectangle() }.unwrap_or_default();
         to.things.push(Thing {
             deep,
             key: key.clone(),
             role: "button".into(),
-            name: "Close window".into(),
+            name: CROSS.into(),
             usable: is(&cross, UIA_IsEnabledPropertyId),
+            area: [at.left, at.top, at.right, at.bottom],
             ..Thing::default()
         });
         self.found.borrow_mut().insert(key, cross);
         true
     }
 
-    fn press(&self, window: HWND, one: &IUIAutomationElement, role: &str) -> Result<(), String> {
+    fn press(
+        &self,
+        window: HWND,
+        one: &IUIAutomationElement,
+        role: &str,
+        go: Go,
+    ) -> Result<(), String> {
         // SAFETY: calls to objects that are held here.
         unsafe {
             if matches!(role, "submenu" | "combobox") {
@@ -597,13 +729,10 @@ impl Seer {
                     UIA_ExpandCollapsePatternId,
                 );
                 if let Ok(opens) = opens {
-                    let is_open =
-                        opens.CurrentExpandCollapseState() == Ok(ExpandCollapseState_Expanded);
-                    let done = match is_open {
-                        true => opens.Collapse(),
-                        false => opens.Expand(),
+                    return match is_open(&opens) {
+                        true => opens.Collapse().map_err(why),
+                        false => self.open(window, one, &opens, go),
                     };
-                    return done.map_err(why);
                 }
                 let own = one.CachedNativeWindowHandle().unwrap_or_default();
                 if is_combo(own) {
@@ -644,6 +773,34 @@ impl Seer {
             );
             opens.and_then(|opens| opens.Expand()).map_err(why)
         }
+    }
+
+    /// Opens a list. That of a web page's own box closes again at once while the keyboard is not in
+    /// the page, as in a browser that is not in front.
+    fn open(
+        &self,
+        window: HWND,
+        one: &IUIAutomationElement,
+        opens: &IUIAutomationExpandCollapsePattern,
+        go: Go,
+    ) -> Result<(), String> {
+        // SAFETY: calls to objects that are held here.
+        let open = || unsafe { opens.Expand() }.map_err(why);
+        // A box that the page made itself tells of a choice too, and a second press would close it.
+        let own = unsafe {
+            one.CachedControlType() == Ok(UIA_ComboBoxControlTypeId)
+                && one.GetCurrentPattern(UIA_SelectionPatternId).is_err()
+                && on_a_page(one)
+        };
+        open()?;
+        if own {
+            sleep(SETTLE);
+            if !is_open(opens) {
+                self.focus(window, Some(one), go)?;
+                open()?;
+            }
+        }
+        Ok(())
     }
 
     /// A list of Windows' own does not tell its app of an entry that was chosen in this way, and
@@ -688,13 +845,32 @@ impl Seer {
             if is_combo(own) && fixed {
                 return choose(own, text);
             }
+            let text_in = one.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId);
+            let boxed = one.CachedControlType() == Ok(UIA_ComboBoxControlTypeId);
+            // Of a box that only offers entries Chromium says it took the text, and nothing happens.
+            if boxed && text_in.is_err() && on_a_page(one) {
+                return self.pick(window, one, text, go);
+            }
             let holds = one.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId);
             if let Ok(holds) = holds {
-                let before = match add {
-                    true => holds.CurrentValue().map_err(why)?.to_string(),
-                    false => String::new(),
+                // Only what is added needs to know what is there.
+                let before = match holds.CurrentValue() {
+                    Err(no) if add => return Err(why(no)),
+                    before => before.unwrap_or_default().to_string(),
                 };
-                if holds.SetValue(&BSTR::from(before + text)).is_ok() {
+                let after = match add {
+                    true => before.clone() + text,
+                    false => text.to_string(),
+                };
+                let set = holds.SetValue(&BSTR::from(&after)).is_ok();
+                // Of a date, too, Chromium only says so.
+                let took = || {
+                    (0..10).any(|_| {
+                        sleep(Duration::from_millis(50));
+                        holds.CurrentValue().is_ok_and(|now| now != *before)
+                    })
+                };
+                if set && (after == before || !on_a_page(one) || took()) {
                     return Ok(());
                 }
             }
@@ -705,34 +881,68 @@ impl Seer {
             false => VIRTUAL_KEY(b'A'.into()),
         };
         strike(&[VK_CONTROL.0], to.0)?;
-        if text.is_empty() {
-            return strike(&[], VK_DELETE.0);
+        match text.is_empty() {
+            true => strike(&[], VK_DELETE.0),
+            false => types(window, text, go),
         }
-        let signs: Vec<char> = text.chars().collect();
-        for some in signs.chunks(20) {
-            if !go() {
-                return Err(STOPPED.into());
+    }
+
+    /// Chooses the entry of this name in a box on a web page. It has its entries only while it is
+    /// open.
+    fn pick(
+        &self,
+        window: HWND,
+        one: &IUIAutomationElement,
+        name: &str,
+        go: Go,
+    ) -> Result<(), String> {
+        // SAFETY: calls to objects that are held here.
+        unsafe {
+            let opens = one.GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(
+                UIA_ExpandCollapsePatternId,
+            );
+            let opens = opens.map_err(why)?;
+            let (name, any_case) = (name.trim(), PropertyConditionFlags_IgnoreCase);
+            let its = self.uia.CreatePropertyConditionEx(
+                UIA_NamePropertyId,
+                &VARIANT::from(name),
+                any_case,
+            );
+            let its = its.map_err(why)?;
+            if !is_open(&opens) {
+                self.open(window, one, &opens, go)?;
             }
-            in_front(window)?;
-            for sign in some {
-                match sign {
-                    // A new line, where Enter alone would send a message.
-                    '\n' => strike(&[VK_SHIFT.0], VK_RETURN.0)?,
-                    sign => {
-                        let units = sign.encode_utf16(&mut [0; 2]).to_vec();
-                        let hits = units.iter().flat_map(|unit| {
-                            [
-                                key(0, *unit, KEYEVENTF_UNICODE),
-                                key(0, *unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP),
-                            ]
-                        });
-                        send(&hits.collect::<Vec<_>>())?;
-                    }
-                }
-            }
-            sleep(Duration::from_millis(20));
+            let entry = (0..10).find_map(|_| {
+                sleep(Duration::from_millis(100));
+                one.FindFirst(TreeScope_Descendants, &its).ok()
+            });
+            let done = match entry {
+                Some(entry) => self.press(window, &entry, "option", go),
+                None => Err(no_entry(name)),
+            };
+            let _ = opens.Collapse();
+            done
         }
-        Ok(())
+    }
+
+    /// Types where the app takes keys now, which is where it was clicked last.
+    fn write_there(&self, window: HWND, text: &str, go: Go) -> Result<(), String> {
+        self.focus(window, None, go)?;
+        // SAFETY: questions to an object that is held here.
+        let personal = unsafe {
+            self.uia.GetFocusedElement().is_ok_and(|one| {
+                let called = [one.CurrentName(), one.CurrentAutomationId()];
+                one.CurrentIsPassword().is_ok_and(|yes| yes.as_bool())
+                    || called
+                        .into_iter()
+                        .flatten()
+                        .any(|name| secret(&name.to_string()))
+            })
+        };
+        match personal {
+            true => Err(NOT_TYPED.into()),
+            false => types(window, text, go),
+        }
     }
 
     /// Brings a window to the front, and the keyboard to something in it, once the person's own
@@ -758,6 +968,69 @@ impl Seer {
         sleep(Duration::from_millis(150));
         in_front(window)
     }
+
+    /// Does something at a place on the screen, or in the middle of a thing: by telling only the app
+    /// of it, or with the person's mouse.
+    fn there(
+        &self,
+        window: &Opened,
+        thing: Option<&Thing>,
+        deed: &Deed,
+        hand: Hand,
+        go: Go,
+    ) -> Result<(), String> {
+        let handle = HWND(window.window as *mut c_void);
+        let [left, top, right, bottom] = thing.map_or(window.area, |thing| thing.area);
+        let (at, twice) = match deed {
+            Deed::Click { at, twice } => (*at, *twice),
+            _ => (((left + right) / 2, (top + bottom) / 2), false),
+        };
+        let notches = notches(bottom - top);
+        if hand == Hand::Sent {
+            return match deed {
+                Deed::Scroll { up } => turn(handle, at, *up, notches),
+                _ => click(handle, at, twice),
+            };
+        }
+
+        self.focus(handle, None, go)?;
+        let one = thing.and_then(|thing| self.found.borrow().get(&thing.key).cloned());
+        let clear = |spot| {
+            // Where something is let go only the window counts.
+            let its = || spot != at || one.as_ref().is_none_or(|one| self.lies(one, spot));
+            on_top(&window.app, window.window, spot) && its()
+        };
+        mouse::lent(&Own, at, deed, notches, &clear, go)
+    }
+
+    /// Whether a click at a place goes to this thing or to something in it. An app that does not
+    /// tell so exactly names something around it.
+    fn lies(&self, one: &IUIAutomationElement, (x, y): (i32, i32)) -> bool {
+        // SAFETY: questions to objects that are held here.
+        unsafe {
+            let Ok(there) = self.uia.ElementFromPoint(POINT { x, y }) else {
+                return true;
+            };
+            let Ok(walker) = self.uia.RawViewWalker() else {
+                return true;
+            };
+            let holds = |outer: &IUIAutomationElement, inner: &IUIAutomationElement| {
+                let mut up = Ok(inner.clone());
+                while let Ok(now) = up {
+                    if self
+                        .uia
+                        .CompareElements(outer, &now)
+                        .is_ok_and(|same| same.as_bool())
+                    {
+                        return true;
+                    }
+                    up = walker.GetParentElement(&now);
+                }
+                false
+            };
+            holds(one, &there) || holds(&there, one)
+        }
+    }
 }
 
 impl Desk for Seer {
@@ -770,26 +1043,21 @@ impl Desk for Seer {
         if window.small {
             grow(handle);
         }
-        // Apps made of web pages begin to tell what is in them when they are first asked.
-        let late = class_of(handle).starts_with("chrome_widgetwin");
-        let mut turn = 0;
+        // Web pages begin to tell what is in them once somebody asks. Not every window of a browser
+        // has one.
+        let page = |part: &HWND| class_of(*part) == "chrome_renderwidgethosthwnd";
+        let pages: Vec<HWND> = parts_of(handle).into_iter().filter(page).collect();
+        let until = Instant::now() + TO_WAKE;
         loop {
-            // SAFETY: it takes any window, and one that is gone is an error.
-            let top = unsafe { self.uia.ElementFromHandleBuildCache(handle, &self.cache) };
-            let top = top.map_err(why)?;
-            let mut reading = Reading {
-                window: handle,
-                page: desktop::browser(&window.app),
-                things: Vec::new(),
-                until: Instant::now() + MOST_TIME,
-            };
-            let key = mark(&top).unwrap_or_default();
-            self.inside(&top, &key, 0, &mut reading);
+            let mut reading = self.all_of(window, false)?;
             let page = reading.things.iter().position(|t| t.role == "document");
             let empty = page.is_none_or(|at| at + 1 == reading.things.len());
-            if late && empty && turn < 3 {
-                turn += 1;
-                sleep(Duration::from_millis(700));
+            if !pages.is_empty() && empty && Instant::now() < until {
+                for page in &pages {
+                    // The sign of a screen reader that Chromium waits for. Steam wants it too.
+                    let _ = tell(*page, WM_GETOBJECT, 0, 1);
+                }
+                sleep(Duration::from_millis(100));
                 continue;
             }
             if reading.full() {
@@ -803,41 +1071,123 @@ impl Desk for Seer {
         }
     }
 
+    fn all_in(&self, window: &Opened, on: &Thing) -> Result<Vec<Thing>, String> {
+        let one = self.found.borrow().get(&on.key).cloned().ok_or(CHANGED)?;
+        // SAFETY: a question to an object that is held here.
+        let Ok(one) = (unsafe { one.BuildUpdatedCache(&self.whole) }) else {
+            // It is too much for one go.
+            return Ok(inside(&self.read(window)?, &on.key).to_vec());
+        };
+        let mut reading = Reading {
+            window: HWND(window.window as *mut c_void),
+            page: desktop::browser(&window.app),
+            whole: true,
+            away: true,
+            things: Vec::new(),
+            until: Instant::now() + MOST_TIME,
+        };
+        self.inside(&one, &on.key, 0, &mut reading);
+        Ok(reading.things)
+    }
+
+    fn brings(&self, window: &Opened, key: &str) -> Result<(), String> {
+        let known = || self.found.borrow().get(key).cloned();
+        let one = match known() {
+            Some(one) => one,
+            None => {
+                self.all_of(window, true)?;
+                known().ok_or(CHANGED)?
+            }
+        };
+        // SAFETY: calls to objects that are held here.
+        unsafe {
+            let item =
+                one.GetCurrentPatternAs::<IUIAutomationScrollItemPattern>(UIA_ScrollItemPatternId);
+            item.and_then(|item| item.ScrollIntoView()).map_err(why)
+        }
+    }
+
+    fn picture(&self, window: isize) -> Option<Shot> {
+        photo(HWND(window as *mut c_void))
+    }
+
+    fn words(&self, shot: &Shot) -> Vec<Vec<Word>> {
+        // What was read last is still right for as long as the window looks the same.
+        static LAST: Mutex<(Vec<u8>, Vec<Vec<Word>>)> = Mutex::new((Vec::new(), Vec::new()));
+        let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+        if last.0 != shot.pixels {
+            *last = (shot.pixels.clone(), words_in(shot).unwrap_or_default());
+        }
+        last.1.clone()
+    }
+
+    fn copies(&self) -> u32 {
+        // SAFETY: it only asks.
+        unsafe { GetClipboardSequenceNumber() }
+    }
+
+    fn lets_go(&self) {
+        mouse::back(&Own);
+    }
+
+    fn hands(&self, deed: &Deed) -> &'static [Hand] {
+        match deed {
+            Deed::Press | Deed::Scroll { .. } => &[Hand::Quiet, Hand::Sent, Hand::Mouse],
+            Deed::Click { .. } => &[Hand::Sent, Hand::Mouse],
+            Deed::Hover | Deed::Drag { .. } => &[Hand::Mouse],
+            _ => &[Hand::Quiet],
+        }
+    }
+
     fn does(
         &self,
         window: &Opened,
         thing: Option<&Thing>,
         deed: &Deed,
+        hand: Hand,
         go: Go,
     ) -> Result<(), String> {
+        if hand != Hand::Quiet {
+            return self.there(window, thing, deed, hand, go);
+        }
         let handle = HWND(window.window as *mut c_void);
         let one = thing.and_then(|thing| self.found.borrow().get(&thing.key).cloned());
         let role = thing.map(|thing| thing.role.as_str()).unwrap_or_default();
         let needed = || one.as_ref().ok_or("it is gone".to_string());
         match deed {
-            Deed::Press => self.press(handle, needed()?, role)?,
+            Deed::Press => self.press(handle, needed()?, role, go)?,
             Deed::Write(text) => self.write(handle, needed()?, text, false, go)?,
+            Deed::Add(text) if thing.is_none() => self.write_there(handle, text, go)?,
             Deed::Add(text) => self.write(handle, needed()?, text, true, go)?,
+            Deed::Focus if thing.is_none() => self.focus(handle, None, go)?,
             Deed::Focus => self.focus(handle, Some(needed()?), go)?,
+            Deed::Click { .. } | Deed::Hover | Deed::Drag { .. } => return Err(NO_PLACES.into()),
             Deed::Keys(Keys { held, key, .. }) => {
                 self.focus(handle, one.as_ref(), go)?;
                 strike(held, *key)?;
             }
             Deed::Scroll { up } => {
-                // SAFETY: calls to objects that are held here.
-                let scrolled = unsafe {
-                    let far = match up {
-                        true => ScrollAmount_LargeDecrement,
-                        false => ScrollAmount_LargeIncrement,
-                    };
-                    needed()?
-                        .GetCurrentPatternAs::<IUIAutomationScrollPattern>(UIA_ScrollPatternId)
-                        .and_then(|bar| bar.Scroll(ScrollAmount_NoAmount, far))
+                let no = |_| "it does not scroll that way".to_string();
+                let far = match up {
+                    true => ScrollAmount_LargeDecrement,
+                    false => ScrollAmount_LargeIncrement,
                 };
-                scrolled.map_err(|_| "it does not scroll that way".to_string())?;
+                let bar = needed()?;
+                // SAFETY: calls to objects that are held here.
+                let (at, scrolled) = unsafe {
+                    let bar = bar
+                        .GetCurrentPatternAs::<IUIAutomationScrollPattern>(UIA_ScrollPatternId)
+                        .map_err(no)?;
+                    let at = bar.CurrentVerticalScrollPercent().unwrap_or(-1.0);
+                    (at, bar.Scroll(ScrollAmount_NoAmount, far))
+                };
+                // Out of a hundred, and less than nothing where the app has no idea.
+                if (*up && (0.0..0.5).contains(&at)) || (!up && at > 99.5) {
+                    return Err(AT_END.into());
+                }
+                scrolled.map_err(no)?;
             }
         }
-        sleep(SETTLE);
         Ok(())
     }
 
@@ -1013,11 +1363,13 @@ fn choose(combo: HWND, name: &str) -> Result<(), String> {
         text.as_ptr() as isize,
     )?;
     if (entry as i32) < 0 {
-        return Err(format!(
-            "it has no entry \"{text}\". `click` it to see those it has"
-        ));
+        return Err(no_entry(name));
     }
     chosen(combo, entry)
+}
+
+fn no_entry(name: &str) -> String {
+    format!("it has no entry \"{name}\". `click` it to see those it has")
 }
 
 fn chosen(combo: HWND, entry: usize) -> Result<(), String> {
@@ -1043,19 +1395,70 @@ fn says(control: HWND, what: u32) -> Result<(), String> {
     }
 }
 
-/// For how long nobody has touched the keyboard or the mouse.
-fn idle() -> Duration {
+/// Types text where the keyboard is, as long as this window is in front.
+fn types(window: HWND, text: &str, go: Go) -> Result<(), String> {
+    let signs: Vec<char> = text.chars().collect();
+    for some in signs.chunks(20) {
+        if !go() {
+            return Err(STOPPED.into());
+        }
+        in_front(window)?;
+        for sign in some {
+            match sign {
+                // A new line, where Enter alone would send a message.
+                '\n' => strike(&[VK_SHIFT.0], VK_RETURN.0)?,
+                sign => {
+                    let units = sign.encode_utf16(&mut [0; 2]).to_vec();
+                    let hits = units.iter().flat_map(|unit| {
+                        [
+                            key(0, *unit, KEYEVENTF_UNICODE),
+                            key(0, *unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP),
+                        ]
+                    });
+                    send(&hits.collect::<Vec<_>>())?;
+                }
+            }
+        }
+        sleep(Duration::from_millis(20));
+    }
+    Ok(())
+}
+
+/// When Noon last sent keys or used the mouse, and when the person had done that before.
+static SENT: Mutex<(u32, u32)> = Mutex::new((0, 0));
+
+/// When the person last touched the keyboard or the mouse. To Windows, what Noon sends is the same.
+fn persons(last: u32, (sent, before): (u32, u32)) -> u32 {
+    if last == sent {
+        before
+    } else {
+        last
+    }
+}
+
+fn touched() -> Option<u32> {
+    let sent = *SENT.lock().unwrap_or_else(PoisonError::into_inner);
+    last().map(|last| persons(last, sent))
+}
+
+/// When Windows last heard of the keyboard or the mouse, whoever it was.
+fn last() -> Option<u32> {
     let mut last = LASTINPUTINFO {
         cbSize: size_of::<LASTINPUTINFO>() as u32,
         dwTime: 0,
     };
     // SAFETY: it writes to `last`, whose size it is told.
-    unsafe {
-        if !GetLastInputInfo(&mut last).as_bool() {
-            return Duration::MAX;
-        }
-        Duration::from_millis(GetTickCount().wrapping_sub(last.dwTime).into())
-    }
+    let told = unsafe { GetLastInputInfo(&mut last) }.as_bool();
+    told.then_some(last.dwTime)
+}
+
+/// For how long the person has not touched the keyboard or the mouse.
+fn idle() -> Duration {
+    // SAFETY: it only asks.
+    let now = unsafe { GetTickCount() };
+    touched().map_or(Duration::MAX, |last| {
+        Duration::from_millis(now.wrapping_sub(last).into())
+    })
 }
 
 /// Keys go to the window in front, so that has to be this one.
@@ -1067,6 +1470,17 @@ fn in_front(window: HWND) -> Result<(), String> {
         true => Ok(()),
         false => Err("Another window is in front, and keys would go there, so no more were sent. Ask the person to click on the app first".into()),
     }
+}
+
+fn is_open(list: &IUIAutomationExpandCollapsePattern) -> bool {
+    // SAFETY: a question to an object that is held by the caller.
+    unsafe { list.CurrentExpandCollapseState() == Ok(ExpandCollapseState_Expanded) }
+}
+
+/// Whether Chromium shows it, which it does for Chrome, Edge and apps made of web pages.
+fn on_a_page(one: &IUIAutomationElement) -> bool {
+    // SAFETY: a question to an object that is held by the caller.
+    unsafe { one.CurrentFrameworkId() }.is_ok_and(|by| by == "Chrome")
 }
 
 fn key(code: u16, sign: u16, how: KEYBD_EVENT_FLAGS) -> INPUT {
@@ -1098,11 +1512,507 @@ fn strike(held: &[u16], code: u16) -> Result<(), String> {
     send(&down.chain(hit).chain(up).collect::<Vec<_>>())
 }
 
-fn send(keys: &[INPUT]) -> Result<(), String> {
+/// Sends keys, or moves and clicks of the mouse, all in one go: nothing of the person's comes between.
+fn send(all: &[INPUT]) -> Result<(), String> {
+    let before = touched();
     // SAFETY: it reads the list it is given.
-    let sent = unsafe { SendInput(keys, size_of::<INPUT>() as i32) };
-    match sent as usize == keys.len() {
+    let sent = unsafe { SendInput(all, size_of::<INPUT>() as i32) };
+    if let Some(both) = last().zip(before) {
+        *SENT.lock().unwrap_or_else(PoisonError::into_inner) = both;
+    }
+    match sent as usize == all.len() {
         true => Ok(()),
-        false => Err("Windows did not take the keys".into()),
+        false => Err("Windows did not take it".into()),
+    }
+}
+
+/// Does something with the points of a window as its app counts them. Where a screen shows all things
+/// larger, an old app has fewer of them than the screen.
+fn in_its_points<T>(window: HWND, work: impl FnOnce() -> T) -> T {
+    // SAFETY: it changes only how this thread counts, and that is taken back.
+    unsafe {
+        let before = SetThreadDpiAwarenessContext(GetWindowDpiAwarenessContext(window));
+        let done = work();
+        SetThreadDpiAwarenessContext(before);
+        done
+    }
+}
+
+/// A window as it looks, also where others lie on it.
+fn photo(window: HWND) -> Option<Shot> {
+    in_its_points(window, || {
+        let mut area = RECT::default();
+        // SAFETY: it takes any window, and writes to `area`.
+        unsafe { GetWindowRect(window, &mut area) }.ok()?;
+        let (wide, high) = (area.right - area.left, area.bottom - area.top);
+        if wide <= 0 || high <= 0 {
+            return None;
+        }
+        let kind = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: wide,
+                // So that the first line is the one on top.
+                biHeight: -high,
+                biPlanes: 1,
+                biBitCount: 32,
+                ..BITMAPINFOHEADER::default()
+            },
+            ..BITMAPINFO::default()
+        };
+        let mut bits = std::ptr::null_mut();
+        // SAFETY: what is made here is freed here, and `bits` is as large as `kind` says and is
+        // copied before that.
+        let pixels = unsafe {
+            let canvas = CreateCompatibleDC(None);
+            let sheet = CreateDIBSection(Some(canvas), &kind, DIB_RGB_COLORS, &mut bits, None, 0);
+            let pixels = sheet.ok().and_then(|sheet| {
+                let before = SelectObject(canvas, sheet.into());
+                let whole = PRINT_WINDOW_FLAGS(PW_RENDERFULLCONTENT);
+                let drawn = PrintWindow(window, canvas, whole).as_bool();
+                let _ = GdiFlush();
+                let all = 4 * wide as usize * high as usize;
+                let pixels = std::slice::from_raw_parts(bits.cast::<u8>(), all).to_vec();
+                SelectObject(canvas, before);
+                let _ = DeleteObject(sheet.into());
+                drawn.then_some(pixels)
+            });
+            let _ = DeleteDC(canvas);
+            pixels
+        };
+        let mut pixels = pixels?;
+        for one in pixels.as_chunks_mut::<4>().0 {
+            // Windows has blue first.
+            one.swap(0, 2);
+        }
+        let on_screen = |x, y| {
+            let mut at = POINT { x, y };
+            // SAFETY: it takes any window, and writes to `at`.
+            let _ = unsafe { LogicalToPhysicalPointForPerMonitorDPI(Some(window), &mut at) };
+            (at.x, at.y)
+        };
+        let (left, top) = on_screen(area.left, area.top);
+        let (right, bottom) = on_screen(area.right - 1, area.bottom - 1);
+        Some(Shot {
+            pixels,
+            size: (wide as usize, high as usize),
+            area: [left, top, right + 1, bottom + 1],
+            clicks: true,
+        })
+    })
+}
+
+/// The words in a picture, read by Windows itself on this computer. It can do that in the languages
+/// of the person that it has brought its reader for, which most of them come with.
+fn words_in(shot: &Shot) -> windows::core::Result<Vec<Vec<Word>>> {
+    let (wide, high) = shot.size;
+    // Small letters are read far better when they are larger, but a large picture takes long.
+    let larger = match wide * high {
+        0..=1_300_000 => 3,
+        1_300_001..=3_000_000 => 2,
+        _ => 1,
+    };
+    let most = OcrEngine::MaxImageDimension()? as usize / wide.max(high);
+    let by = larger.min(most).max(1);
+    let [wide, high] = [wide, high].map(|side| (by * side) as i32);
+    let read = |dots: Vec<u8>| {
+        let bytes = DataWriter::new()?;
+        bytes.WriteBytes(&dots)?;
+        let (bytes, grey) = (bytes.DetachBuffer()?, BitmapPixelFormat::Gray8);
+        // One reader reads one picture at a time, and three of them take hardly longer.
+        let reader = OcrEngine::TryCreateFromUserProfileLanguages()?;
+        reader.RecognizeAsync(&SoftwareBitmap::CreateCopyFromBuffer(
+            &bytes, grey, wide, high,
+        )?)
+    };
+    let lines = |read: OcrResult| {
+        let mut lines = Vec::new();
+        for line in read.Lines()? {
+            let mut words = Vec::new();
+            for word in line.Words()? {
+                let at = word.BoundingRect()?;
+                let at = [at.X, at.Y, at.X + at.Width, at.Y + at.Height];
+                words.push((word.Text()?.to_string(), at.map(|side| side as usize / by)));
+            }
+            lines.push(words);
+        }
+        windows::core::Result::Ok(lines)
+    };
+    let mut words = Vec::new();
+    for read in apps::to_read(shot, by).map(read) {
+        words = apps::together(words, lines(read?.join()?)?);
+    }
+    Ok(words)
+}
+
+/// The smallest window at a place on the screen that takes the mouse there, out of this one and those
+/// in it. The place is given as its app counts.
+fn smallest(window: HWND, at: POINT) -> Result<HWND, String> {
+    // What the app says is at the place, as Windows asks it for a real click.
+    let hit = |to| tell(to, WM_NCHITTEST, 0, both(at).0).map(|hit| hit as i32);
+    let mut to = window;
+    loop {
+        let skip = CWP_SKIPINVISIBLE | CWP_SKIPDISABLED | CWP_SKIPTRANSPARENT;
+        // SAFETY: it takes any window.
+        let inner = unsafe { ChildWindowFromPointEx(to, inside_of(to, at), skip) };
+        if inner.is_invalid() || inner == to || hit(inner)? == HTTRANSPARENT {
+            break;
+        }
+        to = inner;
+    }
+    match hit(to)? == HTCLIENT as i32 {
+        true => Ok(to),
+        false => Err("nothing there takes a click".into()),
+    }
+}
+
+/// A place on the screen, as it is counted in a window.
+fn inside_of(window: HWND, mut at: POINT) -> POINT {
+    // SAFETY: it takes any window, and writes to `at`.
+    let _ = unsafe { ScreenToClient(window, &mut at) };
+    at
+}
+
+fn both(at: POINT) -> LPARAM {
+    LPARAM((at.y as isize & 0xFFFF) << 16 | (at.x as isize & 0xFFFF))
+}
+
+/// Does something with the smallest window at a place on the screen, where the app counts it.
+fn at_place(
+    window: HWND,
+    (x, y): (i32, i32),
+    work: impl FnOnce(HWND, POINT) -> windows::core::Result<()>,
+) -> Result<(), String> {
+    in_its_points(window, || {
+        let mut at = POINT { x, y };
+        // SAFETY: it takes any window, and writes to `at`.
+        let _ = unsafe { PhysicalToLogicalPointForPerMonitorDPI(Some(window), &mut at) };
+        work(smallest(window, at)?, at).map_err(why)
+    })
+}
+
+/// Clicks at a place on the screen in a window, by the messages a real click sends. The person's
+/// mouse stays where it is.
+fn click(window: HWND, at: (i32, i32), twice: bool) -> Result<(), String> {
+    at_place(window, at, |to, at| {
+        let (held, none) = (WPARAM(MK_LBUTTON.0 as usize), WPARAM(0));
+        let all = [
+            (WM_MOUSEMOVE, none),
+            (WM_LBUTTONDOWN, held),
+            (WM_LBUTTONUP, none),
+            (WM_LBUTTONDBLCLK, held),
+            (WM_LBUTTONUP, none),
+        ];
+        let mut all = all[..if twice { 5 } else { 3 }].iter();
+        // SAFETY: it takes any window, and one that is gone is an error.
+        all.try_for_each(|(what, keys)| unsafe {
+            PostMessageW(Some(to), *what, *keys, both(inside_of(to, at)))
+        })
+    })
+}
+
+/// Turns the wheel at a place on the screen in a window, in the same way.
+fn turn(window: HWND, at: (i32, i32), up: bool, notches: usize) -> Result<(), String> {
+    at_place(window, at, |to, at| {
+        let one = WPARAM((notch(up) as usize & 0xFFFF) << 16);
+        // Some apps go one step for each message, however far it says.
+        // SAFETY: as in `click`.
+        (0..notches)
+            .try_for_each(|_| unsafe { PostMessageW(Some(to), WM_MOUSEWHEEL, one, both(at)) })
+    })
+}
+
+fn notch(up: bool) -> i32 {
+    let one = WHEEL_DELTA as i32;
+    if up {
+        one
+    } else {
+        -one
+    }
+}
+
+/// How far the wheel is turned to go on by most of a page that is so high.
+fn notches(high: i32) -> usize {
+    let mut lines = 3u32;
+    let to = Some((&raw mut lines).cast::<c_void>());
+    // SAFETY: it writes one number where it is told to.
+    let _ = unsafe { SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, to, Default::default()) };
+    // The most a line has is what a browser takes for one. Some have a page for each turn.
+    let one = lines.max(1).saturating_mul(40);
+    (high.max(0) as u32 / one).clamp(1, 10) as usize
+}
+
+/// A place on the screen as Windows wants it told for a move of the mouse: out of 65,536 over all
+/// screens together, which are at `all`: left, top, width and height.
+fn spread((x, y): (i32, i32), [left, top, wide, high]: [i32; 4]) -> (i32, i32) {
+    // It cuts off what is left over, so this goes up.
+    let one = |at: i32, all: i32| ((i64::from(at) << 16) + i64::from(all) - 1) / i64::from(all);
+    (one(x - left, wide) as i32, one(y - top, high) as i32)
+}
+
+fn stirs(how: MOUSE_EVENT_FLAGS, (dx, dy): (i32, i32), data: i32) -> INPUT {
+    INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx,
+                dy,
+                mouseData: data as u32,
+                dwFlags: how,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    }
+}
+
+fn moves(at: (i32, i32)) -> INPUT {
+    let all = [
+        SM_XVIRTUALSCREEN,
+        SM_YVIRTUALSCREEN,
+        SM_CXVIRTUALSCREEN,
+        SM_CYVIRTUALSCREEN,
+    ];
+    // SAFETY: it only asks.
+    let all = all.map(|which| unsafe { GetSystemMetrics(which) });
+    let how = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
+    stirs(how, spread(at, all), 0)
+}
+
+/// The person's own mouse.
+struct Own;
+
+impl Mouse for Own {
+    fn idle(&self) -> Duration {
+        idle()
+    }
+
+    fn at(&self) -> Result<(i32, i32), String> {
+        let mut at = POINT::default();
+        // SAFETY: it writes to `at`.
+        unsafe { GetCursorPos(&mut at) }.map_err(why)?;
+        Ok((at.x, at.y))
+    }
+
+    fn stir(&self, to: (i32, i32), all: &[Stir]) -> Result<(), String> {
+        // SAFETY: it only asks.
+        let (down, up) = match unsafe { GetSystemMetrics(SM_SWAPBUTTON) } {
+            0 => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
+            _ => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+        };
+        let all = all.iter().map(|one| match one {
+            Stir::Down => stirs(down, (0, 0), 0),
+            Stir::Up => stirs(up, (0, 0), 0),
+            Stir::Turn { up } => stirs(MOUSEEVENTF_WHEEL, (0, 0), notch(*up)),
+        });
+        send(&std::iter::once(moves(to)).chain(all).collect::<Vec<_>>())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use windows::Win32::UI::WindowsAndMessaging::*;
+
+    use super::*;
+
+    /// A window beside the screen, with a list in it and a text beside that.
+    struct Made {
+        window: HWND,
+        list: HWND,
+    }
+
+    impl Made {
+        fn new() -> Self {
+            // SAFETY: Windows' own kinds of windows, made and closed on this thread.
+            unsafe {
+                let part = |class, style: u32, area: [i32; 4], of| {
+                    let style = WINDOW_STYLE(style) | WS_VISIBLE;
+                    let [x, y, wide, high] = area;
+                    let how = WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+                    CreateWindowExW(
+                        how,
+                        class,
+                        w!("part"),
+                        style,
+                        x,
+                        y,
+                        wide,
+                        high,
+                        of,
+                        None,
+                        None,
+                        None,
+                    )
+                    .unwrap()
+                };
+                let window = part(w!("STATIC"), WS_POPUP.0, [-900, 100, 400, 300], None);
+                let kind = WS_CHILD.0 | WS_VSCROLL.0 | LBS_NOTIFY as u32;
+                let list = part(w!("LISTBOX"), kind, [100, 50, 200, 100], Some(window));
+                part(w!("STATIC"), WS_CHILD.0, [310, 50, 60, 100], Some(window));
+                for name in [w!("One"), w!("Two"), w!("Three")] {
+                    tell(list, LB_ADDSTRING, 0, name.as_ptr() as isize).unwrap();
+                }
+                Made { window, list }
+            }
+        }
+
+        /// The entry that was clicked last, once the window has heard of it.
+        fn chosen(&self) -> i32 {
+            // SAFETY: it hands on what was sent to the windows of this thread.
+            unsafe {
+                let mut one = MSG::default();
+                while PeekMessageW(&mut one, None, 0, 0, PM_REMOVE).as_bool() {
+                    DispatchMessageW(&one);
+                }
+            }
+            tell(self.list, LB_GETCURSEL, 0, 0).unwrap() as i32
+        }
+    }
+
+    impl Drop for Made {
+        fn drop(&mut self) {
+            // SAFETY: this thread made it.
+            let _ = unsafe { DestroyWindow(self.window) };
+        }
+    }
+
+    #[test]
+    fn a_click_goes_to_what_lies_at_the_place() {
+        let made = Made::new();
+        let high = tell(made.list, LB_GETITEMHEIGHT, 0, 0).unwrap() as i32;
+        assert_eq!(made.chosen(), -1);
+        // The middle of the second entry.
+        let at = (-900 + 100 + 40, 100 + 50 + high * 3 / 2);
+        click(made.window, at, false).unwrap();
+        assert_eq!(made.chosen(), 1);
+        click(made.window, (at.0, at.1 + high), true).unwrap();
+        assert_eq!(made.chosen(), 2);
+        // A text lets clicks through to what holds it, and so does this window.
+        assert!(click(made.window, (-900 + 320, 100 + 60), false).is_err());
+        assert!(click(made.window, (0, 0), false).is_err());
+        assert_eq!(made.chosen(), 2);
+    }
+
+    #[test]
+    fn a_turn_of_the_wheel_goes_to_what_lies_at_the_place() {
+        let made = Made::new();
+        for _ in 0..60 {
+            tell(made.list, LB_ADDSTRING, 0, w!("More").as_ptr() as isize).unwrap();
+        }
+        let first = || {
+            made.chosen();
+            tell(made.list, LB_GETTOPINDEX, 0, 0).unwrap()
+        };
+        let at = (-900 + 100 + 40, 100 + 50 + 20);
+        turn(made.window, at, false, 2).unwrap();
+        assert!(first() >= 2, "{}", first());
+        turn(made.window, at, true, 2).unwrap();
+        assert_eq!(first(), 0);
+        assert!(turn(made.window, (0, 0), false, 2).is_err());
+    }
+
+    #[test]
+    fn the_mouse_finds_every_dot_of_all_screens() {
+        // Two screens. The other one is on the left and stands higher.
+        let all = [-1366, -200, 3286, 1280];
+        // What Windows makes of a number again.
+        let back = |far: i32, from: i32, wide: i32| {
+            ((i64::from(far) * i64::from(wide)) >> 16) as i32 + from
+        };
+        for x in -1366..1920 {
+            let (far, down) = spread((x, 1079), all);
+            assert_eq!((back(far, -1366, 3286), back(down, -200, 1280)), (x, 1079));
+        }
+    }
+
+    #[test]
+    fn a_helper_that_shows_windows_is_called_as_its_app() {
+        let there = |path: &Path| path == Path::new("C:\\Apps\\Steam\\steam.exe");
+        let name = |path: &str| called(Path::new(path), there).unwrap();
+        for (path, name_of_it) in [
+            ("C:\\Windows\\Notepad.EXE", "notepad"),
+            ("C:\\Apps\\Steam\\steam.exe", "steam"),
+            ("C:\\Apps\\Steam\\bin\\cef\\steamwebhelper.exe", "steam"),
+            // A game is an app of its own.
+            (
+                "C:\\Apps\\Steam\\apps\\SteamWorld\\SteamWorld.exe",
+                "steamworld",
+            ),
+            ("C:\\Other\\Steam\\steamwebhelper.exe", "steamwebhelper"),
+            // What Noon keeps out of does not come in under another name.
+            (
+                "C:\\Apps\\Steam\\steamwallethelper.exe",
+                "steamwallethelper",
+            ),
+        ] {
+            assert_eq!(name(path), name_of_it, "{path}");
+        }
+    }
+
+    #[test]
+    fn what_noon_sends_is_not_the_persons() {
+        // Noon sent something at 500, and the person had last moved the mouse at 100.
+        assert_eq!(persons(500, (500, 100)), 100);
+        assert_eq!(persons(700, (500, 100)), 700);
+    }
+
+    #[test]
+    fn a_window_is_read_in_one_go_as_it_is_piece_by_piece() {
+        let (tells, told) = mpsc::channel();
+        let (ends, end) = mpsc::channel::<()>();
+        // It answers on a thread of its own, as a window of an app does.
+        let its = std::thread::spawn(move || {
+            let made = Made::new();
+            tells.send(made.window.0 as isize).unwrap();
+            while end.try_recv() == Err(mpsc::TryRecvError::Empty) {
+                made.chosen();
+                sleep(Duration::from_millis(1));
+            }
+        });
+        let window = Opened {
+            window: told.recv().unwrap(),
+            title: "part".into(),
+            ..Opened::default()
+        };
+        let seer = seer().unwrap();
+        // It lies beside the screen, so all of it is out of sight.
+        let read = || {
+            let all = seer.all_of(&window, true).unwrap();
+            let line = |one: &Thing| (one.deep, one.role.clone(), one.name.clone(), one.usable);
+            (all.whole, all.things.iter().map(line).collect::<Vec<_>>())
+        };
+        let (at_once, all) = read();
+        let key = (window.window, window.title.clone());
+        took().insert(key, [Duration::MAX, Duration::ZERO]);
+        let (big, same) = read();
+        ends.send(()).unwrap();
+        its.join().unwrap();
+        assert!(at_once && !big);
+        let two = (1, "option".to_string(), "Two".to_string(), true);
+        assert!(all.contains(&two), "{all:?}");
+        assert_eq!(all, same);
+    }
+
+    #[test]
+    fn a_window_is_seen_as_it_looks() {
+        let made = Made::new();
+        // It draws itself once it is told to, and Windows shows that a moment later.
+        let until = Instant::now() + Duration::from_secs(5);
+        let at = |shot: &Shot, x: usize, y: usize| shot.pixels[4 * (y * 400 + x)..][..3].to_vec();
+        let white = [255, 255, 255];
+        let shot = loop {
+            made.chosen();
+            let shot = photo(made.window).unwrap();
+            if at(&shot, 250, 140) == white || Instant::now() > until {
+                break shot;
+            }
+            sleep(Duration::from_millis(20));
+        };
+        assert_eq!((shot.size, shot.area), ((400, 300), [-900, 100, -500, 400]));
+        assert_eq!(shot.pixels.len(), 400 * 300 * 4);
+        // The list is white, and what is around it is not.
+        assert_eq!(at(&shot, 250, 140), white);
+        assert_ne!(at(&shot, 20, 20), white);
+        assert!(shot.clicks);
     }
 }

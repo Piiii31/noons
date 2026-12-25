@@ -26,6 +26,7 @@ function askedAs(node: FlowNode, from: string, to: string): FlowNode {
   const next = { ...node };
   if ("prompt" in next && next.prompt !== undefined) next.prompt = text(next.prompt);
   if (next.type === "checkpoint" && next.message !== undefined) next.message = text(next.message);
+  if (next.type === "do") next.steps = next.steps.map(text);
   if (next.type === "output" && next.from !== undefined) next.from = text(next.from);
   if (next.type === "loop") next.until = text(next.until);
   if (next.type === "flow" && next.with)

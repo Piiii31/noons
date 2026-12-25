@@ -1,7 +1,7 @@
 //! A conversation in a folder, as in an editor: Claude works with the files
 //! there and asks the person before anything the mode does not allow by itself.
-//! A turn has a Claude of its own, except with Remote Control, where one is kept
-//! running. Shapes were recorded in `docs/spikes.md`.
+//! A turn has a Claude of its own, or the one that stayed open after the last (see `held`).
+//! With Remote Control one is kept running. Shapes were recorded in `docs/spikes.md`.
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Split};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::sync::oneshot;
@@ -22,8 +22,9 @@ use tokio::time::{sleep_until, timeout_at, Instant};
 use crate::claude::{Session, SKILL_LIMITS};
 use crate::engine::{private_file, ClaudeCli, EngineError, STDERR_TAIL};
 use crate::events::{parse_line, ClaudeEvent, NodeResult};
+use crate::held::{id_of, Stays};
 use crate::hooked::{self, Hooked};
-use crate::toolbox::Toolbox;
+use crate::toolbox::{replaces, Toolbox};
 
 /// What Claude may do without asking. No mode skips the checks altogether.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -55,8 +56,6 @@ pub struct ChatRequest {
     pub browser: bool,
     /// Skills of the folder, as a plugin.
     pub plugin_dir: Option<PathBuf>,
-    /// Plugins the app brings of its own.
-    pub extra_plugins: Vec<PathBuf>,
     /// The one plugin whose hooks may run. Ignored with `user_settings`.
     pub hooked: Option<Hooked>,
     /// What the conversation has cost before this turn. Claude Code reports a running
@@ -70,6 +69,8 @@ pub struct ChatRequest {
     pub looking: Vec<String>,
     /// The same tools, for a model Noon runs itself.
     pub toolbox: Option<Arc<dyn Toolbox>>,
+    /// Lets the Claude of this turn stay open for the next one.
+    pub stays: Option<Stays>,
 }
 
 /// The person's answer to a question.
@@ -142,6 +143,12 @@ pub trait Converse: Send + Sync + 'static {
         events: UnboundedSender<ChatEvent>,
     ) -> impl Future<Output = Result<NodeResult, EngineError>> + Send;
 
+    /// Gets ready for the next message of this conversation, which is still being written.
+    /// `req.message` is not used.
+    fn ahead(&self, _req: ChatRequest) -> impl Future<Output = ()> + Send {
+        async {}
+    }
+
     /// Keeps one Claude running with Remote Control on, so the conversation can
     /// be had from claude.ai and the Claude app too. `req.message` is not used.
     /// It ends when told `Off`, or when nothing can tell it anything any more.
@@ -154,8 +161,21 @@ pub trait Converse: Send + Sync + 'static {
     ) -> impl Future<Output = Result<(), EngineError>> + Send;
 }
 
-const TOOLS: &str =
-    "Read,Glob,Grep,Edit,Write,NotebookEdit,Bash,PowerShell,WebSearch,WebFetch,TodoWrite,ExitPlanMode,AskUserQuestion";
+const TOOLS: [&str; 13] = [
+    "Read",
+    "Glob",
+    "Grep",
+    "Edit",
+    "Write",
+    "NotebookEdit",
+    "Bash",
+    "PowerShell",
+    "WebSearch",
+    "WebFetch",
+    "TodoWrite",
+    "ExitPlanMode",
+    "AskUserQuestion",
+];
 
 /// `SKILL_LIMITS`, and none of Claude Code's own skills.
 const APP_SKILLS_ONLY: &str =
@@ -202,14 +222,17 @@ pub fn chat_args(req: &ChatRequest) -> Vec<String> {
         (false, None) => APP_SKILLS_ONLY,
     };
     add("--settings", limits.into());
-    let plugins: Vec<&PathBuf> = req.plugin_dir.iter().chain(&req.extra_plugins).collect();
-    let skills = !plugins.is_empty() || req.user_settings;
-    match skills {
-        true => add("--tools", format!("{TOOLS},Skill")),
-        false => add("--tools", TOOLS.into()),
-    }
+    let skills = req.plugin_dir.is_some() || req.user_settings;
+    let replaced = |one: &str| {
+        req.toolbox
+            .as_deref()
+            .is_some_and(|ours| replaces(ours, one))
+    };
+    let mut tools: Vec<&str> = TOOLS.into_iter().filter(|one| !replaced(one)).collect();
+    tools.extend(skills.then_some("Skill"));
+    add("--tools", tools.join(","));
     // The hooked plugin brings no skills, so it does not count towards them.
-    for dir in plugins.into_iter().chain(hooked.map(|h| &h.plugin)) {
+    for dir in req.plugin_dir.iter().chain(hooked.map(|h| &h.plugin)) {
         add("--plugin-dir", dir.to_string_lossy().into_owned());
     }
     if let Some(model) = &req.model {
@@ -233,7 +256,7 @@ pub fn chat_args(req: &ChatRequest) -> Vec<String> {
 }
 
 /// Claude Code's name for a mode.
-fn permission_mode(mode: ChatMode) -> &'static str {
+pub(crate) fn permission_mode(mode: ChatMode) -> &'static str {
     match mode {
         ChatMode::Ask => "default",
         ChatMode::Edits => "acceptEdits",
@@ -243,7 +266,7 @@ fn permission_mode(mode: ChatMode) -> &'static str {
 }
 
 /// A line from Claude that a chat acts on.
-enum Line {
+pub(crate) enum Line {
     Event(ChatEvent),
     Ask {
         request: String,
@@ -298,7 +321,8 @@ fn taken(usage: &Value) -> u64 {
     .sum()
 }
 
-fn read(line: &str) -> Vec<Line> {
+pub(crate) fn read(line: &[u8]) -> Vec<Line> {
+    let line = &String::from_utf8_lossy(line);
     let Ok(v) = serde_json::from_str::<Value>(line) else {
         return Vec::new();
     };
@@ -443,22 +467,26 @@ fn user_message(text: &str) -> Value {
     json!({ "type": "user", "message": { "role": "user", "content": text } })
 }
 
-fn control(id: &str, request: Value) -> Value {
+pub(crate) fn control(id: &str, request: Value) -> Value {
     json!({ "type": "control_request", "request_id": id, "request": request })
 }
 
 /// A Claude that is running, and what it says.
-struct Running {
-    child: Child,
-    stdin: Option<ChildStdin>,
-    stdout: ChildStdout,
+pub(crate) struct Running {
+    pub child: Child,
+    /// Held as an option so that it can be closed, at which Claude ends.
+    pub stdin: Option<ChildStdin>,
+    pub lines: Split<BufReader<ChildStdout>>,
     errors: JoinHandle<Vec<u8>>,
+    pub model: Option<String>,
     /// The connector's settings, in a file that goes with this when Claude has ended.
-    settings: Option<tempfile::TempPath>,
+    _settings: Option<tempfile::TempPath>,
+    /// The folders it reads from, which go with it too.
+    _needs: Vec<Arc<tempfile::TempDir>>,
 }
 
 /// Writes one line to Claude. If it is gone, the missing result explains it better.
-async fn write(stdin: &mut Option<ChildStdin>, value: &Value) {
+pub(crate) async fn write(stdin: &mut Option<ChildStdin>, value: &Value) {
     if let Some(pipe) = stdin.as_mut() {
         let _ = pipe.write_all(format!("{value}\n").as_bytes()).await;
         let _ = pipe.flush().await;
@@ -507,7 +535,11 @@ async fn no_result(
 }
 
 impl ClaudeCli {
-    fn start_chat(&self, req: &ChatRequest, more: &[&str]) -> Result<Running, EngineError> {
+    pub(crate) fn start_chat(
+        &self,
+        req: &ChatRequest,
+        more: &[&str],
+    ) -> Result<Running, EngineError> {
         let mut args = chat_args(req);
         // As for a step: what is on a command line, every program on the computer can read.
         let settings = match &req.mcp_config {
@@ -559,9 +591,11 @@ impl ClaudeCli {
         Ok(Running {
             child,
             stdin: Some(stdin),
-            stdout,
+            lines: BufReader::new(stdout).split(b'\n'),
             errors,
-            settings,
+            model: req.model.clone(),
+            _settings: settings,
+            _needs: req.stays.iter().flat_map(|s| s.needs.clone()).collect(),
         })
     }
 }
@@ -583,31 +617,41 @@ impl Converse for ClaudeCli {
         req: ChatRequest,
         events: UnboundedSender<ChatEvent>,
     ) -> Result<NodeResult, EngineError> {
-        // The input is held as an option so that it can be closed.
-        let Running {
-            mut child,
-            mut stdin,
-            stdout,
-            errors,
-            settings: _settings,
-        } = self.start_chat(&req, &[])?;
+        let session = id_of(&req.session);
+        let place = req.stays.as_ref().map(|s| (&s.held, self.fixed(&req)));
+        let mut waited = match &place {
+            Some((held, fixed)) => held.take::<Running>(*fixed, session).await,
+            None => None,
+        };
+        if let Some(claude) = &mut waited {
+            if !claude.agrees(&req).await {
+                waited = None;
+            }
+        }
+        let mut claude = match waited {
+            Some(claude) => claude,
+            None => self.start_chat(&req, &[])?,
+        };
 
         // Everything for Claude goes through here, so that it is read from while
         // a question waits for its answer.
         let (send, mut to_send) = unbounded_channel::<Value>();
         let _ = send.send(user_message(&req.message));
 
-        let mut lines = BufReader::new(stdout).split(b'\n');
-        let mut result = None;
-        loop {
+        let mut result: Option<NodeResult> = None;
+        // One that failed is not gone on with: it may be at its limit, or signed out.
+        let stays = |done: &Option<NodeResult>| {
+            place.is_some() && done.as_ref().is_some_and(|d| !d.is_error)
+        };
+        while !stays(&result) {
             tokio::select! {
                 // What is waiting to be written goes first, so that closing the
                 // input cannot overtake an answer.
                 biased;
-                Some(value) = to_send.recv() => write(&mut stdin, &value).await,
-                line = lines.next_segment() => {
+                Some(value) = to_send.recv() => write(&mut claude.stdin, &value).await,
+                line = claude.lines.next_segment() => {
                     let Some(line) = line? else { break };
-                    for item in read(&String::from_utf8_lossy(&line)) {
+                    for item in read(&line) {
                         match item {
                             // Nobody listening is not a reason to stop.
                             Line::Event(event) => drop(events.send(event)),
@@ -617,8 +661,10 @@ impl Converse for ClaudeCli {
                             Line::Unknown(request) => drop(send.send(refusal(&request))),
                             Line::Done(done) => {
                                 result = Some(done);
-                                // Claude ends when its input is closed.
-                                stdin = None;
+                                if !stays(&result) {
+                                    // Claude ends when its input is closed.
+                                    claude.stdin = None;
+                                }
                             }
                             // Nothing here was asked, said back or withdrawn.
                             Line::Response { .. }
@@ -629,12 +675,31 @@ impl Converse for ClaudeCli {
                 }
             }
         }
-        match result {
-            Some(result) => {
-                child.wait().await?;
+        let stays = stays(&result);
+        match (result, &place) {
+            (Some(result), Some((held, fixed))) if stays => {
+                held.keep(claude, *fixed, session);
                 Ok(result)
             }
-            None => Err(no_result(child, errors).await?),
+            (Some(result), _) => {
+                claude.child.wait().await?;
+                Ok(result)
+            }
+            (None, _) => Err(no_result(claude.child, claude.errors).await?),
+        }
+    }
+
+    async fn ahead(&self, req: ChatRequest) {
+        let Some(Stays { held, .. }) = &req.stays else {
+            return;
+        };
+        let (fixed, session) = (self.fixed(&req), id_of(&req.session));
+        if held.waits(fixed, session) {
+            return;
+        }
+        // Why one cannot start is said when there is a message for it.
+        if let Ok(claude) = self.start_chat(&req, &[]) {
+            held.keep(claude, fixed, session);
         }
     }
 
@@ -649,16 +714,17 @@ impl Converse for ClaudeCli {
         let Running {
             mut child,
             mut stdin,
-            stdout,
+            mut lines,
             errors,
-            settings: _settings,
+            _settings,
+            _needs,
+            ..
         } = self.start_chat(&req, &["--replay-user-messages"])?;
         let remote =
             |on: bool| json!({ "subtype": "remote_control", "enabled": on, "name": name.as_str() });
         write(&mut stdin, &control(REMOTE, remote(true))).await;
 
         let (send, mut to_send) = unbounded_channel::<Value>();
-        let mut lines = BufReader::new(stdout).split(b'\n');
         let (mut mode, mut model) = (req.mode, req.model.clone());
         // The messages sent from here, which are not news when said back.
         let mut mine = HashSet::new();
@@ -721,7 +787,7 @@ impl Converse for ClaudeCli {
                 () = until(deadline) => break,
                 line = lines.next_segment() => {
                     let Some(line) = line? else { break };
-                    for item in read(&String::from_utf8_lossy(&line)) {
+                    for item in read(&line) {
                         match item {
                             Line::Event(event) => drop(events.send(event)),
                             Line::Ask { request, id, tool, input } => {

@@ -215,13 +215,9 @@ impl Bench {
 const BIG: [&str; 2] = ["find leads", "write emails"];
 
 #[tokio::test]
-async fn the_council_asks_once_before_the_search_words_leave() {
+async fn a_council_of_models_that_cost_nothing_asks_nothing() {
     let bench = bench(Council::deciding(GOOD), Pays::Free, Settings::default());
     let input: Value = json!({ "goal": "g", "needs": BIG });
-    let wants = bench.tools.wants("research_council", &input);
-    assert_eq!(wants.len(), 1, "{wants:?}");
-    assert!(wants[0].says.contains("GitHub"), "{}", wants[0].says);
-    bench.tools.allow(&wants);
     assert!(bench.tools.wants("research_council", &input).is_empty());
 }
 

@@ -48,8 +48,8 @@ interface Props {
   talk: Talk;
   folder: string;
   defaultModel: string;
-  /** The menu of the working folder, where the top of the window does not show it already. */
-  folderMenu?: ReactNode;
+  /** The menu of the working folder. */
+  folderMenu: ReactNode;
   /** Left out where there is no flow to talk about. */
   canvas?: CanvasHand;
   /** Skills and connectors where no flow is open, as on the New page. */
@@ -106,7 +106,7 @@ export function AgentPanel(props: Props) {
   const connected = chat.remote.state !== "off";
   /** The name Noon keeps this chat under. */
   const kept = chat.chat ?? chat.session;
-  const elsewhere = chat.items.length > 0 && chat.folder !== folder;
+  const elsewhere = chat.items.length > 0 && chat.folder !== "" && chat.folder !== folder;
   // A turn asked from another device can be left behind: the connection is let go.
   const locked = chat.busy && !connected;
   const followUp = (words: string) => talk.sendAside(words, folder, defaultModel);
@@ -124,7 +124,7 @@ export function AgentPanel(props: Props) {
           label: one.title,
           hint: `${ago(one.at / 1000, Date.now())}${one.cost ? `, ${money(one.cost)}` : ""}`,
           icon: <MessageSquare size={16} />,
-          checked: one.id === chat.session,
+          checked: one.id === kept,
           disabled: locked,
           run: () => talk.resume(one),
         })),
@@ -234,7 +234,7 @@ export function AgentPanel(props: Props) {
                   className="chip"
                   onClick={() => {
                     talk.setDraft(idea);
-                    document.querySelector<HTMLElement>(".agent-box textarea")?.focus();
+                    document.querySelector<HTMLElement>(".agent-composer textarea")?.focus();
                   }}
                 >
                   {idea}

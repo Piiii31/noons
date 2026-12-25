@@ -102,7 +102,7 @@ export function stepGroups(
   const flow: Card = { ...type("flow"), pick: onAddFlow };
   const cards: Record<StepGroupId, Card[]> = {
     ai: [preset("assistant", true), preset("code"), type("debate"), ...(extra.ai ?? [])],
-    tools: [preset("search"), preset("research"), preset("files"), ...(extra.tools ?? [])],
+    tools: [preset("search"), preset("research"), preset("files"), type("do"), ...(extra.tools ?? [])],
     flow: [
       preset("parallel"),
       type("split"),

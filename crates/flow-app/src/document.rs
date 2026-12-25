@@ -8,6 +8,8 @@ use flow_core::{expand_own, parse, split_brought, to_markdown, validate, Flow, S
 use flow_runner::{check, describe, find_skill, skill_search_dirs};
 use skill_hub::{installed, Origin};
 
+use crate::reach::odd_line;
+
 /// Far more than any flow needs. A file this size was opened by mistake.
 const MOST_BYTES: u64 = 1 << 20;
 /// The same for a shared flow together with the files it brings.
@@ -46,16 +48,22 @@ pub fn write_flow(path: &Path, flow: &Flow) -> Result<(), String> {
     fs::write(path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
-/// Every reason this flow would not run from this folder.
-pub fn problems(flow: &Flow, workdir: &Path) -> Vec<String> {
+/// What is wrong in the file itself, wherever it would run.
+pub(crate) fn faults(flow: &Flow) -> Vec<String> {
     match validate(flow) {
         Err(errors) => errors.iter().map(ToString::to_string).collect(),
-        Ok(()) => check(flow, workdir)
-            .err()
-            .map(|e| e.to_string())
-            .into_iter()
-            .collect(),
+        Ok(()) => odd_line(&flow.graph).into_iter().collect(),
     }
+}
+
+/// Every reason this flow would not run from this folder.
+pub fn problems(flow: &Flow, workdir: &Path) -> Vec<String> {
+    let faults = faults(flow);
+    if !faults.is_empty() {
+        return faults;
+    }
+    let stops = check(flow, workdir).err();
+    stops.map(|e| e.to_string()).into_iter().collect()
 }
 
 /// Records where each skill the flow uses came from, so whoever receives the

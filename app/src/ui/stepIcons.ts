@@ -3,6 +3,7 @@ import {
   CombineDuo as Combine,
   MessagesSquareDuo as MessagesSquare,
   Eye,
+  MousePointer2,
   PauseDuo as Pause,
   RepeatDuo as Repeat,
   SparkleDuo as Sparkle,
@@ -14,6 +15,7 @@ import {
 /** One picture for each kind of step, the same wherever it is shown. */
 export const STEP_ICONS: Record<NodeType, IconType> = {
   agent: Sparkle,
+  do: MousePointer2,
   split: Split,
   debate: MessagesSquare,
   merge: Combine,
@@ -28,6 +30,7 @@ export const STEP_ICONS: Record<NodeType, IconType> = {
 export const STEP_TONES: Record<NodeType, "rose" | "lime" | "amber"> = {
   agent: "rose",
   debate: "rose",
+  do: "lime",
   split: "lime",
   merge: "lime",
   flow: "lime",

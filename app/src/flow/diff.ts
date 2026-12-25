@@ -33,7 +33,7 @@ function lines(graph: Graph): string[] {
 /** The fields of a step, by the words they are shown as, in the order they are listed. */
 const WORDS: [string, string[]][] = [
   ["kind of step", ["type"]],
-  ["what it is told", ["prompt", "message", "until", "description"]],
+  ["what it is told", ["prompt", "steps", "message", "until", "description"]],
   ["model", ["model", "judge_model", "participants.model"]],
   ["effort", ["effort", "participants.effort"]],
   ["how it works", ["mode", "browser", "helpers", "manage", "check", "on_fail"]],
@@ -64,7 +64,8 @@ function value(node: FlowNode, field: string): string {
       part === "length" ? raw.length : raw.map((p) => sorted((p as Record<string, unknown>)[part]) ?? null),
     );
   }
-  return JSON.stringify(sorted(raw) ?? null);
+  // Skills in another order are the same skills. Lines are not.
+  return JSON.stringify((field === "steps" ? raw : sorted(raw)) ?? null);
 }
 
 function whatDiffers(before: FlowNode, after: FlowNode): string[] {

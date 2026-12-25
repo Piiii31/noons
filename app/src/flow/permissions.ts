@@ -28,8 +28,8 @@ export const SWITCHES: { group: Group; label: string; hint: string }[] = [
   { group: "web", label: "Use the web", hint: "Search the web and open pages." },
   {
     group: "browse",
-    label: "Open full pages",
-    hint: "Read pages with a browser of Noon’s own, also those a script builds, and keep a copy of each as a source. Before a step clicks or types on a site, Noon asks you.",
+    label: "Use websites",
+    hint: "Read pages, press and type with a browser of Noon’s own, and keep a copy of each page as a source. Before a step sends, pays, deletes or signs in, Noon asks you.",
   },
   {
     group: "write",
@@ -67,7 +67,7 @@ export const otherTools = (tools: string[]) =>
 const MAY: Record<Group, string> = {
   read: "read files",
   web: "use the web",
-  browse: "open full pages",
+  browse: "use websites",
   write: "change files",
   run: "run commands",
 };

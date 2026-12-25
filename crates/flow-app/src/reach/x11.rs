@@ -1,21 +1,27 @@
-//! What X11 lets a program do and Wayland does not: see which window the person works in, and give
-//! it the keyboard back.
+//! What X11 lets a program do and Wayland does not: see which window the person works in, give it the
+//! keyboard back, and use the person's mouse.
 
-use std::ffi::{c_int, c_ulong, CStr};
+use std::ffi::{c_int, c_uint, c_ulong, CStr};
 use std::ptr::{null, null_mut};
 use std::slice;
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::{sleep, spawn};
 use std::time::{Duration, Instant};
 
-use x11_dl::{sync, xlib};
+use x11_dl::{sync, xlib, xtest};
 
-use super::atspi::{program, FRAMES};
+use super::apps::mouse::{Mouse, Stir};
+use super::apps::Shot;
+use super::atspi::{self, program, FRAMES};
+
+const NO_MOUSE: &str = "this screen does not let Noon use the mouse";
 
 struct Screen {
     x: xlib::Xlib,
     to: *mut xlib::Display,
     root: c_ulong,
+    /// Uses the mouse, where the screen has that.
+    test: Option<xtest::Xf86vmode>,
 }
 
 // SAFETY: a connection may go to another thread, as long as only one has it.
@@ -53,7 +59,12 @@ impl Screen {
                 return None;
             }
             let root = (x.XDefaultRootWindow)(to);
-            Some(Self { x, to, root })
+            let test = xtest::Xf86vmode::open().ok().filter(|test| {
+                let [mut events, mut errors, mut major, mut minor] = [0; 4];
+                (test.XTestQueryExtension)(to, &mut events, &mut errors, &mut major, &mut minor)
+                    != 0
+            });
+            Some(Self { x, to, root, test })
         }
     }
 
@@ -106,6 +117,48 @@ impl Screen {
         told.first()?.to_owned().try_into().ok()
     }
 
+    /// Where a window is on the screen: left, top, right and bottom.
+    fn area(&self, window: c_ulong) -> Option<[i32; 4]> {
+        let (mut root, mut left, mut top) = (0, 0, 0);
+        let (mut wide, mut high, mut edge, mut deep) = (0, 0, 0, 0);
+        // SAFETY: they fill what they are given, and say so when the window is gone.
+        let told = unsafe {
+            (self.x.XGetGeometry)(
+                self.to, window, &mut root, &mut left, &mut top, &mut wide, &mut high, &mut edge,
+                &mut deep,
+            ) != 0
+                && (self.x.XTranslateCoordinates)(
+                    self.to, window, self.root, 0, 0, &mut left, &mut top, &mut root,
+                ) != 0
+        };
+        told.then(|| [left, top, left + wide as i32, top + high as i32])
+    }
+
+    /// The windows one would click on at a place, each in the one before.
+    fn under(&self, (x, y): (i32, i32)) -> Vec<c_ulong> {
+        let mut all = vec![self.root];
+        loop {
+            let (mut left, mut top, mut next) = (0, 0, 0);
+            // SAFETY: it fills what it is given.
+            unsafe {
+                (self.x.XTranslateCoordinates)(
+                    self.to,
+                    self.root,
+                    all[all.len() - 1],
+                    x,
+                    y,
+                    &mut left,
+                    &mut top,
+                    &mut next,
+                )
+            };
+            match next {
+                0 => return all.split_off(1),
+                next => all.push(next),
+            }
+        }
+    }
+
     /// Puts a window in front, as a click in the list of windows does.
     fn give(&self, window: c_ulong) {
         let mut data = xlib::ClientMessageData::new();
@@ -134,6 +187,203 @@ impl Screen {
             );
             (self.x.XFlush)(self.to);
         }
+    }
+}
+
+/// With Wayland X11 knows only some of the windows.
+fn wayland() -> bool {
+    std::env::var_os("WAYLAND_DISPLAY").is_some()
+}
+
+/// The window of a program that is at this place.
+pub(super) fn window_of(process: u32, area: [i32; 4]) -> Option<c_ulong> {
+    /// A title bar or a shadow may count here and not there.
+    const EDGE: i32 = 100;
+    let screen = screen().filter(|_| !wayland())?;
+    let all = screen.numbers(screen.root, c"_NET_CLIENT_LIST");
+    let its = all
+        .into_iter()
+        .filter(|one| screen.process(*one) == Some(process));
+    let far = |one| {
+        let there = screen.area(one)?;
+        let sides = there
+            .iter()
+            .zip(area)
+            .map(|(there, here)| (there - here).abs());
+        Some((sides.max()?, one))
+    };
+    let near = its.filter_map(far).min()?;
+    (near.0 < EDGE).then_some(near.1)
+}
+
+pub(super) fn bring(window: c_ulong) {
+    if let Some(screen) = screen() {
+        screen.give(window);
+    }
+}
+
+/// Where a window is, and where those are that lie over it. Nothing where windows can be seen
+/// through: there X11 tells no app that it is covered.
+pub(super) fn over(window: c_ulong) -> Option<([i32; 4], Vec<[i32; 4]>)> {
+    if see_through() {
+        return None;
+    }
+    let screen = screen()?;
+    let all = screen.numbers(screen.root, c"_NET_CLIENT_LIST_STACKING");
+    let at = all.iter().position(|one| *one == window)?;
+    let desk = |of| screen.numbers(of, c"_NET_WM_DESKTOP").first().copied();
+    let small = screen.atom(c"_NET_WM_STATE_HIDDEN");
+    let lies = |one: &c_ulong| {
+        let same = desk(*one) == desk(window) || desk(*one).is_some_and(|on| on as u32 == u32::MAX);
+        let states = screen.numbers(*one, c"_NET_WM_STATE");
+        // Noon's own light lies over everything.
+        same && !states.contains(&small) && screen.process(*one) != Some(std::process::id())
+    };
+    let over = all[at + 1..].iter().filter(|one| lies(one));
+    let over = over.filter_map(|one| screen.area(*one)).collect();
+    Some((screen.area(window)?, over))
+}
+
+/// Whether one would click on this window at a place.
+pub(super) fn is_at(window: c_ulong, at: (i32, i32)) -> bool {
+    screen().is_some_and(|screen| screen.under(at).contains(&window))
+}
+
+/// What a part of a window looks like, also where others lie on it: that is so wherever windows can
+/// be seen through.
+pub(super) fn photo(window: c_ulong, part: [i32; 4]) -> Option<Shot> {
+    let screen = screen()?;
+    let [left, top, right, bottom] = screen.area(window)?;
+    let [_, _, wide, high] = screen.area(screen.root)?;
+    // What is not on the screen is refused.
+    let area = [
+        part[0].max(left).max(0),
+        part[1].max(top).max(0),
+        part[2].min(right).min(wide),
+        part[3].min(bottom).min(high),
+    ];
+    let (wide, high) = (area[2] - area[0], area[3] - area[1]);
+    if wide <= 0 || high <= 0 {
+        return None;
+    }
+    // SAFETY: what is given is as large as it says, and is copied and let go of here.
+    let mut pixels = unsafe {
+        let (x, y) = (area[0] - left, area[1] - top);
+        let image = (screen.x.XGetImage)(
+            screen.to,
+            window,
+            x,
+            y,
+            wide as c_uint,
+            high as c_uint,
+            c_ulong::MAX,
+            xlib::ZPixmap,
+        );
+        let told = image.as_ref()?;
+        // What nearly every screen has: blue, green, red and one byte more.
+        let plain = told.bits_per_pixel == 32
+            && told.byte_order == xlib::LSBFirst
+            && told.red_mask == 0xFF_0000;
+        let all = (told.bytes_per_line * told.height) as usize;
+        let pixels = plain.then(|| slice::from_raw_parts(told.data.cast::<u8>(), all).to_vec());
+        (screen.x.XDestroyImage)(image);
+        pixels?
+    };
+    for one in pixels.as_chunks_mut::<4>().0 {
+        one.swap(0, 2);
+        one[3] = 255;
+    }
+    Some(Shot {
+        pixels,
+        size: (wide as usize, high as usize),
+        area,
+        clicks: false,
+    })
+}
+
+/// When Noon last used the mouse, and when the person had touched it or the keyboard before that.
+static SENT: Mutex<Option<(Instant, Option<Instant>)>> = Mutex::new(None);
+
+/// For how long the person has touched neither, by how long nobody has: Noon counts there too.
+pub(super) fn persons(nobody: Duration) -> Duration {
+    /// Those clocks count whole milliseconds.
+    const CLOCK: Duration = Duration::from_millis(5);
+    match *SENT.lock().unwrap_or_else(PoisonError::into_inner) {
+        Some((sent, before)) if nobody.saturating_add(CLOCK) >= sent.elapsed() => {
+            before.map_or(Duration::MAX, |before| before.elapsed())
+        }
+        _ => nobody,
+    }
+}
+
+/// Whether Noon can use the person's mouse.
+pub(super) fn has_mouse() -> bool {
+    !wayland() && screen().is_some_and(|screen| screen.test.is_some())
+}
+
+/// The person's own mouse.
+pub(super) struct Own;
+
+impl Mouse for Own {
+    fn idle(&self) -> Duration {
+        atspi::idle()
+    }
+
+    fn at(&self) -> Result<(i32, i32), String> {
+        let screen = screen().ok_or(NO_MOUSE)?;
+        let (mut root, mut child, mut held) = (0, 0, 0);
+        let [mut x, mut y, mut left, mut top] = [0; 4];
+        // SAFETY: it fills what it is given.
+        let told = unsafe {
+            (screen.x.XQueryPointer)(
+                screen.to,
+                screen.root,
+                &mut root,
+                &mut child,
+                &mut x,
+                &mut y,
+                &mut left,
+                &mut top,
+                &mut held,
+            )
+        };
+        (told != 0).then_some((x, y)).ok_or(NO_MOUSE.into())
+    }
+
+    fn stir(&self, (x, y): (i32, i32), all: &[Stir]) -> Result<(), String> {
+        let before = Instant::now().checked_sub(self.idle());
+        let screen = screen().ok_or(NO_MOUSE)?;
+        let test = screen.test.as_ref().ok_or(NO_MOUSE)?;
+        let press = |button: usize, down: bool| {
+            // SAFETY: the connection is held here.
+            unsafe { (test.XTestFakeButtonEvent)(screen.to, button as c_uint, down.into(), 0) };
+        };
+        // The buttons may be the other way round for the left hand.
+        let mut buttons = [0; 32];
+        // SAFETY: as above, and it is told how many there is room for.
+        unsafe {
+            (screen.x.XGetPointerMapping)(screen.to, buttons.as_mut_ptr(), 32);
+            (test.XTestFakeMotionEvent)(screen.to, -1, x, y, 0);
+        }
+        let button = |does: u8| {
+            let at = buttons.iter().position(|button| *button == does);
+            at.map_or(does.into(), |at| at + 1)
+        };
+        for one in all {
+            match one {
+                Stir::Down => press(button(1), true),
+                Stir::Up => press(button(1), false),
+                Stir::Turn { up } => {
+                    let wheel = button(if *up { 4 } else { 5 });
+                    press(wheel, true);
+                    press(wheel, false);
+                }
+            }
+        }
+        // SAFETY: as above. It comes back when all of that was done.
+        unsafe { (screen.x.XSync)(screen.to, xlib::False) };
+        *SENT.lock().unwrap_or_else(PoisonError::into_inner) = Some((Instant::now(), before));
+        Ok(())
     }
 }
 
@@ -202,34 +452,12 @@ pub fn full_screen() -> bool {
 }
 
 /// Whether a window of this app is what one would click at a place.
-pub fn on_top(app: &str, _window: isize, (x, y): (i32, i32)) -> bool {
+pub fn on_top(app: &str, _window: isize, at: (i32, i32)) -> bool {
     let Some(screen) = screen() else { return false };
-    let mut within = screen.root;
-    loop {
-        let (mut left, mut top, mut next) = (0, 0, 0);
-        // SAFETY: it fills what it is given.
-        unsafe {
-            (screen.x.XTranslateCoordinates)(
-                screen.to,
-                screen.root,
-                within,
-                x,
-                y,
-                &mut left,
-                &mut top,
-                &mut next,
-            )
-        };
-        if next == 0 {
-            return false;
-        }
-        within = next;
-        // The frame round a window belongs to another program.
-        let its = screen.process(within).and_then(program);
-        if let Some(its) = its.filter(|its| its != FRAMES) {
-            return its == app;
-        }
-    }
+    let all = screen.under(at).into_iter();
+    // The frame round a window belongs to another program.
+    let mut its = all.filter_map(|one| screen.process(one).and_then(program));
+    its.find(|its| its != FRAMES).is_some_and(|its| its == app)
 }
 
 /// Noon is what the person looks at.
@@ -243,8 +471,7 @@ pub(super) fn ours_in_front() -> bool {
 // shortcut: apps of Flatpak tell a number of their own here, so what they open keeps the keyboard.
 // To change when someone uses one on X11.
 pub(super) fn keep(app: &str, long: Duration) {
-    // There X11 knows only some of the windows.
-    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+    if wayland() {
         return;
     }
     let Some(now) = screen() else { return };

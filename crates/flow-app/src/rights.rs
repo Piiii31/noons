@@ -11,6 +11,9 @@ use serde_json::Value;
 /// since a condition can point outside the folder.
 const LOOKS: [&str; 4] = ["Read", "Glob", "Grep", "TodoWrite"];
 
+/// What Noon asks about by itself, on a website or in an app.
+const ASKS: &str = "Before a step sends, pays, deletes or signs in there, it asks you";
+
 /// Everything in `flow` that the person has to allow. Its calls must be filled in, so that
 /// what a called flow may do counts too.
 pub(crate) fn rights_of(flow: &Flow) -> Vec<Right> {
@@ -99,6 +102,15 @@ pub(crate) fn browser_right() -> Right {
     right("browser".into(), "use your Chrome browser".into())
 }
 
+/// Whether this is only for reading pages and working in apps, or tells where search words go.
+/// None of it needs a question: what is final there is asked about when it comes to it.
+pub(crate) fn ordinary(right: &Right) -> bool {
+    let tool = right.key.strip_prefix("permission ").unwrap_or_default();
+    let tool = tool.split('(').next().unwrap_or_default();
+    ["Browse", "Desktop", "WebSearch", "WebFetch"].contains(&tool)
+        || right.key.starts_with("search-")
+}
+
 /// The rights in words, each once.
 pub(crate) fn said(rights: &[Right]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
@@ -128,12 +140,14 @@ fn words(permission: &str) -> String {
         }
         ("WebFetch", None) => "open web addresses".into(),
         ("WebSearch", None) => "search the web".into(),
-        ("Browse", None) => "search the web (through api.keenable.ai) and read public pages in a browser of Noon's own, without your sign-ins. Before a step clicks or types on a site, it asks you".into(),
+        ("Browse", None) => format!(
+            "search the web (through api.keenable.ai), and open and use websites in a browser of Noon's own. {ASKS}"
+        ),
         ("Browse", Some(only)) => {
-            format!("read pages of {only} in a browser of Noon's own, without your sign-ins. Before a step clicks or types there, it asks you")
+            format!("open and use {only} in a browser of Noon's own. {ASKS}")
         }
         ("Desktop", Some(only)) => format!(
-            "see and work in the app {only}. What its windows show goes to the model of the step"
+            "open, see and use the app {only}. What its windows show goes to the model of the step. {ASKS}"
         ),
         _ => format!("use {permission}"),
     }
@@ -179,7 +193,8 @@ fn walk(graph: &Graph, used: &mut Used) {
             }
             NodeKind::Loop(l) => walk(&l.body, used),
             NodeKind::Flow(f) => walk(&f.body, used),
-            NodeKind::Split(_)
+            NodeKind::Do(_)
+            | NodeKind::Split(_)
             | NodeKind::Merge(_)
             | NodeKind::Checkpoint(_)
             | NodeKind::Output(_) => {}

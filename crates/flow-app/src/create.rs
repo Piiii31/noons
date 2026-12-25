@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use crate::builtin::{planning_guide, FLOW_FORMAT};
 use crate::ModelCost;
 use flow_core::{parse, to_markdown, Flow, Graph, McpServer, Node, NodeKind, SplitMode};
 use flow_runner::{
@@ -418,7 +419,8 @@ pub(crate) fn models_run(graph: &Graph) -> Vec<(String, Option<String>)> {
                     .map(|participant| &participant.model)
                     .chain([&debate.judge_model])
                     .collect(),
-                NodeKind::Loop(_)
+                NodeKind::Do(_)
+                | NodeKind::Loop(_)
                 | NodeKind::Flow(_)
                 | NodeKind::Checkpoint(_)
                 | NodeKind::Output(_) => Vec::new(),
@@ -536,19 +538,38 @@ pub(crate) fn nearest(catalog: &[String], name: &str) -> Vec<String> {
         .collect()
 }
 
-/// How many letters must change, be added or be dropped to turn one into the other.
-fn edit_distance(a: &str, b: &str) -> usize {
+/// How many letters must change, be added, be dropped or change places with the next one to
+/// turn one into the other.
+pub(crate) fn edit_distance(a: &str, b: &str) -> usize {
     let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
-    let mut before: Vec<usize> = (0..=b.len()).collect();
+    let mut rows: Vec<Vec<usize>> = vec![(0..=b.len()).collect()];
     for (i, x) in a.iter().enumerate() {
         let mut row = vec![i + 1];
         for (j, y) in b.iter().enumerate() {
             let same = usize::from(x != y);
-            row.push((before[j] + same).min(before[j + 1] + 1).min(row[j] + 1));
+            let mut least = (rows[i][j] + same).min(rows[i][j + 1] + 1).min(row[j] + 1);
+            if i > 0 && j > 0 && *x == b[j - 1] && a[i - 1] == *y {
+                least = least.min(rows[i - 1][j - 1] + 1);
+            }
+            row.push(least);
         }
-        before = row;
+        rows.push(row);
     }
-    before[b.len()]
+    rows[a.len()][b.len()]
+}
+
+#[test]
+fn letters_that_changed_places_are_one_mistake() {
+    for (typed, meant, apart) in [
+        ("reprot", "report", 1),
+        ("discrod", "discord", 1),
+        ("presentaton", "presentation", 1),
+        ("gemma", "gemini", 3),
+        ("", "abc", 3),
+        ("same", "same", 0),
+    ] {
+        assert_eq!(edit_distance(typed, meant), apart, "{typed}");
+    }
 }
 
 /// What Claude is told when a step names a model its provider does not offer.
@@ -1074,8 +1095,8 @@ fn skill_lines(request: &ProposeRequest) -> String {
 
 fn instructions(request: &ProposeRequest) -> String {
     format!(
-        "{ROLE}\n\n{FILE_FORMAT}\n\n{}\n\n{}\n\n{}\n\nPlan a flow that does this:\n{}",
-        crate::builtin::planning_guide(),
+        "{ROLE}\n\n{FLOW_FORMAT}\n\n{}\n\n{}\n\n{}\n\nPlan a flow that does this:\n{}",
+        planning_guide(),
         allowances(request),
         skill_lines(request),
         request.message.trim()
@@ -1120,9 +1141,6 @@ named that way as a picture, in a player or as a table. Say in the summary what 
 step that makes a picture or a video needs something that can: a model that lists image output, a
 connector, or a program from GitHub. Ask for one in `needs` or `tools` before settling for a
 description in words."#;
-
-/// What a flow file is made of, the same words the `flows` skill carries.
-pub(crate) const FILE_FORMAT: &str = include_str!("../builtin/flows/file-format.md");
 
 #[cfg(test)]
 mod tests {

@@ -7,6 +7,7 @@ import type { FlowNode, NodeType } from "./types";
 /** What people read. The flow file keeps its own words, so every file still opens. */
 export const STEP_NAMES: Record<NodeType, string> = {
   agent: "Agent",
+  do: "Noon does it",
   split: "Split",
   debate: "Debate",
   merge: "Combine",
@@ -19,6 +20,7 @@ export const STEP_NAMES: Record<NodeType, string> = {
 /** What each kind of step is for, in a few words. */
 export const STEP_ABOUT: Record<NodeType, string> = {
   agent: "Handles a task with the model you choose",
+  do: "Opens, reads, collects and presses, with no model",
   split: "Sends work down several branches",
   debate: "Models argue until they agree",
   merge: "Joins branches into one answer",
@@ -62,6 +64,7 @@ export function routes(node: FlowNode): Route[] {
       return node.mode === "divide" ? [route(node.model)] : ["control"];
     case "merge":
       return [route(node.model)];
+    case "do":
     case "loop":
     case "flow":
     case "checkpoint":
@@ -76,6 +79,10 @@ export function detail(node: FlowNode): string {
   switch (node.type) {
     case "agent":
       return modelAndEffort(node.model, node.effort);
+    case "do": {
+      const lines = node.steps.filter((line) => line.trim()).length;
+      return `Noon does it, ${lines} ${lines === 1 ? "line" : "lines"}`;
+    }
     case "debate":
       return `Debate: ${node.participants.map((p) => modelName(p.model)).join(", ")}`;
     case "split":
@@ -110,7 +117,9 @@ export function preview(node: FlowNode): string {
         ? node.description
         : node.type === "output"
           ? node.from
-          : "prompt" in node
+          : node.type === "do"
+            ? node.steps.join(" ")
+            : "prompt" in node
             ? node.prompt
             : "";
   const text = written?.replace(/\s+/g, " ").trim();

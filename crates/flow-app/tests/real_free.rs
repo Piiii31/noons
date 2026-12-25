@@ -16,10 +16,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use flow_app::fitting::{Kind, Thing};
 use flow_app::providers::{chat_for, engine_for};
 use flow_app::{
-    offered_now, Chat, ChatMessage, ChatUpdate, Conductor, Earlier, ModelCost, ModelList, OnHub,
-    ProviderNote, Runs, Settings,
+    in_front, offered_now, Chat, ChatMessage, ChatUpdate, Conductor, Earlier, ModelCost, ModelList,
+    OnHub, ProviderNote, Runs, Settings,
 };
 use flow_runner::{
     ChatMode, ClaudeCli, ClaudeEvent, ClaudeRequest, Engine, EngineError, NodeResult, Provider,
@@ -177,7 +178,7 @@ async fn a_real_free_model_answers_the_chat() {
             })
             .unwrap_or((otherwise, false, text));
         println!("\n=== {mode:?} message {}: {text}", at + 1);
-        let message = ChatMessage {
+        let mut message = ChatMessage {
             text: text.into(),
             folder: folder.path().to_string_lossy().into_owned(),
             model: Some(model.clone()),
@@ -185,19 +186,20 @@ async fn a_real_free_model_answers_the_chat() {
             restart: resume.is_none(),
             resume: resume.clone(),
             // Named here, so that the person's own skills are not listed to the service.
-            skills: vec![(
-                "demo".into(),
-                "A skill that stands for those installed".into(),
-            )],
+            has: vec![Thing {
+                kind: Kind::Skill,
+                name: "demo".into(),
+                about: "A skill that stands for those installed".into(),
+            }],
             providers: vec![ProviderNote {
                 id: provider.into(),
                 models: vec![name.into()],
                 catalog: Vec::new(),
                 cost: ModelCost::Free,
             }],
-            toolbox: Some(tools.clone()),
             ..ChatMessage::default()
         };
+        message.toolbox = Some(in_front(tools.clone(), &message));
         let mut said = String::new();
         let mut writing = false;
         // How far into the message each thing happens: a search that hangs shows where.

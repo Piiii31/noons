@@ -12,12 +12,17 @@ import { Dialog } from "./Dialog";
 import { Check, CommitText, Field, NumberField } from "./fields";
 import { Plus, TriangleAlert } from "./icons";
 import { Switch } from "./kit/controls";
+import { MakeBetter } from "./MakeBetter";
+import { ModelPicker } from "./pickers";
 
 interface Props {
   flow: Flow;
   /** The file it was last saved to. */
   path: string | null;
   folder: string;
+  /** The model of steps that have none of their own. It is the same for every flow. */
+  stepsModel: string;
+  onStepsModel: (model: string) => void;
   onChange: (flow: Flow) => void;
 }
 
@@ -218,7 +223,7 @@ function AddByName(props: {
   );
 }
 
-export function FlowSettings({ flow, path, folder, onChange }: Props) {
+export function FlowSettings({ flow, path, folder, stepsModel, onStepsModel, onChange }: Props) {
   const developer = useContext(Developer);
   const [adding, setAdding] = useState(false);
   const [keysOf, setKeysOf] = useState<McpServer | null>(null);
@@ -255,6 +260,10 @@ export function FlowSettings({ flow, path, folder, onChange }: Props) {
           onChange={(budget_usd) => setMeta({ budget_usd })}
         />
       </Field>
+      <span className="label">Model of the steps</span>
+      <ModelPicker label="Model of the steps" unset={null} value={stepsModel} onChange={onStepsModel} />
+      <p className="hint">For steps with no model of their own, in every flow, also when one runs on a schedule.</p>
+      <MakeBetter flow={flow} folder={folder} onChange={onChange} />
 
       <Allowed tools={meta.permissions ?? []} onChange={(permissions) => setMeta({ permissions })} />
 

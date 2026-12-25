@@ -5,7 +5,8 @@
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::{desktop, one_line, words_of};
+use super::apps::WORDS;
+use super::{asked, one_line, words_of};
 use crate::n8n::is_secret_name;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -18,14 +19,16 @@ pub(super) enum Act {
     Choose,
     Enter,
     Scroll,
+    Collect,
     Back,
     Accept,
     Dismiss,
 }
 
 impl Act {
-    pub const ALL: [&str; 10] = [
-        "open", "read", "click", "type", "choose", "enter", "scroll", "back", "accept", "dismiss",
+    pub const ALL: [&str; 11] = [
+        "open", "read", "click", "type", "choose", "enter", "scroll", "collect", "back", "accept",
+        "dismiss",
     ];
 
     pub fn of(input: &Value) -> Result<Self, String> {
@@ -50,6 +53,8 @@ pub(super) struct Control {
     pub near: String,
     /// Where a link leads, as the page writes it.
     pub to: Option<String>,
+    /// The one it lies in, by its `id`. Empty when it lies in none.
+    pub within: String,
 }
 
 /// A page as a model was last shown it.
@@ -63,19 +68,20 @@ pub(super) struct Screen {
     pub message: Option<String>,
     /// It is seen with the person's sign-in.
     pub signed: bool,
-}
-
-/// How much a press needs of the person.
-#[derive(Debug, PartialEq, Eq)]
-pub(super) enum Care {
-    None,
-    /// A yes, which holds for this button in this chat.
-    Once,
-    /// A yes each time.
-    Always,
+    /// Which part of its text was given last, from 1.
+    pub part: usize,
 }
 
 impl Screen {
+    /// The control with the mark that a call gives.
+    pub fn marked(&self, input: &Value) -> Result<&Control, &'static str> {
+        let id = words_of(input, "control").unwrap_or_default();
+        let id = id.trim_matches(['[', ']']);
+        let id = id.strip_prefix("ref=").unwrap_or(id);
+        let one = self.controls.iter().find(|control| control.id == id);
+        one.ok_or("`control` is needed: the mark in brackets behind it, as it was shown last")
+    }
+
     /// The control a call means, or why the call cannot be done on this page.
     pub fn meant(&self, act: Act, input: &Value) -> Result<Option<&Control>, String> {
         if matches!(act, Act::Accept | Act::Dismiss) != self.message.is_some() {
@@ -87,14 +93,8 @@ impl Screen {
         if !act.on_a_control() {
             return Ok(None);
         }
-        let id = words_of(input, "control").unwrap_or_default();
-        let id = id.trim_matches(['[', ']']);
-        let id = id.strip_prefix("ref=").unwrap_or(id);
-        let one = self
-            .controls
-            .iter()
-            .find(|control| control.id == id)
-            .ok_or("`control` is needed: the mark in brackets behind it, as it was shown last")?;
+        let one = self.marked(input)?;
+        let id = &one.id;
         let named = words_of(input, "name").unwrap_or_default();
         let plain = |text: &str| {
             let text = one_line(text).to_lowercase();
@@ -106,18 +106,24 @@ impl Screen {
                 one.role, one.name
             ));
         }
-        let boxes = ["textbox", "searchbox", "combobox", "spinbutton"];
         match act {
             Act::Choose if words_of(input, "text").is_none() => {
                 Err("`text` is needed: which entry to choose".into())
             }
             // Nothing between the quotes empties the box.
             Act::Type if !input["text"].is_string() => Err("`text` is needed: what to type".into()),
-            Act::Type | Act::Enter if !boxes.contains(&one.role.as_str()) => Err(format!(
-                "\"{}\" is a {}, not a box to type in: use `click`",
-                one.name, one.role
-            )),
-            Act::Type if secret(&one.name) => Err(NOT_TYPED.into()),
+            // Nobody tells what painted words are, so they may be a box.
+            Act::Type | Act::Enter if !BOXES.contains(&&*one.role) && one.role != WORDS => {
+                Err(format!(
+                    "\"{}\" is a {}, not a box to type in: use `click`",
+                    one.name, one.role
+                ))
+            }
+            Act::Type if secret(&one.name) => Err(match self.url.is_empty() {
+                true => NOT_TYPED,
+                false => NOT_ON_A_PAGE,
+            }
+            .into()),
             _ => Ok(Some(one)),
         }
     }
@@ -150,20 +156,36 @@ impl Screen {
     }
 }
 
-pub(super) const NOT_TYPED: &str = "Noon does not type passwords, card numbers or codes. To sign in, use browser_request_login. For anything else, ask the person to do this step";
+pub(super) const NOT_TYPED: &str =
+    "Noon does not type passwords, card numbers or codes. Ask the person to do this step";
+/// The same in Noon's own browser, which the person does not see.
+pub(super) const NOT_ON_A_PAGE: &str = "Noon does not type passwords, card numbers or codes. To sign in, use browser_request_login. For anything else, ask the person to do this step";
 
 /// Reads what the browser says of a page: a line for each thing on it, such as
 /// `- button "Send" [ref=e4]: text`. `hidden` are values nobody may be shown.
 pub(super) fn read(said: &str, hidden: &[String]) -> (String, Vec<Control>) {
-    laid_out(said.lines().filter_map(Row::of).collect(), hidden)
+    laid_out(rows(said), hidden)
+}
+
+pub(super) fn rows(said: &str) -> Vec<Row> {
+    said.lines().filter_map(Row::of).collect()
+}
+
+/// What stands in the boxes of a page.
+pub(super) fn held(said: &str) -> Vec<String> {
+    let rows = rows(said).into_iter();
+    rows.filter(|row| row.boxed() && !row.text.is_empty())
+        .map(|row| row.text)
+        .collect()
 }
 
 /// The same rows in words, with a mark behind what can be used, and those controls.
 pub(super) fn laid_out(mut rows: Vec<Row>, hidden: &[String]) -> (String, Vec<Control>) {
     let mut controls: Vec<Control> = Vec::new();
     let mut text = String::new();
-    // The rows that hold this one, of those that are shown: how deep they are and what they are called.
-    let mut above: Vec<(usize, String)> = Vec::new();
+    // The rows that hold this one, of those that are shown: how deep they are, what they are called,
+    // and the mark of those that can be used.
+    let mut above: Vec<(usize, String, String)> = Vec::new();
     for at in 0..rows.len() {
         let one = &rows[at];
         if one.role == "/url" {
@@ -172,8 +194,7 @@ pub(super) fn laid_out(mut rows: Vec<Row>, hidden: &[String]) -> (String, Vec<Co
             }
             continue;
         }
-        let control = one.id.is_some() && (one.pointer || PRESSED.contains(&one.role.as_str()));
-        let boxed = ["textbox", "searchbox", "combobox", "spinbutton"].contains(&one.role.as_str());
+        let (control, boxed) = (one.used(), one.boxed());
         let mut name = one.name.clone();
         if control && name.is_empty() && !boxed {
             // It is called by what stands in it.
@@ -188,11 +209,16 @@ pub(super) fn laid_out(mut rows: Vec<Row>, hidden: &[String]) -> (String, Vec<Co
             // A quote in it could make a question look as if the name ended there.
             name = name.replace('"', "'");
         }
-        if boxed && !one.text.is_empty() && (secret(&name) || hidden.contains(&one.text)) {
+        if one.hides(hidden) {
             rows[at].text = "(hidden)".into();
         }
         let one = &rows[at];
+        while above.last().is_some_and(|(deep, ..)| *deep >= one.deep) {
+            above.pop();
+        }
         if let (true, Some(id)) = (control, &one.id) {
+            let mut around = above.iter().rev().map(|(.., id)| id);
+            let within = around.find(|id| !id.is_empty()).cloned();
             let mut inside = rows[at + 1..].iter().take_while(|r| r.deep > one.deep);
             let chosen = |r: &&Row| r.role == "option" && r.marks.iter().any(|m| m == "selected");
             controls.push(Control {
@@ -212,10 +238,8 @@ pub(super) fn laid_out(mut rows: Vec<Row>, hidden: &[String]) -> (String, Vec<Co
                 },
                 near: near(&rows, at, &name),
                 to: None,
+                within: within.unwrap_or_default(),
             });
-        }
-        while above.last().is_some_and(|(deep, _)| *deep >= one.deep) {
-            above.pop();
         }
         let bare = one.name.is_empty() && one.text.is_empty();
         let silent = ["generic", "paragraph", "main", "text"].contains(&one.role.as_str());
@@ -228,8 +252,9 @@ pub(super) fn laid_out(mut rows: Vec<Row>, hidden: &[String]) -> (String, Vec<Co
         } else {
             &one.name
         };
-        let held = above.iter().rev().find(|(_, held)| !held.is_empty());
-        if one.role == "text" && held.is_some_and(|(_, held)| held == says) {
+        let mut held = above.iter().rev().map(|(_, held, _)| held);
+        let held = held.find(|held| !held.is_empty());
+        if one.role == "text" && held.is_some_and(|held| held == says) {
             continue;
         }
         let role = controls.last().filter(|_| control).map(|c| &c.role);
@@ -239,7 +264,8 @@ pub(super) fn laid_out(mut rows: Vec<Row>, hidden: &[String]) -> (String, Vec<Co
         } else {
             &one.name
         };
-        above.push((one.deep, called.clone()));
+        let mark = one.id.clone().filter(|_| control).unwrap_or_default();
+        above.push((one.deep, called.clone(), mark));
         text.push_str(&room);
         text.push_str(role.unwrap_or(&one.role));
         if !name.is_empty() {
@@ -288,6 +314,7 @@ fn near(rows: &[Row], at: usize, name: &str) -> String {
     String::new()
 }
 
+pub(super) const BOXES: [&str; 4] = ["textbox", "searchbox", "combobox", "spinbutton"];
 const PRESSED: [&str; 17] = [
     "button",
     "link",
@@ -322,6 +349,21 @@ pub(super) struct Row {
 }
 
 impl Row {
+    fn boxed(&self) -> bool {
+        BOXES.contains(&self.role.as_str())
+    }
+
+    /// Whether something can be done with it.
+    pub fn used(&self) -> bool {
+        self.id.is_some() && (self.pointer || PRESSED.contains(&self.role.as_str()))
+    }
+
+    /// Whether it holds what nobody may be shown.
+    pub fn hides(&self, hidden: &[String]) -> bool {
+        let is = |one: &String| one_line(one) == self.text;
+        self.boxed() && !self.text.is_empty() && (secret(&self.name) || hidden.iter().any(is))
+    }
+
     fn of(line: &str) -> Option<Self> {
         let body = line.trim_start();
         let deep = line.len() - body.len();
@@ -351,7 +393,7 @@ impl Row {
         // The name is a string of JSON, so a sign in it cannot end it.
         if let Some(quoted) = rest.strip_prefix(' ').filter(|r| r.starts_with('"')) {
             let mut read = serde_json::Deserializer::from_str(quoted).into_iter::<String>();
-            name = one_line(&read.next()?.ok()?);
+            name = in_letters(&read.next()?.ok()?);
             rest = &quoted[read.byte_offset()..];
         }
         let (mut id, mut pointer, mut marks) = (None, false, Vec::new());
@@ -376,140 +418,47 @@ impl Row {
             id,
             pointer,
             marks,
-            text: one_line(&text),
+            text: in_letters(&text),
         })
     }
 }
 
-/// How much care a press on this control needs. What Noon does not know to be harmless is asked.
-pub(super) fn care(control: &Control, signed: bool) -> Care {
-    let leads = control.to.as_deref().unwrap_or_default();
-    // Where the person is signed in, following an address can already do something.
-    if always(&control.name) || (signed && always(&leads.replace(['_', '%'], " "))) {
-        return Care::Always;
-    }
-    match control.role.as_str() {
-        "link" if !leads.starts_with("javascript:") && !leads.starts_with('#') => Care::None,
-        "textbox" | "searchbox" | "combobox" | "spinbutton" | "listbox" | "option" | "checkbox"
-        | "radio" | "slider" | "tab" | "treeitem" => Care::None,
-        _ if harmless(&control.name) => Care::None,
-        // A yes for a button without a name would hold for every other one.
-        _ if control.name.is_empty() => Care::Always,
-        _ => Care::Once,
-    }
+/// On one line, without the signs that only a page's own font of pictures can show.
+fn in_letters(text: &str) -> String {
+    one_line(&text.replace(|sign| ('\u{e000}'..='\u{f8ff}').contains(&sign), " "))
 }
 
-/// Whether every word of a button only shows or moves something. "Close" is one, and "Close
-/// account" is not.
-fn harmless(name: &str) -> bool {
-    const WORDS: [&str; 44] = [
-        "next",
-        "previous",
-        "prev",
-        "back",
-        "more",
-        "less",
-        "show",
-        "hide",
-        "open",
-        "close",
-        "expand",
-        "collapse",
-        "menu",
-        "navigation",
-        "search",
-        "find",
-        "filter",
-        "filters",
-        "sort",
-        "by",
-        "view",
-        "details",
-        "read",
-        "zoom",
-        "in",
-        "out",
-        "play",
-        "pause",
-        "load",
-        "page",
-        "results",
-        "the",
-        "to",
-        "top",
-        "all",
-        "list",
-        "grid",
-        "image",
-        "images",
-        "photo",
-        "slide",
-        "of",
-        "main",
-        "toggle",
-    ];
-    let name = name.to_lowercase();
-    let mut words = name
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .peekable();
-    words.peek().is_some()
-        && words.all(|w| WORDS.contains(&w) || w.bytes().all(|b| b.is_ascii_digit()))
-}
-
-/// Whether a press with these words sends, buys, publishes, deletes or the like.
-// shortcut: English and the commonest words of five other languages, more when a site in another
-// language is used. There a button is asked about once in a chat, not each time.
-pub(super) fn always(words: &str) -> bool {
-    const BEGIN: [&str; 41] = [
-        "discard",
-        "confirm",
-        "share",
-        "reply",
-        "donat",
-        "subscrib",
-        "unsubscrib",
-        "book",
-        "reserv",
-        "bid",
-        "sell",
-        "withdraw",
-        "deposit",
-        "approv",
-        "merge",
-        "deploy",
-        "reset",
-        "wipe",
-        "destroy",
-        "envoy",
-        "achet",
-        "supprim",
-        "command",
-        "envi",
-        "compr",
-        "elimin",
-        "borr",
-        "kauf",
-        "bestell",
-        "bezahl",
-        "lösch",
-        "veröffentl",
-        "absend",
-        "abschick",
-        "invia",
-        "acquist",
-        "cancell",
-        "pubblic",
-        "exclu",
-        "apag",
-        "publi",
-    ];
-    let small = words.to_lowercase().replace('’', "'");
-    desktop::risky(words)
-        || small.contains("don't save")
-        || small
-            .split(|c: char| !c.is_alphanumeric())
-            .any(|word| BEGIN.iter().any(|begin| word.starts_with(begin)))
+/// Whether the person is asked about a press on this control, which is each time. The rest goes
+/// ahead: a press into a box, a tick, a tab, a link to a page.
+pub(super) fn asks(control: &Control, signed: bool) -> bool {
+    let (role, name) = (control.role.as_str(), control.name.as_str());
+    let to = control.to.as_deref().unwrap_or_default();
+    let here = to.is_empty() || to.starts_with('#') || to.starts_with("javascript:");
+    let leads = role == "link" && !here;
+    match role {
+        "textbox" | "searchbox" | "combobox" | "spinbutton" | "listbox" | "slider" | "tab"
+        | "treeitem" | "checkbox" | "radio" | "submenu" => return false,
+        // Nobody can tell what it does.
+        _ if name.is_empty() && !leads => return role != "option",
+        _ => {}
+    }
+    // More than a button says: the title of what it leads to, or all that stands in it. A long
+    // word is a sentence where words are written together, as in Thai and Chinese.
+    let words = name.split_whitespace();
+    let together = |word: &str| word.chars().filter(|c| *c >= '\u{e00}').count() > 12;
+    let long = words.clone().count() > 4 || words.clone().any(together);
+    let judged = match (long, leads) {
+        (false, _) => name.to_string(),
+        (true, true) => String::new(),
+        (true, false) => words.take(3).collect::<Vec<_>>().join(" "),
+    };
+    let last = match role == WORDS {
+        true => asked::painted(&judged, &control.near),
+        false => asked::always(&judged) || asked::agrees(name, &control.near),
+    };
+    last
+        // Where the person is signed in, following an address can already do something.
+        || (signed && leads && asked::does(to))
 }
 
 /// Whether a box is for something only the person types: a password, a card or a code.
@@ -586,6 +535,7 @@ mod tests {
     fn page() -> Screen {
         let (text, controls) = read(PAGE, &["abc".into()]);
         Screen {
+            url: "https://shop.example/".into(),
             text,
             controls,
             ..Screen::default()
@@ -597,6 +547,15 @@ mod tests {
         let said = "- list \"Towns\":\n  - option [ref=e1]:\n    - text: Rome\n  - option [ref=e2]:\n    - text: Oslo\n    - text: far\n- text:\n  - button \"Go\" [ref=e3]";
         let shown = "list \"Towns\"\n option \"Rome\" [e1]\n option \"Oslo far\" [e2]\n  text: Oslo\n  text: far\nbutton \"Go\" [e3]\n";
         assert_eq!(read(said, &[]).0, shown);
+    }
+
+    #[test]
+    fn each_control_says_in_which_one_it_lies() {
+        let said = "- generic [ref=e1] [cursor=pointer]:\n  - list:\n    - button \"Ana\" [ref=e2]\n    - text: far\n- list:\n  - button \"Bo\" [ref=e3]";
+        let controls = read(said, &[]).1.into_iter();
+        let within: Vec<_> = controls.map(|one| (one.id, one.within)).collect();
+        let is = [("e1", ""), ("e2", "e1"), ("e3", "")];
+        assert_eq!(within, is.map(|(one, of)| (one.into(), of.into())));
     }
 
     #[test]
@@ -681,8 +640,15 @@ mod tests {
         assert_eq!(meant(Act::Type, typed("e19", "Name")).unwrap(), "e19");
         assert_eq!(
             meant(Act::Type, typed("e8", "Password")).unwrap_err(),
-            NOT_TYPED
+            NOT_ON_A_PAGE
         );
+        // An app has no address, and no sign-in window of Noon's.
+        let app = Screen {
+            url: String::new(),
+            ..page.clone()
+        };
+        let no = app.meant(Act::Type, &typed("e8", "Password"));
+        assert_eq!(no.unwrap_err(), NOT_TYPED);
         assert!(meant(Act::Type, typed("e4", "Price list")).is_err());
 
         let asking = Screen {
@@ -695,51 +661,45 @@ mod tests {
     }
 
     #[test]
-    fn only_what_is_known_to_be_harmless_is_pressed_without_a_question() {
-        let of = |role: &str, name: &str, to: Option<&str>, signed| {
-            let control = Control {
-                role: role.into(),
-                name: name.into(),
-                to: to.map(String::from),
-                ..Control::default()
-            };
-            care(&control, signed)
+    fn only_what_is_final_is_asked_about() {
+        let one = |role: &str, name: &str, to: &str, near: &str| Control {
+            role: role.into(),
+            name: name.into(),
+            to: (!to.is_empty()).then(|| to.into()),
+            near: near.into(),
+            ..Control::default()
         };
-        for name in ["Next", "Show more", "Close", "Page 2 of 10", "Search"] {
-            assert_eq!(of("button", name, None, false), Care::None, "{name}");
-        }
-        for name in [
-            "Close account",
-            "Cancel",
-            "Add to cart",
-            "Weiter",
-            "Next\" . Allowed",
+        for (role, name, to, near) in [
+            ("button", "Send", "", ""),
+            ("button", "", "", ""),
+            ("menuitem", "Delete", "", ""),
+            ("option", "Remove", "", ""),
+            ("link", "Log out", "/bye", ""),
+            ("button", "Delete it for everyone in this chat", "", ""),
+            // What is agreed to stands beside it.
+            ("button", "Yes", "", "3 photos will be deleted. No"),
+            ("button", "OK", "", "Are you sure? Cancel"),
         ] {
-            assert_eq!(of("button", name, None, false), Care::Once, "{name}");
+            assert!(asks(&one(role, name, to, near), false), "{role} {name}");
         }
-        for name in [
-            "Send message",
-            "Buy now",
-            "Delete",
-            "Place order",
-            "Publish",
-            "Supprimer",
-            "Löschen",
-            "Confirm",
-            "Enviar",
-            "Don’t Save",
-            "Discard changes",
-            "",
+        for (role, name, to, near) in [
+            ("button", "Next", "", ""),
+            ("button", "Yes", "", "Show more photos? No"),
+            // A press on a box only goes into it, and a tick or a tab is not final.
+            ("textbox", "Reply", "", ""),
+            ("checkbox", "Subscribe to news", "", ""),
+            ("tab", "Share", "", ""),
+            ("option", "", "", ""),
+            // A long link is a title, and what holds many words is no button.
+            ("link", "Send my parcel, a short story", "/s/1", ""),
+            ("link", "", "/s/1", ""),
+            ("button", "Quiet keyboard, black, buy it today", "", ""),
         ] {
-            assert_eq!(of("button", name, None, false), Care::Always, "{name}");
+            assert!(!asks(&one(role, name, to, near), false), "{role} {name}");
         }
-        assert_eq!(of("link", "News", Some("/news"), true), Care::None);
-        assert_eq!(of("link", "Delete", Some("/x"), false), Care::Always);
-        assert_eq!(of("link", "More", Some("#"), false), Care::None);
-        assert_eq!(of("link", "Tidy", Some("#"), false), Care::Once);
         // An address that deletes does so only for somebody signed in.
-        assert_eq!(of("link", "Tidy", Some("/delete/5"), false), Care::None);
-        assert_eq!(of("link", "Tidy", Some("/delete/5"), true), Care::Always);
+        let tidy = one("link", "Tidy", "/delete/5", "");
+        assert!(!asks(&tidy, false) && asks(&tidy, true));
     }
 
     #[test]

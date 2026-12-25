@@ -104,6 +104,7 @@ impl Bench {
             workdir: self.work.path().into(),
             inputs: BTreeMap::new(),
             auto_approve: true,
+            asks: false,
             user_settings: false,
             source: None,
             hooked: None,

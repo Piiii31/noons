@@ -64,6 +64,8 @@ function who(node: FlowNode): string {
       return modelAndEffort(node.model, node.effort);
     case "loop":
       return `Up to ${node.max_iterations} rounds, until ${node.until}`;
+    case "do":
+      return "Noon itself, with no model";
     case "checkpoint":
       return "Waits for you";
     case "output":

@@ -54,6 +54,14 @@ export interface Settings {
   councilHelpers: number;
   /** Whether another model that costs nothing more takes over without asking. */
   switchModels: boolean;
+  /** Whether Noon may take the person's mouse for a moment, when a quiet click did nothing. */
+  useMouse: boolean;
+  /** The keys to hold while talking to Noon, in any app. Empty is none. */
+  voiceKeys: string;
+  /** Whether the answer to something that was said is read out. */
+  readAloud: boolean;
+  /** Whether the microphone button opens the voice typing of Windows instead. */
+  systemVoice: boolean;
 }
 
 export type ModelCost = "any" | "free" | "paid" | "local";
@@ -98,6 +106,10 @@ export const DEFAULTS: Settings = {
   council: true,
   councilHelpers: 3,
   switchModels: true,
+  useMouse: true,
+  voiceKeys: "Ctrl+Shift+Space",
+  readAloud: false,
+  systemVoice: false,
 };
 
 /** Works in `folder` from now on, or in none, and remembers the ones used. */

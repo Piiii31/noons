@@ -64,8 +64,6 @@ function rememberedHow(): How {
  */
 export function CreateDialog(props: {
   folder: string;
-  /** Whether opening a new flow would throw away unsaved changes. */
-  discards: boolean;
   /** The model that plans in Claude's place on a computer without Claude Code. */
   standIn?: string;
   /** Already described and chosen elsewhere: the words wait here, with the model, until it is started. */
@@ -441,7 +439,7 @@ export function CreateDialog(props: {
             disabled={busy !== null || (risky && !agreed) || (unusual && !unusualAgreed)}
             onClick={() => void approve(view, ticks, toolTicks, agreed, unusualAgreed)}
           >
-            {busy === "installing" ? "Installing" : props.discards ? "Create flow and lose my changes" : "Create flow"}
+            {busy === "installing" ? "Installing" : "Create flow"}
           </button>
         </>
       }
@@ -456,7 +454,6 @@ export function CreateDialog(props: {
           Not built yet: {held} Read the plan, then press Create flow.
         </p>
       )}
-      {props.discards && <p className="warn mb-2">The flow you have open has changes that are not saved.</p>}
       {view.problems.length > 0 && (
         <ul className="warn selectable mt-2">
           {view.problems.map((problem) => (

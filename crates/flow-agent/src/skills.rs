@@ -28,15 +28,15 @@ fn plain(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
-fn file_of(dir: &Path, name: &str) -> PathBuf {
-    dir.join("skills").join(name).join("SKILL.md")
+fn folder_of(dir: &Path, name: &str) -> PathBuf {
+    dir.join("skills").join(name)
 }
 
-/// The text of a skill's file, up to what is read.
-fn read(path: &Path) -> Option<String> {
+/// The text of the file of a skill in this folder, up to what is read.
+fn read(skill: &Path) -> Option<String> {
     use std::io::Read as _;
     let mut text = String::new();
-    std::fs::File::open(path)
+    std::fs::File::open(skill.join("SKILL.md"))
         .ok()?
         .take(MOST_FILE)
         .read_to_string(&mut text)
@@ -102,7 +102,7 @@ pub fn list(dirs: &[PathBuf]) -> Vec<Skill> {
             if found.iter().any(|skill| skill.name == name) {
                 continue;
             }
-            let Some(text) = read(&file_of(dir, &name)) else {
+            let Some(text) = read(&folder_of(dir, &name)) else {
                 continue;
             };
             found.push(Skill {
@@ -130,18 +130,21 @@ pub fn describe(dirs: &[PathBuf]) -> String {
     text
 }
 
+/// What the skill in this folder says, without its header.
+pub fn text_in(skill: &Path) -> Option<String> {
+    let text = read(skill)?;
+    Some(clip(split(&text).1.trim(), MOST_OUTPUT))
+}
+
 /// What the Skill tool answers: the skill, or which skills there are.
 pub fn load(dirs: &[PathBuf], asked: &str) -> String {
     // `flowagent:flows` is `flows`.
     let name = asked.split_once(':').map_or(asked, |(_, name)| name).trim();
     let text = plain(name)
-        .then(|| dirs.iter().find_map(|dir| read(&file_of(dir, name))))
+        .then(|| dirs.iter().find_map(|dir| text_in(&folder_of(dir, name))))
         .flatten();
     match text {
-        Some(text) => format!(
-            "Skill {name}:\n{}",
-            clip(split(&text).1.trim(), MOST_OUTPUT)
-        ),
+        Some(text) => format!("Skill {name}:\n{text}"),
         None => {
             let names: Vec<String> = list(dirs).into_iter().map(|skill| skill.name).collect();
             format!(

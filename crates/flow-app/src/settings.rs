@@ -131,6 +131,14 @@ pub struct Settings {
     /// Whether a chat or a run moves to another model by itself when one fails and another
     /// costs nothing more. Off, the person is asked.
     pub switch_models: bool,
+    /// Whether Noon may take the person's mouse for a moment, for what cannot be pressed without.
+    pub use_mouse: bool,
+    /// The keys to hold while talking to Noon, in any app. Empty is none.
+    pub voice_keys: String,
+    /// Whether the answer to something that was said is read out.
+    pub read_aloud: bool,
+    /// Whether the microphone button opens the system's own voice typing instead.
+    pub system_voice: bool,
 }
 
 impl Default for Settings {
@@ -166,6 +174,10 @@ impl Default for Settings {
             council: true,
             council_helpers: 3,
             switch_models: true,
+            use_mouse: true,
+            voice_keys: "Ctrl+Shift+Space".into(),
+            read_aloud: false,
+            system_voice: false,
         }
     }
 }

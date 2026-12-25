@@ -81,3 +81,52 @@ async fn claude_is_asked_for_its_list_and_nothing_else_is_kept() {
     let kept = serde_json::to_string(&list).unwrap();
     assert!(!kept.contains("example.com"), "{kept}");
 }
+
+#[tokio::test]
+async fn claude_says_how_much_of_its_limits_is_used_without_asking_a_model() {
+    let claude = ClaudeCli {
+        program: env!("CARGO_BIN_EXE_fake-claude").into(),
+        hide_window: false,
+    };
+    let usage = claude.usage().await.unwrap();
+    let said: Vec<_> = usage
+        .limits
+        .iter()
+        .map(|one| (one.minutes, one.used, one.resets_at))
+        .collect();
+    // A limit of one family of models says nothing of the account.
+    assert_eq!(
+        said,
+        [
+            (300, 71.0, Some(1_798_049_400)),
+            (10_080, 10.0, Some(1_798_567_200)),
+        ]
+    );
+    assert_eq!(usage.full_until, None);
+}
+
+#[test]
+fn an_account_is_full_when_a_limit_is_unless_it_says_otherwise() {
+    let limit = |used: f64, resets_at| Allowance {
+        minutes: 300,
+        used,
+        resets_at,
+    };
+    let full = |limits: &[Allowance], answers| Usage::new(limits.to_vec(), answers).full_until;
+    assert_eq!(full(&[limit(99.0, Some(5))], None), None);
+    assert_eq!(
+        full(&[limit(100.0, Some(5)), limit(3.0, Some(9))], None),
+        Some(5)
+    );
+    // The later one: it answers only once both are over.
+    assert_eq!(
+        full(&[limit(100.0, Some(5)), limit(100.0, Some(9))], None),
+        Some(9)
+    );
+    assert_eq!(full(&[limit(100.0, None)], None), Some(0));
+    // Codex rounds up, and some accounts go on for money.
+    assert_eq!(full(&[limit(100.0, Some(5))], Some(true)), None);
+    assert_eq!(full(&[limit(40.0, Some(5))], Some(false)), Some(0));
+    // Nothing was said.
+    assert_eq!(full(&[], None), None);
+}

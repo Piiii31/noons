@@ -9,6 +9,7 @@ use std::path::Path;
 use flow_core::{parse, Flow};
 use flow_runner::unix_now;
 
+use crate::builtin::{planning_guide, FLOW_FORMAT};
 use crate::chooser::{stays_here, Candidate, Job, Pays};
 use crate::create::{file_in, Need};
 use crate::discover::{installed_programs, installed_skills, line};
@@ -17,8 +18,6 @@ use crate::offered::Offered;
 use crate::scout::Elsewhere;
 use crate::tools::{program_path, ToolSearch};
 
-/// The format of a flow file, for the one that draws the flow.
-const FORMAT: &str = include_str!("../builtin/flows/file-format.md");
 /// With fewer needs than this, or fewer things found, there is nothing to weigh.
 const NEEDS_AT_LEAST: usize = 2;
 const FOUND_AT_LEAST: usize = 3;
@@ -159,7 +158,7 @@ pub(crate) fn findings_of(
     };
     let mut ready_skills: Vec<Found> = installed_skills(folder, needs)
         .into_iter()
-        .map(|(name, about)| here(name, about, false))
+        .map(|skill| here(skill.name, skill.about, false))
         .collect();
     ready_skills.extend(skills.candidates.iter().map(|one| Found {
         id: one.id.clone(),
@@ -407,10 +406,7 @@ pub(crate) fn council_flow(
             ("computer", findings.computer.clone()),
             ("connected", findings.connected.clone()),
             ("models", findings.models.clone()),
-            (
-                "format",
-                format!("{FORMAT}\n\n{}", crate::builtin::planning_guide()),
-            ),
+            ("format", format!("{FLOW_FORMAT}\n\n{}", planning_guide())),
         ]
         .map(|(name, value)| (name.to_string(), value)),
     );

@@ -1,6 +1,7 @@
 //! Select only a route which can actually execute this particular card.
 use crate::{
     chooser::{stays_here, Candidate, Pays},
+    readiness::needs_consent,
     takeover::{normal, reads},
     Others, Resting,
 };
@@ -30,7 +31,7 @@ pub(crate) fn uses_tools(agent: &AgentNode, permissions: bool) -> bool {
 
 /// How hard a model is to think at a job, where whoever planned it did not say. Nothing for a
 /// model that has no levels to set.
-fn effort_for(model: &str, tools: bool) -> Option<&'static str> {
+pub(crate) fn effort_for(model: &str, tools: bool) -> Option<&'static str> {
     let named = |names: [&str; 2]| names.iter().any(|name| model.contains(name));
     match split_model(Some(model)).provider {
         Provider::Claude if named(["haiku-4-5", "sonnet-4-5"]) => None,
@@ -91,11 +92,13 @@ pub(crate) fn fill_efforts(graph: &mut Graph, base: Option<&Graph>, permissions:
     }
 }
 
+/// `runs` when the step is to work now, and not only to be looked at.
 async fn pick(
     agent: &AgentNode,
     tools: bool,
     all: &[Candidate],
     resting: &Resting,
+    runs: bool,
 ) -> Result<String, String> {
     let locked = agent.routing == Some(Routing::Locked);
     let current = agent.model.as_deref().filter(|n| !n.is_empty());
@@ -130,6 +133,15 @@ async fn pick(
         if !locked && current != Some(&one.model) && one.pays == Pays::PerUse {
             continue;
         }
+        // The person chose it for this step and pressed Run. Asking it something first would
+        // only cost more, and there is nobody to say yes to that.
+        if runs
+            && normal(Some(&one.model)) == normal(current)
+            && needs_consent(one)
+            && resting.known(one, tools).is_none()
+        {
+            return Ok(one.model.clone());
+        }
         match resting.verify(one, tools, false).await {
             Ok(_) => return Ok(one.model.clone()),
             Err(e) => why = format!("{} · {e}", one.model),
@@ -144,7 +156,7 @@ pub fn route_gate(resting: &Resting, others: Option<Others>) -> RestingGate {
     let checks = resting.clone();
     gate.with_routes(move |agent, tools| {
         let (get, checks) = (others.clone(), checks.clone());
-        async move { pick(&agent, tools, &get().await, &checks).await }
+        async move { pick(&agent, tools, &get().await, &checks, true).await }
     })
 }
 
@@ -170,7 +182,7 @@ pub async fn suggestions(
         let uses = uses_tools(&card, tools);
         card.routing = Some(Routing::Locked);
         let current = card.model.clone().unwrap_or_default();
-        let Err(reason) = pick(&card, uses, &all, &checks).await else {
+        let Err(reason) = pick(&card, uses, &all, &checks, false).await else {
             result.push(None);
             continue;
         };
@@ -180,7 +192,7 @@ pub async fn suggestions(
             .filter(|one| one.model != current)
             .cloned()
             .collect();
-        let replacement = pick(&card, uses, &choices, &checks).await.ok();
+        let replacement = pick(&card, uses, &choices, &checks, false).await.ok();
         let effort = replacement
             .as_deref()
             .and_then(|model| effort_for(model, uses))
@@ -219,7 +231,7 @@ mod tests {
         let mut first = candidate("gemini:flash");
         first.tools = Some(false);
         let all = vec![first, candidate("codex:gpt-6-luna")];
-        assert!(pick(&agent, true, &all, &checks).await.is_err());
+        assert!(pick(&agent, true, &all, &checks, true).await.is_err());
         let get: Others = std::sync::Arc::new(move || {
             let list = all.clone();
             Box::pin(async move { list })
@@ -232,6 +244,53 @@ mod tests {
         assert_eq!(row.replacement.as_deref(), Some("codex:gpt-6-luna"));
         assert_eq!(row.effort.as_deref(), Some("medium"));
         assert_eq!(agent.model.as_deref(), Some("agy:flash"));
+    }
+    /// Every model answers, and Groq charges for each request.
+    struct Charges;
+    impl flow_runner::Engine for Charges {
+        async fn run(
+            &self,
+            req: flow_runner::ClaudeRequest,
+            _: tokio::sync::mpsc::UnboundedSender<flow_runner::ClaudeEvent>,
+        ) -> Result<flow_runner::NodeResult, flow_runner::EngineError> {
+            assert_ne!(req.model.as_deref(), Some("groq:big"), "a paid test");
+            Ok(flow_runner::NodeResult {
+                text: "NOON_OK".into(),
+                ..Default::default()
+            })
+        }
+    }
+    #[tokio::test]
+    async fn the_paid_model_a_step_names_runs_without_a_paid_test_before() {
+        let data = tempfile::tempdir().unwrap();
+        let checks = Resting::in_dir(data.path()).with_engine(std::sync::Arc::new(Charges));
+        let mut paid = candidate("groq:big");
+        paid.pays = Pays::PerUse;
+        let all = vec![candidate("codex:gpt-6-luna"), paid];
+        let others: Others = std::sync::Arc::new(move || {
+            let list = all.clone();
+            Box::pin(async move { list })
+        });
+        let step = |routing: &str| -> AgentNode {
+            let step = serde_json::json!({"prompt":"Go","model":"groq:big","routing":routing});
+            serde_json::from_value(step).unwrap()
+        };
+        let gate = route_gate(&checks, Some(others.clone()));
+        for routing in ["locked", "auto"] {
+            let picked = gate.select(step(routing), true).await;
+            assert_eq!(picked.as_deref(), Ok("groq:big"), "{routing}");
+        }
+        // Whoever opens a flow from outside is still told that it may cost something.
+        let told = suggestions(vec![step("locked")], true, others, checks.clone()).await;
+        let told = told[0].as_ref().map(|row| row.reason.as_str());
+        assert!(
+            told.is_some_and(|why| why.contains("may charge")),
+            "{told:?}"
+        );
+        // At its limit it does not run, and says until when.
+        checks.put("groq:big", flow_runner::unix_now() + 3600);
+        let said = gate.select(step("locked"), true).await.unwrap_err();
+        assert!(said.contains("At its limit"), "{said}");
     }
     #[test]
     fn a_planned_step_gets_an_effort_by_its_job_and_an_old_one_keeps_its_own() {

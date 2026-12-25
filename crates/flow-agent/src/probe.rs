@@ -6,7 +6,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use flow_runner::Provider;
+use flow_runner::{Allowance, Provider, Usage};
 use serde::Serialize;
 use serde_json::{json, Value};
 
@@ -485,7 +485,7 @@ fn codex_session<T>(
             }
             if let Some(error) = said.get("error") {
                 let why = error["message"].as_str().unwrap_or("an error");
-                return Err(format!("Codex would not list its models: {why}"));
+                return Err(format!("Codex would not say: {why}"));
             }
             return Ok(said["result"].take());
         }
@@ -542,34 +542,50 @@ pub fn codex_models(out: impl BufRead, into: impl Write) -> Result<Vec<ModelInfo
     })
 }
 
-/// Check both rolling windows. An unsupported account is unknown, never
-/// treated as proof that a model works.
-pub fn codex_quota(out: impl BufRead, into: impl Write) -> Result<Option<u64>, String> {
+/// How much of its limits the account has used. No model is asked.
+pub fn codex_usage(out: impl BufRead, into: impl Write) -> Result<Usage, String> {
     codex_session(out, into, |say, answer| {
-        say(json!({"id":2,"method":"account/rateLimits/read"}))?;
-        let reply = answer(2)?;
+        say(json!({"id": 2, "method": "account/rateLimits/read"}))?;
+        let reply = match answer(2) {
+            Ok(reply) => reply,
+            // One that pays by use has no limits to tell of. One that is signed out has no account.
+            Err(why) => {
+                say(json!({"id": 3, "method": "account/read", "params": {}}))?;
+                let who = answer(3)?;
+                let nobody = who["account"].is_null() && who["requiresOpenaiAuth"] != false;
+                return if nobody {
+                    Err(why)
+                } else {
+                    Ok(Usage::default())
+                };
+            }
+        };
         let limits = reply
             .pointer("/rateLimitsByLimitId/codex")
             .filter(|v| v.is_object())
             .unwrap_or(&reply["rateLimits"]);
-        if !["primary", "secondary"]
-            .iter()
-            .any(|key| limits[*key]["usedPercent"].is_number())
-        {
-            return Err("Codex did not report usage windows for this account.".into());
-        }
-        Ok(["primary", "secondary"]
-            .into_iter()
-            .filter_map(|window| {
-                let w = &limits[window];
-                (w["usedPercent"].as_f64()? >= 100.).then(|| w["resetsAt"].as_u64().unwrap_or(0))
+        let windows = [("primary", 5 * 60), ("secondary", 7 * 24 * 60)];
+        let limits_now = windows.into_iter().filter_map(|(name, usual)| {
+            let window = &limits[name];
+            Some(Allowance {
+                minutes: window["windowDurationMins"].as_u64().unwrap_or(usual),
+                used: window["usedPercent"].as_f64()?,
+                resets_at: window["resetsAt"].as_u64(),
             })
-            .max())
+        });
+        // At 100 % Codex may still answer, and it says so apart. With credits it goes on anyway.
+        let credits = &limits["credits"];
+        let paid = credits["hasCredits"] == true || credits["unlimited"] == true;
+        let answers = paid
+            .then_some(true)
+            .or(reply["ordinaryUsageAllowed"].as_bool());
+        Ok(Usage::new(limits_now.collect(), answers))
     })
 }
 
-pub fn codex_exhausted(program: &Path, wait: Duration) -> Result<Option<u64>, String> {
-    with_codex(program, wait, codex_quota)
+/// [`codex_usage`] of the Codex that is installed here.
+pub fn codex_used(program: &Path, wait: Duration) -> Result<Usage, String> {
+    with_codex(program, wait, codex_usage)
 }
 
 /// Starts Codex's app server, asks it for its models and lets it go. One that does not
@@ -609,7 +625,7 @@ fn with_codex<T: Send + 'static>(
     });
     let found = found
         .recv_timeout(wait)
-        .unwrap_or_else(|_| Err("Codex took too long to list its models.".into()));
+        .unwrap_or_else(|_| Err("Codex took too long to answer.".into()));
     let _ = child.kill();
     let _ = child.wait();
     found

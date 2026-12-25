@@ -1,5 +1,5 @@
 use flow_agent::permit::Rules;
-use flow_agent::tools::{clip, definitions, run, strip_html, windows_bash};
+use flow_agent::tools::{clip, definitions, run, windows_bash};
 use flow_core::StepMode;
 use serde_json::json;
 
@@ -179,11 +179,9 @@ fn only_the_tools_a_step_may_use_are_offered() {
 }
 
 #[test]
-fn long_output_is_cut_and_html_loses_its_tags() {
+fn long_output_is_cut() {
     assert_eq!(clip("short", 10), "short");
     assert!(clip(&"x".repeat(50), 10).contains("[cut"));
-    let page = "<html><head><style>p{}</style><script>alert(1)</script></head><body><h1>Hi &amp; bye</h1><p>text</p></body></html>";
-    assert_eq!(strip_html(page), "Hi & bye\ntext");
 }
 
 /// An empty file at `parts` under `root`, standing for a program.

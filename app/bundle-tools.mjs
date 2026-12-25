@@ -1,5 +1,5 @@
-// Puts what Noon reads the web and works in apps with into src-tauri/tools, so that the installer
-// brings it. Tauri runs this before it makes an installer.
+// Puts what Noon reads and uses web pages with into src-tauri/tools, so that the installer brings
+// it. Tauri runs this before it makes an installer.
 import { execSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";

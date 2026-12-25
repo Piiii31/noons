@@ -1,11 +1,14 @@
 use std::collections::HashMap;
+use std::net::TcpListener;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use flow_app::providers::{
     address_of, agent_engine, all, best_models, catalog_with, clean_address, clear_key,
     find_key_with, forget_search_key, keys_with, models_of, program_signed_in, ready_for_plans,
-    save_key, search_note, stand_in, statuses, with_catalogs, with_local_models, KeySource,
-    ModelInfo, ProviderStatus,
+    running_models, save_key, search_note, stand_in, statuses, with_catalogs, with_local_models,
+    KeySource, ModelInfo, ProviderStatus,
 };
 use flow_app::{AddedService, ModelCost, ProviderNote, Settings, Vault};
 use flow_runner::{ClaudeCli, Provider};
@@ -725,6 +728,36 @@ fn a_short_list_is_not_taken_for_every_model_a_program_has() {
     assert_eq!(with[2].catalog, ["a/b"]);
 }
 
+/// Every message waits for this.
+#[test]
+fn model_servers_that_are_not_there_are_not_waited_for() {
+    // A port that was free a moment ago. `localhost` is two addresses.
+    let free = TcpListener::bind("127.0.0.1:0").unwrap().local_addr();
+    let address = format!("http://localhost:{}/v1", free.unwrap().port());
+    let mut settings = Settings::default();
+    settings.provider_addresses.insert("ollama".into(), address);
+
+    let began = Instant::now();
+    let running = running_models(&settings, &Store::default(), Provider::Ollama);
+
+    assert_eq!(running, None);
+    let took = began.elapsed();
+    assert!(took < Duration::from_millis(400), "{took:?}");
+
+    // All of them at the same time.
+    let asked = AtomicUsize::new(0);
+    let with = with_local_models(Vec::new(), &Settings::default(), None, |_| {
+        asked.fetch_add(1, Ordering::SeqCst);
+        let began = Instant::now();
+        while asked.load(Ordering::SeqCst) < 3 {
+            assert!(began.elapsed().as_secs() < 5, "one after the other");
+            std::thread::yield_now();
+        }
+        None
+    });
+    assert!(with.is_empty());
+}
+
 #[test]
 fn the_chat_learns_of_the_local_models_it_can_use() {
     let settings = Settings::default();
@@ -946,13 +979,15 @@ fn installed_cli_inventory() {
     }
 }
 
-#[test]
-#[ignore = "Reads quota through the installed Codex CLI, without starting a model turn"]
-fn installed_codex_quota() {
-    let cli = flow_app::Settings::default()
-        .resolve_program(flow_runner::Provider::Codex)
-        .unwrap();
-    let limit = flow_agent::probe::codex_exhausted(&cli.path, std::time::Duration::from_secs(12))
-        .expect("Codex quota unavailable");
-    eprintln!("Codex reported an exhausted window: {}", limit.is_some());
+#[tokio::test]
+#[ignore = "Asks the installed Claude Code and Codex for their limits, without calling a model"]
+async fn installed_programs_say_how_much_of_their_limits_is_used() {
+    let data = tempfile::tempdir().unwrap();
+    let resting = flow_app::Resting::in_dir(data.path());
+    for provider in [Provider::Claude, Provider::Codex] {
+        let begun = std::time::Instant::now();
+        let usage = resting.usage(provider).await.unwrap();
+        eprintln!("{} {:?} {usage:?}", provider.id(), begun.elapsed());
+        assert!(!usage.limits.is_empty());
+    }
 }

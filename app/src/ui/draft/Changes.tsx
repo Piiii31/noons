@@ -3,12 +3,15 @@
 import { useEffect, useState } from "react";
 import { api } from "../../api";
 import { changeLines } from "../../flow/draft";
+import { gained, permissionSentence } from "../../flow/permissions";
 import type { Flow } from "../../flow/types";
 
 const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
 export function Changes({ before, after, runs }: { before: Flow; after: Flow; runs: string[] }) {
+  const more = gained(before.meta.permissions ?? [], after.meta.permissions ?? []);
   const lines = changeLines(before, after);
+  if (more.length > 0) lines.push(permissionSentence(more).replace("may", "may now"));
   return (
     <div className="ask-wants">
       <p className="label">Changes {before.meta.name}</p>

@@ -3,7 +3,9 @@ use flow_agent::{AgentEngine, AnyEngine, Memory};
 use flow_core::StepMode;
 use flow_runner::{ClaudeCli, ClaudeEvent, ClaudeRequest, Engine, Session};
 use serde_json::json;
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc::unbounded_channel;
 
 fn lines(dialect: &mut impl Dialect, text: &[&str]) -> Vec<ClaudeEvent> {
@@ -72,6 +74,7 @@ fn codex_commands_words_and_usage_are_read() {
             r#"{"type":"thread.started","thread_id":"t-9"}"#,
             r#"{"type":"item.started","item":{"type":"command_execution","command":"ls -la"}}"#,
             r#"{"type":"item.started","item":{"type":"mcp_tool_call","server":"gmail","tool":"send","arguments":{"to":"x"}}}"#,
+            r#"{"type":"item.started","item":{"type":"mcp_tool_call","server":"noon","tool":"list_flows","arguments":{}}}"#,
             r#"{"type":"item.completed","item":{"type":"agent_message","text":"done"}}"#,
             r#"{"type":"turn.completed","usage":{"input_tokens":50,"output_tokens":5}}"#,
         ],
@@ -90,6 +93,9 @@ fn codex_commands_words_and_usage_are_read() {
         name: "mcp__gmail__send".into(),
         input: json!({"to": "x"})
     }));
+    // Noon runs its own tools, and tells of them itself.
+    let used = |event: &&ClaudeEvent| matches!(event, ClaudeEvent::ToolUse { .. });
+    assert_eq!(events.iter().filter(used).count(), 2, "{events:?}");
     let result = codex.result().unwrap();
     assert_eq!(
         (
@@ -104,14 +110,16 @@ fn codex_commands_words_and_usage_are_read() {
 
 #[test]
 fn codex_that_fails_says_why_and_one_that_has_not_finished_has_no_result() {
-    let mut codex = Codex::default();
-    assert!(codex.result().is_none());
-    lines(
-        &mut codex,
-        &[r#"{"type":"turn.failed","error":{"message":"You've hit your usage limit"}}"#],
-    );
-    let result = codex.result().unwrap();
-    assert!(result.is_error && result.text.contains("usage limit"));
+    let limit = r#"{"type":"turn.failed","error":{"message":"You've hit your usage limit"}}"#;
+    // What it said before that is not the answer.
+    let words = r#"{"type":"item.completed","item":{"type":"agent_message","text":"I look."}}"#;
+    for said in [vec![limit], vec![words, limit]] {
+        let mut codex = Codex::default();
+        assert!(codex.result().is_none());
+        lines(&mut codex, &said);
+        let result = codex.result().unwrap();
+        assert!(result.is_error && result.text.contains("usage limit"));
+    }
 }
 
 #[test]
@@ -136,6 +144,32 @@ fn what_a_step_may_change_decides_how_open_the_codex_sandbox_is() {
 }
 
 #[test]
+fn codex_is_handed_the_pictures_a_message_mentions() {
+    let folder = tempfile::tempdir().unwrap();
+    for name in ["window.png", "other.png"] {
+        std::fs::write(folder.path().join(name), "x").unwrap();
+    }
+    let req = ClaudeRequest {
+        prompt: "It looks like this: @window.png\nand not like @other.png".into(),
+        permissions: vec!["Read(window.png)".into()],
+        restricted: true,
+        cwd: folder.path().into(),
+        ..Default::default()
+    };
+    for resume in [None, Some("t-1")] {
+        let args = codex_args(&req, None, resume, None);
+        let at = args.iter().position(|arg| arg == "--image").unwrap();
+        assert_eq!(
+            folder.path().join("window.png"),
+            PathBuf::from(&args[at + 1])
+        );
+        // It takes more than one, so something else has to end the list.
+        assert!(args[at + 2].starts_with("--"), "{args:?}");
+        assert!(!args.iter().any(|arg| arg.contains("other.png")));
+    }
+}
+
+#[test]
 fn arguments_name_the_model_the_effort_the_session_and_leave_the_prompt_for_the_input() {
     let req = ClaudeRequest {
         effort: Some("high".into()),
@@ -152,6 +186,20 @@ fn arguments_name_the_model_the_effort_the_session_and_leave_the_prompt_for_the_
         &safe[..5],
         ["exec", "--sandbox", "read-only", "resume", "t-2"]
     );
+    // What is connected to the person's ChatGPT account would act with nobody asked, so Codex
+    // never has it here. Only a small call of Noon's own also goes without their plugins.
+    let without = |args: &[String]| {
+        let named = args.windows(2).filter(|w| w[0] == "--disable");
+        named.map(|w| w[1].clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(without(&args), ["apps"]);
+    assert_eq!(without(&safe), ["apps"]);
+    let small = ClaudeRequest {
+        restricted: true,
+        ..Default::default()
+    };
+    let small = codex_args(&small, None, None, None);
+    assert_eq!(without(&small), ["apps", "plugins"]);
     assert!(args.windows(2).any(|w| w == ["--model", "gpt-5-codex"]));
     assert!(args
         .windows(2)
@@ -240,6 +288,26 @@ async fn a_codex_step_and_a_limit_it_reports() {
         "a usage limit is a limit: {}",
         broken.text
     );
+}
+
+/// Codex looks for updates of its plugins at each start, and ends only once it has them.
+#[tokio::test]
+async fn an_answer_waits_for_nothing_the_program_does_after_it_and_does_not_cut_that_off() {
+    let _turn = TURN.lock().await;
+    let folder = tempfile::tempdir().unwrap();
+    let log = folder.path().join("log");
+    std::env::set_var("FAKE_CLI_LOG", &log);
+    let (tx, _rx) = unbounded_channel();
+    let since = Instant::now();
+    let result = any(None).run(req("codex:", "stay busy"), tx).await.unwrap();
+    assert_eq!(result.text, "codex says hi");
+    assert!(since.elapsed() < Duration::from_secs(3), "{since:?}");
+    let ended = folder.path().join("log.end");
+    assert!(!ended.exists());
+    while !ended.exists() {
+        assert!(since.elapsed() < Duration::from_secs(20), "it was cut off");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
 
 #[tokio::test]
@@ -333,50 +401,62 @@ async fn a_program_that_is_not_installed_is_told_how_to_get() {
 }
 
 /// A step that runs other flows: Noon's own connector is its way to them.
-fn managing(prompt: &str) -> ClaudeRequest {
+fn managing(model: &str, prompt: &str) -> ClaudeRequest {
     let server = serde_json::json!({ "mcpServers": { "noon": { "command": env!("CARGO_BIN_EXE_fake-mcp") } } });
     ClaudeRequest {
         mcp_config: Some(server.to_string()),
         mcp_allow: vec!["noon".into()],
         cwd: std::env::temp_dir(),
-        ..req("codex:", prompt)
+        ..req(model, prompt)
     }
 }
 
 #[tokio::test]
-async fn a_step_run_by_a_program_reaches_noons_flows_by_asking_in_words() {
+async fn a_step_run_by_a_program_reaches_noons_flows() {
     let _turn = TURN.lock().await;
-    let log = tempfile::NamedTempFile::new().unwrap();
-    std::env::set_var("FAKE_CLI_LOG", log.path());
-    let (tx, mut rx) = unbounded_channel();
-    let result = any(None)
-        .run(managing("use the connector"), tx)
-        .await
-        .unwrap();
-    assert_eq!(result.text, "the connector said hi", "{}", result.text);
-    assert!(!result.is_error);
-    let mut seen = Vec::new();
-    while let Ok(event) = rx.try_recv() {
-        seen.push(event);
+    // Gemini asks in words, and Codex has the tools in its own list.
+    for model in ["gemini:", "codex:"] {
+        let log = tempfile::NamedTempFile::new().unwrap();
+        std::env::set_var("FAKE_CLI_LOG", log.path());
+        let (tx, mut rx) = unbounded_channel();
+        let result = any(None)
+            .run(managing(model, "use the connector"), tx)
+            .await
+            .unwrap();
+        assert_eq!(result.text, "the connector said hi", "{model}");
+        assert!(!result.is_error);
+        let mut used = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            if let ClaudeEvent::ToolUse { name, .. } = event {
+                used.push(name);
+            }
+        }
+        assert_eq!(used, ["mcp__noon__echo"], "{model}");
     }
-    assert!(seen
-        .iter()
-        .any(|e| matches!(e, ClaudeEvent::ToolUse { name, .. } if name == "mcp__noon__echo")));
 }
 
 #[tokio::test]
 async fn a_program_that_never_stops_asking_is_stopped() {
     let _turn = TURN.lock().await;
-    let log = tempfile::NamedTempFile::new().unwrap();
-    std::env::set_var("FAKE_CLI_LOG", log.path());
-    let (tx, _rx) = unbounded_channel();
-    let mut step = managing("keep calling");
-    step.max_turns = Some(3);
-    let result = any(None).run(step, tx).await.unwrap();
-    assert_eq!(result.subtype, "error_max_turns", "{}", result.text);
-    let rounds = std::fs::read_to_string(format!("{}.rounds", log.path().display())).unwrap();
-    assert_eq!(rounds.matches("\n=====\n").count(), 3);
-    let _ = std::fs::remove_file(format!("{}.rounds", log.path().display()));
+    let folder = tempfile::tempdir().unwrap();
+    std::env::set_var("FAKE_CLI_LOG", folder.path().join("log"));
+    // In words each call is a turn of its own, and Codex makes them all in one.
+    for (model, turns, calls) in [("gemini:", 3, 2), ("codex:", 1, 3)] {
+        let rounds = folder.path().join("log.rounds");
+        let _ = std::fs::remove_file(&rounds);
+        let (tx, mut rx) = unbounded_channel();
+        let mut step = managing(model, "keep calling");
+        step.max_turns = Some(3);
+        let result = any(None).run(step, tx).await.unwrap();
+        assert_eq!(result.subtype, "error_max_turns", "{model} {}", result.text);
+        let rounds = std::fs::read_to_string(rounds).unwrap();
+        assert_eq!(rounds.matches("\n=====\n").count(), turns, "{model}");
+        let mut used = 0;
+        while let Ok(event) = rx.try_recv() {
+            used += usize::from(matches!(event, ClaudeEvent::ToolUse { .. }));
+        }
+        assert_eq!(used, calls, "{model}");
+    }
 }
 
 #[test]

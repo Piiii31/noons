@@ -246,6 +246,17 @@ async fn a_flow_that_stops_for_a_person_asks_on_its_job_and_goes_on_with_the_ans
         (ask.node.as_str(), ask.message.as_str(), ask.input.as_str()),
         ("c", "Send it?", "out:go")
     );
+    // Whoever asks meanwhile is told what it waits for, and to leave it at that.
+    let waits = bench.call("wait_flow", json!({"job": id, "seconds": 0}));
+    let note = json_of(&waits.await.unwrap())["note"].to_string();
+    for words in [
+        "Send it?",
+        "on its card",
+        "wait_flow",
+        "Do not start it again",
+    ] {
+        assert!(note.contains(words), "{words}: {note}");
+    }
 
     assert!(bench
         .runs
@@ -254,6 +265,39 @@ async fn a_flow_that_stops_for_a_person_asks_on_its_job_and_goes_on_with_the_ans
     assert_eq!(done["state"], "succeeded", "{done}");
     assert_eq!(done["result"], "out:then the words as changed");
     assert!(bench.conductor.jobs()[0].asks.is_empty());
+}
+
+/// Is refused a tool that its flow does not list, and answers all the same.
+struct Lacks;
+
+impl Engine for Lacks {
+    async fn run(
+        &self,
+        _req: ClaudeRequest,
+        _events: UnboundedSender<ClaudeEvent>,
+    ) -> Result<NodeResult, EngineError> {
+        Ok(NodeResult {
+            subtype: "success".into(),
+            text: "could not look".into(),
+            denials: vec!["WebSearch".into()],
+            ..Default::default()
+        })
+    }
+}
+
+#[tokio::test]
+async fn what_a_step_lacked_is_told_with_how_to_put_that_flow_right() {
+    let (bench, _) = bench(Lacks, Duration::from_secs(5));
+    bench.save("one.md", &file("One", TOPIC, ONE));
+    let input = json!({"name": "One", "inputs": {"topic": "tea"}});
+    let told = json_of(&bench.call("run_flow", input).await.unwrap());
+    let warned = told["warnings"][0].as_str().unwrap();
+    assert!(warned.starts_with("a: WebSearch was blocked"), "{told}");
+    let note = told["note"].as_str().unwrap();
+    assert!(
+        note.contains("this same flow") && note.contains("overwrite"),
+        "{note}"
+    );
 }
 
 #[tokio::test]
@@ -452,6 +496,14 @@ async fn a_flow_that_is_not_valid_is_refused_with_the_reasons() {
         .await
         .unwrap_err();
     assert!(wrong.contains("not valid"), "{wrong}");
+    let odd = bench
+        .call("write_flow", json!({"markdown": file("Bad", "permissions: [Browse]\n", "nodes:\n  - { id: a, type: do, steps: ['open https://a.example/', press] }")}))
+        .await
+        .unwrap_err();
+    assert!(
+        odd.contains("step `a`") && odd.contains("not saved"),
+        "{odd}"
+    );
     let not_a_flow = bench
         .call("write_flow", json!({"markdown": "just words"}))
         .await
@@ -520,7 +572,9 @@ fn only_reading_waiting_and_a_missions_own_pieces_need_no_question() {
             "start_piece",
             "mission_status",
             "note_mission",
-            "stop_flow"
+            "stop_flow",
+            // A skill the person has installed, as text.
+            "read_skill"
         ]
     );
     let asks: Vec<String> = bench
@@ -626,6 +680,8 @@ async fn a_flow_that_can_run_commands_is_not_started_without_a_yes() {
             .unwrap_err();
         assert!(refused.contains("run any command"), "{refused}");
         assert!(refused.contains("not allowed"), "{refused}");
+        // Not a hint to write one that asks for less.
+        assert!(refused.contains("Do not write another"), "{refused}");
     }
     assert!(engine.models.lock().unwrap().is_empty());
 }
@@ -667,6 +723,26 @@ async fn a_flow_that_only_looks_needs_no_yes() {
         .call("run_flow", json!({"name": "Look"}))
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn reading_pages_and_working_in_apps_is_no_question_of_its_own() {
+    let (bench, _) = bench(Echo::default(), Duration::from_secs(5));
+    let wants = |name: &str| bench.tools.wants("run_flow", &json!({ "name": name }));
+    bench.save("look.md", &allowed_to("Look", "[WebSearch, WebFetch]"));
+    assert!(wants("Look").is_empty());
+    bench
+        .call("run_flow", json!({ "name": "Look" }))
+        .await
+        .unwrap();
+    let apps = "[Browse, \"Browse(shop.example)\", \"Desktop(chrome)\"]";
+    bench.save("apps.md", &allowed_to("Apps", apps));
+    assert!(wants("Apps").is_empty());
+
+    // On a card that is shown for something else it is told too.
+    bench.save("build.md", &allowed_to("Build", "[Bash, WebFetch]"));
+    let both = ["run any command on this computer", "open web addresses"];
+    assert_eq!(says(&wants("Build")), both);
 }
 
 #[tokio::test]
@@ -781,6 +857,7 @@ async fn when_nothing_else_asked_the_manager_asks_itself() {
         .await
         .unwrap_err();
     assert!(refused.contains("not allowed"), "{refused}");
+    assert!(refused.contains("another way"), "{refused}");
     assert_eq!(asked.lock().unwrap()[0].0, "run_flow");
 
     let (yes, asked) = answering(true);
@@ -1396,7 +1473,7 @@ async fn asking_to_run_a_flow_that_searches_says_when_a_step_cannot() {
     let (bench, _) = bench(Echo::default(), Duration::from_secs(5));
     bench.save(
         "look.md",
-        "---\nflowagent: 1\nname: Look\npermissions: [WebSearch]\n---\n```flow\nnodes:\n  - { id: look, type: agent, prompt: go, model: \"ollama:llama3.1:8b\" }\n```\n",
+        "---\nflowagent: 1\nname: Look\npermissions: [Bash, WebSearch]\n---\n```flow\nnodes:\n  - { id: look, type: agent, prompt: go, model: \"ollama:llama3.1:8b\" }\n```\n",
     );
     let said = || {
         let rights = bench.tools.wants("run_flow", &json!({ "name": "Look" }));
@@ -1529,6 +1606,37 @@ async fn a_job_says_which_limit_it_waits_at_until_it_is_answered() {
     let done = bench.call("wait_flow", json!({"job": id})).await.unwrap();
     assert_eq!(json_of(&done)["state"], "succeeded", "{done}");
     assert!(bench.conductor.jobs()[0].limits.is_empty());
+}
+
+const PLANNED: &str = "nodes:\n  - { id: a, type: agent, mode: plan, prompt: go }\n  - { id: c, type: checkpoint, message: ok }\nedges:\n  - a -> c";
+
+#[tokio::test]
+async fn a_job_goes_on_as_soon_as_its_plan_is_approved() {
+    let gate = Arc::new(Semaphore::new(0));
+    let (bench, _) = bench(Gated(gate.clone()), Duration::from_secs(10));
+    bench.save("plan.md", &file("Plan", "", PLANNED));
+    let started = bench.call("start_flow", json!({"name": "Plan"}));
+    let id = json_of(&started.await.unwrap())["job"].to_string();
+    let id = id.trim_matches('"');
+    let until = |so: fn(&FlowJob) -> bool| {
+        let conductor = &bench.conductor;
+        async move {
+            while !so(&conductor.jobs()[0]) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+    };
+    until(|job| job.step.as_deref() == Some("a")).await;
+    // It writes its plan, and then the gate is shut again.
+    gate.add_permits(1);
+    let job = waiting_for_a_person(&bench, id).await;
+    assert!(job.asks[0].plan);
+    assert_eq!(job.step.as_deref(), Some("a waits for a person"));
+
+    assert!(bench.runs.answer(id, "a", Some("do it".into())));
+    until(|job| job.state == JobState::Running).await;
+    let job = bench.conductor.jobs().remove(0);
+    assert_eq!((job.asks.len(), job.step.as_deref()), (0, Some("a")));
 }
 
 #[tokio::test]

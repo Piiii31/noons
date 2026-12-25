@@ -195,6 +195,10 @@ impl Walk {
                     }
                     detail
                 }
+                NodeKind::Do(job) => match job.steps.len() {
+                    1 => "Noon does it, 1 line, no model".into(),
+                    lines => format!("Noon does it, {lines} lines, no model"),
+                },
                 NodeKind::Split(_) => "split".into(),
                 NodeKind::Debate(d) => {
                     self.skills

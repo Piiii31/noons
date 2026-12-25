@@ -18,7 +18,8 @@ use tokio::io::AsyncReadExt as _;
 use tokio::process::Command;
 use walkdir::WalkDir;
 
-use crate::permit::Rules;
+use crate::page::fetched;
+use crate::permit::{check_url, Rules};
 
 /// How much of a result the model is shown.
 pub const MOST_OUTPUT: usize = 30_000;
@@ -699,67 +700,13 @@ fn kill_tree(pid: u32) {
 }
 
 fn web_fetch(url: &str) -> String {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .http_status_as_error(false)
-        .timeout_global(Some(Duration::from_secs(30)))
-        .user_agent("flowagent")
-        .build()
-        .into();
-    let mut response = match agent.get(url).call() {
-        Ok(response) => response,
+    let page = match fetched(url, check_url, Duration::from_secs(30)) {
+        Ok(page) => page,
         Err(e) => return format!("Error: {e}"),
     };
-    let status = response.status().as_u16();
-    let html = response
-        .headers()
-        .get("content-type")
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|kind| kind.contains("html"));
-    let body = match response
-        .body_mut()
-        .with_config()
-        .limit(1_000_000)
-        .read_to_string()
-    {
-        Ok(body) => body,
-        Err(e) => return format!("Error: the page could not be read: {e}"),
-    };
-    let body = if html { strip_html(&body) } else { body };
-    let body = clip(body.trim(), MOST_OUTPUT);
-    if (200..300).contains(&status) {
-        body
-    } else {
-        format!("[the server answered {status}]\n{body}")
+    let text = clip(&page.text, MOST_OUTPUT);
+    match page.status {
+        200..300 => text,
+        status => format!("[the server answered {status}]\n{text}"),
     }
-}
-
-/// The words of a page, without its scripts, styles and tags.
-pub fn strip_html(html: &str) -> String {
-    let drop = |pattern: &str, from: &str| {
-        RegexBuilder::new(pattern)
-            .case_insensitive(true)
-            .dot_matches_new_line(true)
-            .build()
-            .map(|re| re.replace_all(from, " ").into_owned())
-            .unwrap_or_else(|_| from.to_string())
-    };
-    let text = drop(r"<script.*?</script>", html);
-    let text = drop(r"<style.*?</style>", &text);
-    // A block ends its line.
-    let text = RegexBuilder::new(r"<br\s*/?>|</(p|div|h[1-6]|li|tr|section|article)>")
-        .case_insensitive(true)
-        .build()
-        .map(|re| re.replace_all(&text, "\n").into_owned())
-        .unwrap_or(text);
-    let text = drop(r"<[^>]+>", &text);
-    text.replace("&nbsp;", " ")
-        .replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n")
 }

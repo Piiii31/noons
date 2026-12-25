@@ -23,8 +23,6 @@ export function ImportDialog(props: {
   folder: string;
   /** Where it came from, such as a file name. */
   source: string;
-  /** Whether opening it would throw away unsaved changes. */
-  discards: boolean;
   /** Set when it is a new flow, planned in the chat. */
   creating?: boolean;
   /** Set when it was chosen to go into the flow that is open. */
@@ -101,7 +99,9 @@ export function ImportDialog(props: {
             ? node.from
             : node.type === "flow"
               ? node.description
-              : node.prompt;
+              : node.type === "do"
+                ? node.steps.join("\n")
+                : node.prompt;
     const roles =
       node.type === "debate"
         ? node.participants.flatMap((p) => (p.role ? [`Role: ${p.role}`] : []))
@@ -144,23 +144,12 @@ export function ImportDialog(props: {
               onClick={() => props.onOpen(received)}
               disabled={!found || refused}
             >
-              {props.discards
-                ? props.creating
-                  ? "Create flow and lose my changes"
-                  : "Discard changes and open"
-                : props.creating
-                  ? "Create flow"
-                  : files.length > 0
-                  ? "Write the files and open"
-                  : "Open flow"}
+              {props.creating ? "Create flow" : files.length > 0 ? "Write the files and open" : "Open flow"}
             </button>
           )}
         </>
       }
     >
-      {props.discards && !props.adding && (
-        <p className="warn mb-2">The flow you have open has changes that are not saved.</p>
-      )}
       {error && <p className="bad selectable">{error}</p>}
       {found && (
         <div className="selectable">

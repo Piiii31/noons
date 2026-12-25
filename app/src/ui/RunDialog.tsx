@@ -127,8 +127,8 @@ function useRunChoices(
         </dl>
         {unasked && (
           <p className="hint">
-            Nobody is asked during such a run. So it does not click or type on a site, and it does not send, buy or
-            delete anything in an app.
+            Nobody is asked during such a run. So on websites and in apps it sends, buys and deletes nothing, and it
+            does not sign in.
           </p>
         )}
         {found.notes?.map((line) => (

@@ -38,6 +38,35 @@ async fn error_result_with_failing_exit_code_is_still_a_result() {
 }
 
 #[tokio::test]
+async fn an_answer_is_not_held_up_by_the_end_of_the_program() {
+    let dir = tempfile::tempdir().unwrap();
+    let left = dir.path().join("left");
+    let asked = |session, soon| ClaudeRequest {
+        session,
+        soon,
+        ..req(&format!("farewell {}", left.display()))
+    };
+    let run = |asked| async {
+        let (tx, _rx) = unbounded_channel();
+        fake().run(asked, tx).await.unwrap().text
+    };
+
+    assert_eq!(run(asked(Session::None, false)).await, "ok");
+    assert!(left.exists());
+    std::fs::remove_file(&left).unwrap();
+
+    assert_eq!(run(asked(Session::New("talk".into()), true)).await, "ok");
+    assert!(!left.exists());
+    // It still ends by itself, and whoever goes on with its conversation waits for that.
+    let goes_on = ClaudeRequest {
+        session: Session::Resume("talk".into()),
+        ..req("ok")
+    };
+    run(goes_on).await;
+    assert!(left.exists());
+}
+
+#[tokio::test]
 async fn a_lot_of_stderr_does_not_hang() {
     let (tx, _rx) = unbounded_channel();
     let claude = fake();

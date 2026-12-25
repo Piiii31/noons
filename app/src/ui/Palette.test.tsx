@@ -21,7 +21,7 @@ describe("the steps that can be added", () => {
     const keys = groups.flatMap((g) => g.cards.map((c) => c.key));
     expect(new Set(keys).size).toBe(keys.length);
     expect(keys).toEqual(
-      expect.arrayContaining(["assistant", "code", "debate", "search", "files", "parallel", "split", "merge", "loop", "approval", "output", "flow"]),
+      expect.arrayContaining(["assistant", "code", "debate", "search", "files", "do", "parallel", "split", "merge", "loop", "approval", "output", "flow"]),
     );
     expect(groups[0].cards[0]).toMatchObject({ key: "assistant", featured: true });
   });
@@ -33,6 +33,8 @@ describe("the steps that can be added", () => {
     expect(onPreset).toHaveBeenCalledWith(expect.objectContaining({ id: "search" }));
     card("loop").pick();
     expect(onAdd).toHaveBeenCalledWith("loop");
+    card("do").pick();
+    expect(onAdd).toHaveBeenCalledWith("do");
     card("flow").pick();
     expect(onAddFlow).toHaveBeenCalledOnce();
   });

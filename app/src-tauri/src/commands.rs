@@ -4,11 +4,13 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use flow_app::carry;
 use flow_app::chooser::{self, Fallback, Job, Lists, Wishes};
+use flow_app::drafts::{self, Drafts};
+use flow_app::fitting::{self, things};
 use flow_app::is_claude_link;
 use flow_app::n8n;
 use flow_app::providers::{
@@ -17,23 +19,22 @@ use flow_app::providers::{
     ProviderStatus, Tested,
 };
 use flow_app::reach::{self, Reach};
-use flow_app::recovery::{self, Recovery};
 use flow_app::tools::{
     find_tools, install_tool, save_tool_env, tool_states, tool_steps, tools_dir,
     Progress as Telling, ToolPick, ToolSearch, ToolState,
 };
+use flow_app::{add_found_skill, better, Candidate, Discovery, Looked, OnHub};
 use flow_app::{
-    about_connector, available_skills, changed_flow, claude_settings_file, claude_status,
-    claude_status_as, filled_connector, global_skills, install_reviewed, keep_connector,
-    list_folder, list_repo, make_folder, newly_unlisted, parse_connector, pin_skills,
-    project_skills, providers_named, read_claude_servers, read_flow, readiness, ready_connectors,
-    review, templates, web_hub, works_offline, write_flow, Added, Approved, Chat, ChatMessage,
-    ChatUpdate, ClaudeStatus, ConnectorNote, CreateOptions, Draft, Entry, Favorite, Favorites,
-    History, Keychain, Library, Listing, NewSchedule, Pasted, Pick, PlanTurn, PlanView, Planner,
-    Readiness, Review, RunRecord, Runs, SavedFlow, Schedule, Schedules, Settings, Shelf, Sink,
-    Standby, StartRun, SystemScheduler, Trusted, Unlisted, When,
+    available_skills, changed_flow, claude_settings_file, claude_status, claude_status_as,
+    filled_connector, global_skills, in_front, install_reviewed, keep_connector, list_folder,
+    list_repo, make_folder, newly_unlisted, parse_connector, pin_skills, project_skills,
+    providers_named, read_claude_servers, read_flow, readiness, review, templates, web_hub,
+    works_offline, write_flow, Added, Approved, Chat, ChatMessage, ChatUpdate, ClaudeStatus,
+    CreateOptions, Draft, Entry, Favorite, Favorites, History, Keychain, Library, Listing,
+    NewSchedule, Pasted, Pick, PlanTurn, PlanView, Planner, Readiness, Review, RunRecord, Runs,
+    SavedFlow, Schedule, Schedules, Settings, Shelf, Sink, Standby, StartRun, SystemScheduler,
+    Trusted, Unlisted, When,
 };
-use flow_app::{add_found_skill, Candidate, Discovery, Looked, OnHub};
 use flow_app::{every_model, find_python, offered_now, update, AnyEngine, Saver};
 use flow_app::{find_skills, skill_steps, Need, Reader, Search};
 use flow_app::{pack, read_brought, read_shared, receive, record_written, written_by_mission};
@@ -57,6 +58,7 @@ use tauri_plugin_opener::OpenerExt;
 const RUN_EVENT: &str = "run";
 /// What Claude is doing while it plans a flow, one line at a time.
 const CREATE_EVENT: &str = "create";
+const BETTER_EVENT: &str = "better";
 /// What happens in the conversation in the working folder, one update at a time.
 const CHAT_EVENT: &str = "chat";
 /// What adding a tool is doing, one line at a time.
@@ -75,6 +77,8 @@ pub struct App {
     pub planner: Planner,
     pub chat: Chat,
     pub installing: flow_app::install::Installing,
+    /// Stops the tries of smaller models that are running, when it is sent or dropped.
+    pub trying: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     pub data: PathBuf,
     /// What lets a model start and watch flows.
     pub conductor: Conductor,
@@ -132,8 +136,12 @@ pub struct ReachState {
     browsers: Vec<String>,
     /// Why there is none yet, when Noon is getting one or could not.
     waits: Option<String>,
-    /// This computer lets Noon work in its apps. Only a Mac asks the person about that.
+    /// This computer lets Noon work in its apps, and see what they look like. Only a Mac asks the
+    /// person about that.
     allowed: bool,
+    sees: bool,
+    /// Noon can use the person's mouse here.
+    mouse: bool,
 }
 
 #[tauri::command(async)]
@@ -143,6 +151,8 @@ pub fn reach_state(state: State<'_, App>) -> ReachState {
         browsers: here.map(|one| one.name).collect(),
         waits: reach::waits(),
         allowed: reach::allowed(),
+        sees: reach::sees(),
+        mouse: reach::has_mouse(),
     }
 }
 
@@ -155,10 +165,12 @@ pub async fn reach_get(app: AppHandle, state: State<'_, App>) -> Answer<()> {
     if BEGUN.swap(true, Ordering::Relaxed) {
         return Ok(());
     }
+    let brought = app.path().resource_dir().unwrap_or_default().join("tools");
+    // Version 0.8 brought it, and an installer leaves there what it does not know.
+    let _ = std::fs::remove_file(brought.join("Freefall-windows-x64.msi"));
     let missing = reach::missing(&state.data).await;
     if !missing.is_empty() {
         let data = state.data.clone();
-        let brought = app.path().resource_dir().unwrap_or_default().join("tools");
         tauri::async_runtime::spawn(async move {
             reach::add_all(&data, &brought, missing).await;
             let _ = app.emit(REACH_EVENT, ());
@@ -167,10 +179,43 @@ pub async fn reach_get(app: AppHandle, state: State<'_, App>) -> Answer<()> {
     Ok(())
 }
 
-/// Opens the page of a Mac's settings where the person lets Noon work in apps.
+/// Opens the page of a Mac's settings where the person lets Noon work in apps, or see them.
 #[tauri::command(async)]
-pub fn reach_ask_to_allow() {
-    reach::ask_to_allow();
+pub fn reach_ask_to_allow(looks: bool) {
+    reach::ask_to_allow(looks);
+}
+
+/// What the person wants followed in single apps.
+#[tauri::command(async)]
+pub fn app_notes(state: State<'_, App>) -> Answer<Vec<reach::AppNote>> {
+    reach::app_notes(&state.data)
+}
+
+#[tauri::command(async)]
+pub fn forget_app_note(state: State<'_, App>, app: String, note: String) -> Answer<()> {
+    reach::forget_app_note(&state.data, &app, &note)
+}
+
+/// The jobs Noon can do again by itself.
+#[tauri::command(async)]
+pub fn done_jobs(state: State<'_, App>) -> Answer<Vec<reach::Remembered>> {
+    reach::jobs(&state.data)
+}
+
+#[tauri::command(async)]
+pub fn forget_job(state: State<'_, App>, asked: String) -> Answer<()> {
+    reach::forget_job(&state.data, &asked)
+}
+
+/// Whether the numbers, dates and names of an answer stand in the pages its chat has read.
+#[tauri::command(async)]
+pub fn chat_proof(
+    state: State<'_, App>,
+    chat: String,
+    answer: String,
+    asked: String,
+) -> Option<reach::Proof> {
+    state.reach.proof(&chat, &answer, &asked)
 }
 
 /// The pages read and found in a chat, for the sources under its answers.
@@ -189,7 +234,7 @@ pub struct Allowed {
 #[tauri::command(async)]
 pub fn chat_allows(state: State<'_, App>, chat: String) -> Vec<Allowed> {
     let mut all = state.chat.allows(&chat);
-    all.extend(state.conductor.allows(&chat));
+    all.extend(state.conductor.allows());
     let shown = |right: flow_runner::Right| Allowed {
         key: right.key,
         says: right.says,
@@ -520,8 +565,12 @@ pub fn settings_get(state: State<'_, App>) -> Settings {
 }
 
 #[tauri::command]
-pub fn settings_save(state: State<'_, App>, settings: Settings) -> Answer<()> {
+pub fn settings_save(app: AppHandle, state: State<'_, App>, settings: Settings) -> Answer<()> {
+    let keys = Settings::load(&state.data).voice_keys != settings.voice_keys;
     settings.save(&state.data).map_err(say)?;
+    if keys {
+        crate::voice::take_keys(&app);
+    }
     state.runs.at_their_limit().clear_checks();
     state.lists.clear();
     state.conductor.forget_catalog();
@@ -606,28 +655,70 @@ pub async fn find_step_tools(
     Ok(find_tools(&web_hub(), &reader, &needs, &steps, &|_| {}).await)
 }
 
-#[tauri::command]
-pub fn recovery_load(state: State<'_, App>) -> Option<Recovery> {
-    recovery::load(&state.data)
+/// Which steps of a flow a smaller model could do, and what trying that costs at most.
+#[tauri::command(async)]
+pub fn better_look(state: State<'_, App>, flow: Flow) -> better::Look {
+    better::look(
+        &flow,
+        &History::new(&state.data),
+        &Settings::load(&state.data),
+    )
 }
 
+/// Tries them. Nothing of the flow is run or changed.
 #[tauri::command]
-pub fn recovery_save(state: State<'_, App>, flow: Flow, path: Option<String>) -> Answer<()> {
-    let saved_at = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    let work = Recovery {
-        flow,
-        path,
-        saved_at,
+pub async fn better_try(
+    app: AppHandle,
+    state: State<'_, App>,
+    flow: Flow,
+    folder: String,
+) -> Answer<Vec<better::Tried>> {
+    let settings = Settings::load(&state.data);
+    let look = better::look(&flow, &History::new(&state.data), &settings);
+    // No other model stands in for one that does not answer: that one is what is being tried.
+    let engine = engine_for(&state.data, &settings, claude_for_run(&state.data));
+    let tell = move |line: String| {
+        let _ = app.emit(BETTER_EVENT, line);
     };
-    recovery::save(&state.data, &work).map_err(say)
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    *state.trying.lock().map_err(say)? = Some(stop);
+    tokio::select! {
+        tried = better::try_out(&look, &engine, Path::new(&folder), &tell) => Ok(tried),
+        _ = stopped => Err("Stopped.".into()),
+    }
 }
 
 #[tauri::command]
-pub fn recovery_clear(state: State<'_, App>) -> Answer<()> {
-    recovery::clear(&state.data).map_err(say)
+pub fn better_stop(state: State<'_, App>) {
+    if let Ok(mut trying) = state.trying.lock() {
+        trying.take();
+    }
+}
+
+/// The flows that are not saved yet, the one that changed last first.
+#[tauri::command]
+pub fn drafts_list(state: State<'_, App>) -> Vec<drafts::Listed> {
+    Drafts::new(&state.data).list()
+}
+
+#[tauri::command]
+pub fn draft_save(
+    state: State<'_, App>,
+    id: String,
+    flow: Flow,
+    path: Option<String>,
+) -> Answer<()> {
+    Drafts::new(&state.data).save(&id, &flow, path)
+}
+
+#[tauri::command]
+pub fn draft_open(state: State<'_, App>, id: String) -> Answer<drafts::Draft> {
+    Drafts::new(&state.data).load(&id)
+}
+
+#[tauri::command]
+pub fn draft_remove(state: State<'_, App>, id: String) -> Answer<()> {
+    Drafts::new(&state.data).remove(&id)
 }
 
 /// A flow that comes with the app.
@@ -953,6 +1044,7 @@ pub async fn start_run(
             workdir: request.folder.into(),
             inputs: request.inputs,
             auto_approve: request.auto_approve,
+            asks: false,
             user_settings: request.user_settings,
             source: request.source,
             hooked,
@@ -1090,7 +1182,9 @@ pub async fn account_check(state: State<'_, App>, id: String) -> Answer<ClaudeSt
 
 /// Opens Claude's sign-in in the person's browser for that account.
 #[tauri::command]
-pub fn account_sign_in(state: State<'_, App>, id: String) -> Answer<()> {
+pub async fn account_sign_in(state: State<'_, App>, id: String) -> Answer<()> {
+    // The one that waits for a message goes on with the old account.
+    state.chat.rest().await;
     let program = Settings::load(&state.data).claude_program()?;
     let folder = match id.as_str() {
         OWN_ACCOUNT => None,
@@ -1675,45 +1769,48 @@ pub fn tool_env_save(flow: Flow, tool: String, var: String, value: String) -> An
 
 /// Sends a message to Claude in the working folder. It returns when the turn is
 /// over; what happens meanwhile arrives as events.
-/// The connectors a model is told of: those a step can name now, and Claude Code's others.
-fn connector_notes(data: &Path, folder: &str) -> Vec<ConnectorNote> {
-    let ready = ready_connectors(data, Path::new(folder));
-    let note = |name: &str, config: &serde_json::Value, ready| ConnectorNote {
-        name: name.to_string(),
-        about: about_connector(config),
-        ready,
-    };
-    let mut notes: Vec<ConnectorNote> = ready
-        .iter()
-        .map(|(name, config)| note(name, config, true))
-        .collect();
-    notes.extend(
-        known_to_claude(folder)
-            .iter()
-            .filter(|found| !ready.contains_key(&found.name))
-            .map(|found| note(&found.name, &found.config, false)),
-    );
-    notes
-}
-
 #[tauri::command]
-pub async fn chat_send(app: AppHandle, state: State<'_, App>, message: ChatMessage) -> Answer<()> {
+pub async fn chat_send(
+    app: AppHandle,
+    state: State<'_, App>,
+    mut message: ChatMessage,
+) -> Answer<()> {
     let by_claude = split_model(message.model.as_deref()).provider == Provider::Claude;
     // A model of another company does not need Claude Code on this computer.
     let claude = match by_claude {
         true => claude(&state.data)?,
         false => claude_for_run(&state.data),
     };
-    let mut message = with_skills(message);
-    // Hooks are Claude Code's; the others have none.
-    message.hooked = match by_claude {
-        true => saver_hooked(&state, &claude).await,
-        false => None,
-    };
     let settings = Settings::load(&state.data);
+    // A new conversation starts with nothing spent on flows.
+    if message.restart {
+        state.conductor.reset();
+    }
+    inform(&state, &claude, &settings, &mut message).await?;
+    equip(&state, &claude, &settings, &mut message).await?;
+    let chat = chat_for(&state.data, &settings, claude);
+    let standby = Takeover {
+        state: &state,
+        settings,
+    };
+    state
+        .chat
+        .send_with(message, &chat, &standby, chat_events(app))
+        .await
+        .map_err(say)
+}
+
+/// What whoever answers a message can be told the person has: models, flows, skills, connectors
+/// and programs.
+async fn inform(
+    state: &App,
+    claude: &ClaudeCli,
+    settings: &Settings,
+    message: &mut ChatMessage,
+) -> Answer<()> {
     // Whoever is chatting learns which models the person has connected. A new conversation
     // also asks the model servers on this computer what they have.
-    let ready = ready_for_plans(&settings, &statuses_now(&settings));
+    let ready = ready_for_plans(settings, &statuses_now(settings));
     let new_talk = message.restart || message.resume.is_none();
     let chat_model = message.model.clone();
     message.providers = {
@@ -1728,60 +1825,76 @@ pub async fn chat_send(app: AppHandle, state: State<'_, App>, message: ChatMessa
         .await
         .map_err(say)?
     };
-    message.connectors = connector_notes(&state.data, &message.folder);
-    message.saved_flows = Library::new(&state.data)
-        .flows_in(Path::new(&message.folder))
-        .into_iter()
-        .map(|flow| (flow.name, flow.description))
-        .collect();
-    // A new conversation starts with nothing spent on flows.
-    if message.restart {
-        state.conductor.reset();
-    }
-    // What the person has right now, so that a step is not put on a model that is not there.
-    let mut offered = offered_now(&settings, &claude, &state.models, &state.lists).await?;
-    offered.resting = state.runs.at_their_limit();
-    state.conductor.offer(offered);
+    let folder = Path::new(&message.folder);
+    message.has = things(&state.data, folder, claude_settings_file().as_deref());
     // A council is decided by the model the chat is with, and stays where that one is.
     let chat_with = message
         .model
         .clone()
         .or_else(|| settings.default_model.clone());
+    let done = fitting::done_jobs(&state.data, chat_with.as_deref().unwrap_or_default());
+    message.has.extend(done);
     state.conductor.chatting_with(chat_with);
-    state.reach.without_apps(message.apps_off);
     // And whether a flow that searches the web can, on each of its steps.
-    let other = stand_in(&settings, &claude);
+    let other = stand_in(settings, claude);
     let searches = reach::search_of(&state.data).is_some();
     state.conductor.searching(searches, other);
-    // The tools for working with flows, whoever answers. Claude Code reaches them through the
-    // local connector; Gemini and Codex ask for them in words.
-    {
-        let folder = PathBuf::from(&message.folder);
-        // It asks in the chat before a flow is let do more than the person has allowed, and
-        // says there what a long search or install is doing.
-        let tools = state.conductor.toolbox_telling(
-            folder,
-            message.hooked.clone(),
-            state.chat.asker(),
-            state.chat.teller(),
-        );
-        // For Claude Code only, but given whoever is asked first: a Claude model may take over.
-        if let Some(bridge) = &state.bridge {
-            bridge.serve(tools.clone());
-            message.mcp_config = Some(bridge.config());
-        }
-        message.toolbox = Some(tools);
-    }
-    let chat = chat_for(&state.data, &settings, claude);
-    let standby = Takeover {
-        state: &state,
-        settings,
+    Ok(())
+}
+
+/// What whoever answers a message is started with: the token saver, and the tools for working
+/// with flows, pages and apps.
+async fn equip(
+    state: &App,
+    claude: &ClaudeCli,
+    settings: &Settings,
+    message: &mut ChatMessage,
+) -> Answer<()> {
+    // Hooks are Claude Code's; the others have none.
+    let by_claude = split_model(message.model.as_deref()).provider == Provider::Claude;
+    message.hooked = match by_claude {
+        true => saver_hooked(state, claude).await,
+        false => None,
     };
-    state
-        .chat
-        .send_with(message, &chat, &standby, chat_events(app))
-        .await
-        .map_err(say)
+    // What the person has right now, so that a step is not put on a model that is not there.
+    let mut offered = offered_now(settings, claude, &state.models, &state.lists).await?;
+    offered.resting = state.runs.at_their_limit();
+    state.conductor.offer(offered);
+    state.reach.get_ready(message.apps_off);
+    // Claude Code reaches the tools through the local connector; Gemini and Codex ask for them
+    // in words. They ask in the chat before a flow is let do more than the person has allowed,
+    // and say there what a long search or install is doing.
+    let all = state.conductor.toolbox_telling(
+        PathBuf::from(&message.folder),
+        message.hooked.clone(),
+        state.chat.asker(),
+        state.chat.teller(),
+    );
+    let tools = in_front(all, message);
+    // For Claude Code only, but given whoever is asked first: a Claude model may take over.
+    if let Some(bridge) = &state.bridge {
+        bridge.serve(tools.clone());
+        message.mcp_config = Some(bridge.config());
+    }
+    message.toolbox = Some(tools);
+    Ok(())
+}
+
+/// The person has begun to write: what will answer starts now, so that it answers sooner. What
+/// goes wrong is said when the message is sent.
+#[tauri::command]
+pub async fn chat_ahead(state: State<'_, App>, mut message: ChatMessage) -> Answer<()> {
+    let provider = split_model(message.model.as_deref()).provider;
+    // Only these two can wait for a message.
+    let waits = matches!(provider, Provider::Claude | Provider::Codex);
+    if !waits || state.chat.is_open() || state.installing.busy() {
+        return Ok(());
+    }
+    let (claude, settings) = (claude_for_run(&state.data), Settings::load(&state.data));
+    equip(&state, &claude, &settings, &mut message).await?;
+    let chat = chat_for(&state.data, &settings, claude);
+    state.chat.ahead(message, &chat).await;
+    Ok(())
 }
 
 /// Who takes over in the chat when its model stops: the other models the person has connected,
@@ -1902,6 +2015,7 @@ pub async fn program_update(
         return Err("A chat or a flow is at work. Wait until it is done, then update.".into());
     }
     let (stop, _running) = state.installing.begin()?;
+    state.chat.rest().await;
     let settings = Settings::load(&state.data);
     let done = update::update(&settings, kind, version, install_lines(app, kind), stop).await;
     // Another version offers other models.
@@ -1931,8 +2045,9 @@ pub fn install_page(app: AppHandle, kind: flow_app::install::Kind) -> Answer<()>
 
 /// Opens the resolved CLI in a terminal for interactive setup.
 #[tauri::command]
-pub fn install_sign_in(state: State<'_, App>, kind: flow_app::install::Kind) -> Answer<()> {
+pub async fn install_sign_in(state: State<'_, App>, kind: flow_app::install::Kind) -> Answer<()> {
     use flow_app::install::{sign_in_terminal, Os};
+    state.chat.rest().await;
     let (provider, _) = update::program(kind)?;
     let program = Settings::load(&state.data).resolve_program(provider)?.path;
     let (shell, args) = sign_in_terminal(kind, Os::current(), &program.to_string_lossy())
@@ -1950,12 +2065,13 @@ pub fn install_sign_in(state: State<'_, App>, kind: flow_app::install::Kind) -> 
 pub async fn chat_remote_on(
     app: AppHandle,
     state: State<'_, App>,
-    message: ChatMessage,
+    mut message: ChatMessage,
 ) -> Answer<()> {
     let claude = claude(&state.data)?;
-    let mut message = with_skills(message);
-    message.hooked = saver_hooked(&state, &claude).await;
-    let chat = chat_for(&state.data, &Settings::load(&state.data), claude);
+    let settings = Settings::load(&state.data);
+    inform(&state, &claude, &settings, &mut message).await?;
+    equip(&state, &claude, &settings, &mut message).await?;
+    let chat = chat_for(&state.data, &settings, claude);
     state
         .chat
         .remote(message, &chat, chat_events(app))
@@ -1966,14 +2082,6 @@ pub async fn chat_remote_on(
 #[tauri::command]
 pub fn chat_remote_off(state: State<'_, App>) -> bool {
     state.chat.remote_off()
-}
-
-/// The skills a changed flow may name are those in the folder it is about.
-fn with_skills(mut message: ChatMessage) -> ChatMessage {
-    if message.flow.is_some() {
-        message.skills = available_skills(Path::new(&message.folder));
-    }
-    message
 }
 
 fn chat_events(app: AppHandle) -> impl FnMut(ChatUpdate) + Send {
@@ -2118,6 +2226,12 @@ pub fn chat_stop(state: State<'_, App>) -> bool {
     let reach = state.reach.clone();
     tauri::async_runtime::spawn(async move { reach.stop().await });
     state.chat.stop()
+}
+
+/// The person wrote a message while the model works. It must not wait for what they are shown.
+#[tauri::command]
+pub fn chat_wrote(state: State<'_, App>) {
+    state.reach.wrote();
 }
 
 #[tauri::command]
@@ -2267,31 +2381,11 @@ pub async fn provider_models(state: State<'_, App>, provider: String) -> Answer<
         .map_err(say)?
 }
 
-/// A user-initiated, single-model probe. Reuse the exact check used for automatic routing.
+/// How much of its limits the account of a program has used. No model is asked.
 #[tauri::command]
-pub async fn verify_cli_model(
-    state: State<'_, App>,
-    provider: String,
-    model: String,
-    tools: bool,
-) -> Answer<String> {
+pub async fn account_usage(state: State<'_, App>, provider: String) -> Answer<flow_runner::Usage> {
     let provider = provider_named(&provider)?;
-    if provider.reach() != flow_runner::Reach::Program || model.trim().is_empty() {
-        return Err("Choose a named CLI model.".into());
-    }
-    let full = if provider == Provider::Claude {
-        model
-    } else {
-        format!("{}:{model}", provider.id())
-    };
-    let settings = Settings::load(&state.data);
-    let claude = claude_for_run(&state.data);
-    let all = connected(&state, &settings, &claude).await?;
-    let one = all
-        .iter()
-        .find(|one| one.provider == provider && one.model == full)
-        .ok_or("This model is unavailable. Check sign-in and model policy, then refresh.")?;
-    state.runs.at_their_limit().verify(one, tools, true).await
+    state.runs.at_their_limit().usage(provider).await
 }
 
 /// The models a provider offers, each with its price, whether it is free and

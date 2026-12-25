@@ -112,7 +112,10 @@ export function useChatNotice(
   // Only when it happens, not when the setting changes.
   /* eslint-disable react-hooks/exhaustive-deps */
   useEffect(() => {
-    if (waiting) tell("The chat needs your answer", "It waits for you. Open it to answer.");
+    if (!waiting) return;
+    tell("The chat needs your answer", "It waits for you. Open it to answer.");
+    // The answer may come from elsewhere, such as a phone.
+    return () => void api.cardClose().catch(console.warn);
   }, [waiting]);
   useEffect(() => {
     if (!ended) return;

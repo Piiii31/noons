@@ -27,6 +27,7 @@ function settings(node: FlowNode, keeps: boolean): string {
       onClose={none}
       onEnter={none}
       onAllow={none}
+      onAllowTool={none}
     />,
   );
 }
@@ -41,6 +42,24 @@ describe("a step's settings", () => {
 
   it("still shows it on a step that already does, so it can be turned off", () => {
     expect(settings({ ...step, manage: true }, false)).toContain(LABEL);
+  });
+});
+
+describe("a step that Noon does", () => {
+  const node: FlowNode = { id: "look", type: "do", steps: ["open https://a.example/", "collect"] };
+
+  it("shows its lines, and what is done when one does not work any more", () => {
+    const html = settings({ ...node, on_fail: { model: "haiku" } }, true);
+    for (const words of ["open https://a.example/\ncollect", "Try again, times", "Then on another model"]) {
+      expect(html).toContain(words);
+    }
+    expect(html).not.toContain("Check when done");
+  });
+
+  it("says what the flow does not allow yet, with a button that allows it", () => {
+    expect(settings(node, false)).toContain("Allow websites");
+    expect(settings({ ...node, steps: ['open "Steam"'] }, false)).toContain("Allow steam");
+    expect(settings({ ...node, steps: [] }, false)).not.toContain("Allow ");
   });
 });
 

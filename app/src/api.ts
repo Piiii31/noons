@@ -8,6 +8,7 @@ import type { ChatMode, ChatUpdate } from "./flow/chat";
 import type { FlowJob } from "./flow/jobs";
 import type { MissionView } from "./flow/mission";
 import type { ArtifactKind } from "./flow/artifacts";
+import type { Look, Tried } from "./flow/better";
 import type { ClaudeStatus } from "./flow/claude";
 import type { ClaudeModel } from "./flow/models";
 import type { Update } from "./flow/runState";
@@ -15,7 +16,7 @@ import { readable } from "./flow/form";
 import type { ModelInfo } from "./flow/modelSearch";
 import type { N8nDraft, N8nReading } from "./flow/n8n";
 import type { Settings } from "./flow/settings";
-import type { Known } from "./flow/sources";
+import type { Known, Proof } from "./flow/sources";
 import type { Flow, InputKind, McpServer, SkillRef, StepStyle, ToolRef } from "./flow/types";
 
 export interface Description {
@@ -305,12 +306,16 @@ export interface InstalledSkill {
   origin: { repo: string; path: string; sha: string } | null;
 }
 
-/** Work that was not saved when the app last closed. */
-export interface Recovery {
-  flow: Flow;
+/** A flow that is not saved yet, as the list shows it. */
+export interface Draft {
+  id: string;
+  name: string;
+  description: string;
+  steps: number;
+  /** The file it was opened from, when there is one. */
   path: string | null;
-  /** Seconds since 1970. */
-  saved_at: number;
+  /** When it last changed, in seconds since 1970. */
+  saved: number;
 }
 
 /** A flow that comes with the app. */
@@ -327,9 +332,29 @@ export interface Shared {
   unknown_skills: string[];
 }
 
+/** How it stands with talking to Noon. */
+export interface VoiceState {
+  /** The speech model is here. */
+  ready: boolean;
+  adding: boolean;
+  /** How many bytes are downloaded, `null` where the speech model does not run. */
+  size: number | null;
+  /** Why the keys do nothing. */
+  deaf: string | null;
+}
+
+export type VoiceTold =
+  | { kind: "hearing" | "writing" | "idle" | "missing" | "added" }
+  /** `front`: the app that was in front, when that was not Noon. */
+  | { kind: "heard"; text: string; front: string | null }
+  | { kind: "failed"; why: string }
+  | { kind: "adding"; have: number; of: number };
+
 /** A message to Claude about the working folder. */
 export interface ChatMessage {
   text: string;
+  /** The app that was in front when it was said, for what was not said in Noon. */
+  front?: string | null;
   folder: string;
   model: string | null;
   effort: string | null;
@@ -597,8 +622,23 @@ export interface ReachState {
   browsers: string[];
   /** Why something Noon gets ready by itself is not here yet, while that is so. */
   waits: string | null;
-  /** Whether this computer lets Noon work in its apps. Only a Mac asks the person about that. */
+  /** Whether this computer lets Noon work in its apps, and see what they look like. Only a Mac asks the person. */
   allowed: boolean;
+  sees: boolean;
+  /** Whether a program can use the mouse here. Wayland, on Linux, lets none. */
+  mouse: boolean;
+}
+
+/** What the person wants followed in one app, by the name Noon has for it. */
+export interface AppNote {
+  app: string;
+  note: string;
+}
+
+/** A job in apps or on pages that worked, with its steps, kept under the words it was asked for with. */
+export interface DoneJob {
+  asked: string;
+  lines: { step: string }[];
 }
 
 /** Something the person said yes to in a chat. */
@@ -623,6 +663,13 @@ export const api = {
   defaultFolder: () => invoke<string>("default_folder"),
   /** Opens Windows voice typing, which writes into the box that has the cursor. */
   voiceTyping: () => invoke<void>("voice_typing"),
+  voiceState: () => invoke<VoiceState>("voice_state"),
+  voiceStart: () => invoke<void>("voice_start"),
+  voiceEnd: (keep: boolean) => invoke<void>("voice_end", { keep }),
+  voiceAdd: () => invoke<void>("voice_add"),
+  voiceStopAdding: () => invoke<void>("voice_stop_adding"),
+  voiceRemove: () => invoke<void>("voice_remove"),
+  onVoice: (handle: (told: VoiceTold) => void) => listen<VoiceTold>("voice", (event) => handle(event.payload)),
   /** The page has what it needs: the main window takes the launch window's place. */
   appReady: (reduced: boolean) => invoke<StartReport[]>("app_ready", { reduced }),
   claudeCheck: () => invoke<ClaudeStatus>("claude_check"),
@@ -644,9 +691,14 @@ export const api = {
   reachGet: () => invoke<void>("reach_get"),
   /** That is over, well or not. */
   onReach: (handle: () => void) => listen("reach", handle),
-  /** Opens the page of a Mac's settings where the person lets Noon work in apps. */
-  reachAskToAllow: () => invoke<void>("reach_ask_to_allow"),
+  /** Opens the page of a Mac's settings where the person lets Noon work in apps, or see what they look like. */
+  reachAskToAllow: (looks: boolean) => invoke<void>("reach_ask_to_allow", { looks }),
+  appNotes: () => invoke<AppNote[]>("app_notes"),
+  forgetAppNote: (app: string, note: string) => invoke<void>("forget_app_note", { app, note }),
+  doneJobs: () => invoke<DoneJob[]>("done_jobs"),
+  forgetJob: (asked: string) => invoke<void>("forget_job", { asked }),
   /** The pages read and found in a chat. */
+  chatProof: (chat: string, answer: string, asked: string) => invoke<Proof | null>("chat_proof", { chat, answer, asked }),
   chatSources: (chat: string) => invoke<Known[]>("chat_sources", { chat }),
   /** What a chat may do without asking again. */
   chatAllows: (chat: string) => invoke<Allowed[]>("chat_allows", { chat }),
@@ -656,9 +708,11 @@ export const api = {
   findStepSkills: (flow: Flow, folder: string, needs: SkillNeed[], userSettings: boolean) =>
     invoke<StepSkills>("find_step_skills", { flow, folder, needs, userSettings }),
   examples: () => invoke<Example[]>("examples"),
-  recoveryLoad: () => invoke<Recovery | null>("recovery_load"),
-  recoverySave: (flow: Flow, path: string | null) => invoke<void>("recovery_save", { flow, path }),
-  recoveryClear: () => invoke<void>("recovery_clear"),
+  /** The flows that are not saved yet, the one that changed last first. */
+  draftsList: () => invoke<Draft[]>("drafts_list"),
+  draftSave: (id: string, flow: Flow, path: string | null) => invoke<void>("draft_save", { id, flow, path }),
+  draftOpen: (id: string) => invoke<{ flow: Flow; path: string | null }>("draft_open", { id }),
+  draftRemove: (id: string) => invoke<void>("draft_remove", { id }),
   settingsGet: () => invoke<Settings>("settings_get"),
   settingsSave: (settings: Settings) => invoke<void>("settings_save", { settings }),
   openFlow: (path: string) => invoke<Flow>("open_flow", { path }),
@@ -805,6 +859,12 @@ export const api = {
     listen<{ tool: string; line: string }>("tool", (event) => handle(event.payload)),
   findStepTools: (flow: Flow, folder: string, needs: SkillNeed[], userSettings: boolean) =>
     invoke<ToolSearch>("find_step_tools", { flow, folder, needs, userSettings }),
+  /** Which steps a smaller model could do, and what trying that costs at most. */
+  betterLook: (flow: Flow) => invoke<Look>("better_look", { flow }),
+  betterTry: (flow: Flow, folder: string) => invoke<Tried[]>("better_try", { flow, folder }),
+  betterStop: () => invoke<void>("better_stop"),
+  onBetterProgress: (handle: (line: string) => void) =>
+    listen<string>("better", (event) => handle(event.payload)),
   onCreateProgress: (handle: (line: string) => void) =>
     listen<string>("create", (event) => handle(event.payload)),
 
@@ -852,8 +912,8 @@ export const api = {
   providerModels: (provider: string) => invoke<string[]>("provider_models", { provider }),
   /** The models of a provider with their prices, free or paid, and whether they take tools. */
   providerCatalog: (provider: string) => invoke<ModelInfo[]>("provider_catalog", { provider }),
-  verifyCliModel: (provider: string, model: string, tools: boolean) =>
-    invoke<string>("verify_cli_model", { provider, model, tools }),
+  /** How much of its limits the account of a program has used. No model is asked. */
+  accountUsage: (provider: string) => invoke<import("./flow/limits").Usage>("account_usage", { provider }),
   providerTest: (provider: string, model: string) =>
     invoke<ModelTested>("provider_test", { provider, model }),
   /** Looks a tool up in the official registry. Only the typed words leave. */
@@ -887,14 +947,19 @@ export const api = {
     save({ defaultPath: `${name}.md`, filters: [{ name: "Flow", extensions: ["md"] }] }),
   /** Returns when the turn is over; what happens meanwhile arrives as events. */
   chatSend: (message: ChatMessage) => invoke<void>("chat_send", { message }),
+  /** Starts what will answer while the message is still being written. Its text is not used. */
+  chatAhead: (message: ChatMessage) => invoke<void>("chat_ahead", { message }),
   chatAnswer: (id: string, allow: boolean, always: boolean) =>
     invoke<boolean>("chat_answer", { id, allow, always }),
   /** Sends a suggested flow back with what the person wants changed. False when it cannot. */
   chatRevise: (id: string, words: string) => invoke<boolean>("chat_revise", { id, words }),
   chatStop: () => invoke<boolean>("chat_stop"),
+  chatWrote: () => invoke<void>("chat_wrote"),
   /** Shows Noon's own card over other programs. False where the system's notification is to do it. */
   cardShow: (notice: { title: string; text: string }) =>
     invoke<boolean>("card_show", { notice: { title: notice.title, text: notice.text } }),
+  /** Takes the card away: what it said no longer holds. */
+  cardClose: () => invoke<void>("card_press", { press: "close" }),
   /** The card was pressed, to see what it was about. */
   onCard: (handle: () => void) => listen("card", handle),
   /** Says whether there is something to lose when Noon is quit. */

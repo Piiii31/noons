@@ -8,18 +8,26 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::time::Duration;
 
 use flow_core::StepMode;
-use flow_runner::{ClaudeEvent, ClaudeRequest, EngineError, NodeResult, Provider, Session};
+use flow_runner::{
+    ClaudeEvent, ClaudeRequest, EngineError, NodeResult, Provider, Session, TOOLBOX_SERVER,
+};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::memory::Memory;
+use crate::permit::Rules;
+use crate::pictures;
 
 /// How much of stderr an error message keeps.
 const STDERR_TAIL: usize = 2000;
+/// How long a program that has answered gets to end, and then to end by itself.
+const TO_END: Duration = Duration::from_secs(1);
+const MOST_AFTER: Duration = Duration::from_secs(600);
 
 /// What one line of output meant.
 #[derive(Debug, Default)]
@@ -32,6 +40,10 @@ pub struct Reading {
 /// Turns a program's output into the events and the result of a step.
 pub trait Dialect: Default {
     fn line(&mut self, line: &str) -> Reading;
+    /// Whether the answer is complete, though the program still runs.
+    fn over(&self) -> bool {
+        false
+    }
     /// The result, once the output has ended. `None` when it never said.
     fn result(&mut self) -> Option<NodeResult>;
 }
@@ -44,7 +56,7 @@ pub struct Gemini {
     failure: Option<String>,
 }
 
-fn number(value: &Value) -> u64 {
+pub(crate) fn number(value: &Value) -> u64 {
     value.as_u64().unwrap_or(0)
 }
 
@@ -140,12 +152,9 @@ pub struct Codex {
     finished: bool,
 }
 
-impl Dialect for Codex {
-    fn line(&mut self, line: &str) -> Reading {
+impl Codex {
+    pub(crate) fn said(&mut self, said: &Value) -> Reading {
         let mut reading = Reading::default();
-        let Ok(said) = serde_json::from_str::<Value>(line) else {
-            return reading;
-        };
         match said["type"].as_str() {
             Some("thread.started") => {
                 if let Some(id) = said["thread_id"].as_str() {
@@ -161,6 +170,8 @@ impl Dialect for Codex {
                     Some("command_execution") => {
                         Some(("Bash".to_string(), json!({ "command": item["command"] })))
                     }
+                    // Noon runs its own tools, and tells of them itself.
+                    Some("mcp_tool_call") if item["server"] == TOOLBOX_SERVER => None,
                     Some("mcp_tool_call") => Some((
                         format!(
                             "mcp__{}__{}",
@@ -195,6 +206,7 @@ impl Dialect for Codex {
                     _ => {}
                 }
             }
+            Some("turn.started") => self.finished = false,
             Some("turn.completed") => {
                 let usage = &said["usage"];
                 self.usage.0 += number(&usage["input_tokens"]);
@@ -202,7 +214,10 @@ impl Dialect for Codex {
                 self.finished = true;
             }
             Some("turn.failed") => {
-                self.failure = said["error"]["message"].as_str().map(str::to_string);
+                let why = said["error"]["message"].as_str();
+                self.failure = Some(why.unwrap_or("Codex stopped before it was done").into());
+                // What it said on the way is not the answer.
+                self.last_words = None;
                 self.finished = true;
             }
             Some("error") => {
@@ -211,6 +226,18 @@ impl Dialect for Codex {
             _ => {}
         }
         reading
+    }
+}
+
+impl Dialect for Codex {
+    fn line(&mut self, line: &str) -> Reading {
+        let said = serde_json::from_str(line).ok();
+        said.map_or_else(Reading::default, |said| self.said(&said))
+    }
+
+    // It ends only once it has looked for updates of its plugins, which can take a minute.
+    fn over(&self) -> bool {
+        self.finished
     }
 
     fn result(&mut self) -> Option<NodeResult> {
@@ -259,12 +286,32 @@ pub fn gemini_args(req: &ClaudeRequest, model: Option<&str>, resume: Option<&str
 
 /// What a flow's permission list allows, as a sandbox for Codex: only a step
 /// that may change things is let to.
-fn codex_sandbox(req: &ClaudeRequest) -> &'static str {
+pub(crate) fn codex_sandbox(req: &ClaudeRequest) -> &'static str {
     match req.mode {
         StepMode::Plan => "read-only",
         StepMode::Auto => "workspace-write",
         StepMode::Safe if may_change(req) => "workspace-write",
         StepMode::Safe => "read-only",
+    }
+}
+
+/// The pictures the prompt mentions: a name with `@` tells Codex nothing.
+pub(crate) fn codex_pictures(req: &ClaudeRequest) -> Vec<PathBuf> {
+    let rules = Rules::new(&req.permissions, req.mode, req.restricted, &req.cwd, &[]);
+    pictures::files(&rules, &req.prompt)
+}
+
+pub(crate) fn codex_effort(req: &ClaudeRequest) -> Option<&str> {
+    let effort = req.effort.as_deref();
+    effort.filter(|effort| ["low", "medium", "high"].contains(effort))
+}
+
+/// What Codex goes without here. The services connected to the person's ChatGPT account act with
+/// nobody asked, and Noon sees nothing of it: one made a reminder there for a flow's schedule.
+pub(crate) fn codex_without(req: &ClaudeRequest) -> &'static [&'static str] {
+    match req.restricted {
+        true => &["--disable", "apps", "--disable", "plugins"],
+        false => &["--disable", "apps"],
     }
 }
 
@@ -281,15 +328,16 @@ pub fn codex_args(
     if let Some(id) = resume {
         args.extend(["resume".into(), id.into()]);
     }
+    // This takes several files, so it never stands last.
+    for picture in codex_pictures(req) {
+        args.extend(["--image".into(), picture.to_string_lossy().into_owned()]);
+    }
     args.extend(["--json".into(), "--skip-git-repo-check".into()]);
+    args.extend(codex_without(req).iter().map(|arg| arg.to_string()));
     if let Some(model) = model {
         args.extend(["--model".into(), model.into()]);
     }
-    if let Some(effort) = req
-        .effort
-        .as_deref()
-        .filter(|effort| ["low", "medium", "high"].contains(effort))
-    {
+    if let Some(effort) = codex_effort(req) {
         args.extend(["-c".into(), format!("model_reasoning_effort=\"{effort}\"")]);
     }
     if let Some(schema) = schema {
@@ -333,20 +381,10 @@ pub fn find_program_at(provider: Provider, choice: Option<&str>) -> Result<PathB
         })
 }
 
-/// Runs a program of this kind for one step.
-#[allow(clippy::too_many_arguments)]
-pub async fn run_program<D: Dialect>(
-    program: &Path,
-    args: Vec<String>,
-    prompt: String,
-    cwd: &Path,
-    hide_window: bool,
-    events: &UnboundedSender<ClaudeEvent>,
-    session: Option<(&Memory, &str)>,
-) -> Result<NodeResult, EngineError> {
+/// How such a program is started: in the folder it works in, and without a window.
+pub(crate) fn command(program: &Path, cwd: &Path, hide_window: bool) -> Command {
     let mut command = Command::new(program);
     command
-        .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -364,8 +402,24 @@ pub async fn run_program<D: Dialect>(
         // terminal's folder there.
         command.current_dir(cwd).env("PWD", cwd);
     }
-    let mut child = command.spawn()?;
-    let (Some(mut stdin), Some(stdout), Some(mut stderr)) =
+    command
+}
+
+/// Runs a program of this kind for one step. `secret` is a variable it alone is given.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_program<D: Dialect>(
+    program: &Path,
+    args: Vec<String>,
+    secret: Option<(&str, &str)>,
+    prompt: String,
+    cwd: &Path,
+    hide_window: bool,
+    events: &UnboundedSender<ClaudeEvent>,
+    session: Option<(&Memory, &str)>,
+) -> Result<NodeResult, EngineError> {
+    let mut command = command(program, cwd, hide_window);
+    let mut child = command.args(args).envs(secret).spawn()?;
+    let (Some(mut stdin), Some(stdout), Some(stderr)) =
         (child.stdin.take(), child.stdout.take(), child.stderr.take())
     else {
         return Err(std::io::Error::other("the program started without pipes").into());
@@ -373,10 +427,26 @@ pub async fn run_program<D: Dialect>(
     let write = async move {
         let _ = stdin.write_all(prompt.as_bytes()).await;
     };
+    let mut stderr = BufReader::new(stderr);
+    let errors = tokio::spawn(async move {
+        let mut bytes = Vec::new();
+        let _ = stderr.read_to_end(&mut bytes).await;
+        bytes
+    });
+    let mut lines = BufReader::new(stdout).lines();
     let read = async {
         let mut dialect = D::default();
-        let mut lines = BufReader::new(stdout).lines();
-        while let Some(line) = lines.next_line().await? {
+        loop {
+            let line = match dialect.over() {
+                true => match tokio::time::timeout(TO_END, lines.next_line()).await {
+                    Ok(line) => line?,
+                    Err(_) => return Ok::<_, std::io::Error>((dialect.result(), true)),
+                },
+                false => lines.next_line().await?,
+            };
+            let Some(line) = line else {
+                return Ok((dialect.result(), false));
+            };
             let reading = dialect.line(&line);
             if let (Some(theirs), Some((memory, ours))) = (&reading.session, session) {
                 memory.link(ours, theirs);
@@ -385,26 +455,29 @@ pub async fn run_program<D: Dialect>(
                 let _ = events.send(event);
             }
         }
-        Ok::<_, std::io::Error>(dialect.result())
     };
-    let errors = async {
-        let mut bytes = Vec::new();
-        stderr.read_to_end(&mut bytes).await?;
-        Ok::<_, std::io::Error>(bytes)
+    let ((), read) = tokio::join!(write, read);
+    let (result, runs) = read?;
+    let code = if runs {
+        // What it still says is read, or it could not go on.
+        tokio::spawn(tokio::time::timeout(MOST_AFTER, async move {
+            while let Ok(Some(_)) = lines.next_line().await {}
+            child.wait().await
+        }));
+        None
+    } else {
+        child.wait().await?.code()
     };
-    let ((), result, errors) = tokio::join!(write, read, errors);
-    let status = child.wait().await?;
-    match result? {
-        Some(result) => Ok(result),
-        None => {
-            let text = String::from_utf8_lossy(&errors?).trim().to_string();
-            let skip = text.chars().count().saturating_sub(STDERR_TAIL);
-            Err(EngineError::NoResult {
-                code: status.code(),
-                stderr: text.chars().skip(skip).collect(),
-            })
-        }
+    if let Some(result) = result {
+        return Ok(result);
     }
+    let errors = errors.await.unwrap_or_default();
+    let text = String::from_utf8_lossy(&errors).trim().to_string();
+    let skip = text.chars().count().saturating_sub(STDERR_TAIL);
+    Err(EngineError::NoResult {
+        code,
+        stderr: text.chars().skip(skip).collect(),
+    })
 }
 
 /// The program's own id for a conversation of ours, when it is to go on.

@@ -79,6 +79,9 @@ pub struct ClaudeRequest {
     /// Claude Code's configuration folder: which signed-in account to use.
     /// Without one, the person's own account is used.
     pub config_dir: Option<PathBuf>,
+    /// Its answer is all that is waited for, and the program ends by itself afterwards. Not for
+    /// one that may leave something running, or that works in a folder that is then deleted.
+    pub soon: bool,
 }
 
 /// A skill must not act on its own: its hooks and its `!\`command\`` lines

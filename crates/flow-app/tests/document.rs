@@ -46,6 +46,26 @@ fn problems_lists_everything_that_would_stop_a_run() {
         found.len() == 1 && found[0].contains("absent-zz"),
         "{found:?}"
     );
+
+    // A line that Noon could not do is said before the run, not in the middle of it.
+    let lines = |steps: &str| {
+        let flow = FLOW
+            .replace("name: t", "name: t\npermissions: [\"Desktop(notepad)\"]")
+            .replace(
+                "type: agent, prompt: x",
+                &format!("type: do, steps: [{steps}]"),
+            );
+        problems(&parse(&flow).unwrap(), dir.path())
+    };
+    assert_eq!(
+        lines("'open \"notepad\"', 'press \"File\"'"),
+        Vec::<String>::new()
+    );
+    let found = lines("'open \"notepad\"', press");
+    assert!(
+        found.len() == 1 && found[0].contains("step `a`") && found[0].contains("press"),
+        "{found:?}"
+    );
 }
 
 /// A skill in the folder's own skills, installed by Noon when `origin` is given.

@@ -70,7 +70,7 @@
     "name": "Obscura",
     "protocol": "mcp",
     "authentication": "None",
-    "permissions": "Noon asks once per chat, and for each address nobody typed or found",
+    "permissions": "Noon asks each time before something is sent, paid, deleted or signed in",
     "evidence": "stand-in browser tests and engine trials",
     "reference": "https://github.com/h4ckf0r0day/obscura",
     "distribution": "bundled",
@@ -81,7 +81,7 @@
     "name": "Playwright MCP",
     "protocol": "mcp",
     "authentication": "None",
-    "permissions": "Noon asks once per chat, and for each address nobody typed or found",
+    "permissions": "Noon asks each time before something is sent, paid, deleted or signed in",
     "evidence": "stand-in browser tests and engine trials",
     "reference": "https://github.com/microsoft/playwright-mcp",
     "distribution": "bundled",
@@ -95,17 +95,6 @@
     "permissions": "Started only for Playwright MCP, on a computer without a Node.js of its own",
     "evidence": "a first start without Node.js",
     "reference": "https://nodejs.org",
-    "distribution": "bundled",
-    "licenseReviewDate": "2026-12-23"
-  },
-  {
-    "id": "freefall",
-    "name": "Freefall",
-    "protocol": "command line and a local model endpoint",
-    "authentication": "None",
-    "permissions": "Noon asks for each app and company, and every time for what cannot be taken back",
-    "evidence": "stand-in tests and a live Haiku trial",
-    "reference": "https://github.com/walidboulanouar/freefall",
     "distribution": "bundled",
     "licenseReviewDate": "2026-12-23"
   }

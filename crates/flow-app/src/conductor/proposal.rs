@@ -1,12 +1,13 @@
 //! Plan-time references are resolved against reviewed discoveries, never against
 //! installer commands or repository URLs supplied by a model.
 use super::*;
+use crate::reach::odd_line;
 use crate::{create::Need, earlier::words, finder::Search, tools::ToolSearch};
 use crate::{
     discover::local_programs, document::pin_skills, finder, skills::available_skills,
     tools::attach_tool, Vault,
 };
-use flow_core::ToolRef;
+use flow_core::{validate, ToolRef};
 use serde::Deserialize;
 
 /// Cache successful reads independently, so a failed second search can be
@@ -83,6 +84,9 @@ impl Hands {
         serde_json::to_string(needs).unwrap_or_default()
     }
     pub(super) async fn searched_skills(&self, needs: &[Need]) -> Result<Search, String> {
+        if needs.is_empty() {
+            return Ok(Search::default());
+        }
         let key = self.search_key(needs);
         let cached = self.conductor.lock().searches.skills.get(&key).cloned();
         let search = match cached {
@@ -114,6 +118,9 @@ impl Hands {
         Ok(search)
     }
     pub(super) async fn searched_programs(&self, needs: &[Need]) -> Result<ToolSearch, String> {
+        if needs.is_empty() {
+            return Ok(ToolSearch::default());
+        }
         let key = self.search_key(needs);
         let cached = self.conductor.lock().searches.programs.get(&key).cloned();
         let search = match cached {
@@ -151,10 +158,10 @@ fn best_fit<'a>(
     candidates: impl Iterator<Item = (&'a str, &'a str, &'a str, Option<&'a String>, usize)>,
 ) -> Option<(String, String)> {
     use std::cmp::Reverse;
-    let task = words(text);
+    let task = crate::fitting::subject(text);
     candidates
         .filter_map(|(id, name, about, query, setup)| {
-            let subject = words(&format!("{name} {about}"));
+            let subject = crate::fitting::subject(&format!("{name} {about}"));
             let common = task.intersection(&subject).cloned().collect::<Vec<_>>();
             let lower = text.to_lowercase();
             let direct = mentions(text, id) && id.contains('/')
@@ -217,6 +224,11 @@ fn best_fit_uses_fit_then_setup_then_stable_identity() {
         "a"
     );
     assert_eq!(best_fit("make a chess game", choices.into_iter()), None);
+    // Words that stand in any task say nothing about what a skill is for.
+    let about = "look at their site and use it to make a copy, page by page, that matches exactly";
+    let copies = [("replica", "replica", about, None, 0)];
+    let task = "look at this page and use only what is there: name one book exactly as their page";
+    assert_eq!(best_fit(task, copies.into_iter()), None);
 }
 
 fn relevant(text: &str, query: Option<&String>) -> bool {
@@ -427,6 +439,7 @@ fn native(
             NodeKind::Split(_) => "split",
             NodeKind::Merge(_) => "merge",
             NodeKind::Output(_) => "output",
+            NodeKind::Do(_) => "do",
             NodeKind::Agent(agent) => {
                 let style = agent
                     .style
@@ -750,6 +763,8 @@ impl Conductor {
             if !problems.is_empty() {
                 return Err(problems.join("\n"));
             }
+        } else if let Some(line) = odd_line(&review.flow.graph) {
+            return Err(line);
         }
         Ok(review)
     }
@@ -1491,9 +1506,6 @@ impl Hands {
         if needs.is_empty() {
             return Ok(());
         }
-        let request = json!({"needs":needs.iter().map(|n|&n.search).collect::<Vec<_>>()});
-        self.ask_first("find_skills", &request).await?;
-        self.only_allowed("find_skills", &request)?;
         (self.telling())("Looking for existing skills and programs for specialized steps".into());
         let (s, t) =
             tokio::try_join!(self.searched_skills(&needs), self.searched_programs(&needs))?;
@@ -1508,7 +1520,7 @@ impl Hands {
                         .iter()
                         .any(|a| a.step == n.step && matches!(a.kind.as_str(), "skill" | "program"))
             }) {
-                return Err(format!("Assign the best reviewed matches to the step IDs in bindings, or explain why none fits.\n{}\n{}",skills_said(&self.folder,&needs,&s),programs_said(&tools_dir(&self.conductor.inner.data),&needs,&t)));
+                return Err(format!("Assign the best reviewed matches to the step IDs in bindings, or explain why none fits.\n{}\n{}",skills_said(&self.folder,&needs,&needs,&s),programs_said(&tools_dir(&self.conductor.inner.data),&needs,&needs,&t)));
             }
         }
         Ok(())

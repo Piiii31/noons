@@ -64,6 +64,24 @@ export function resetWords(resetsAt: number | null, now: number, who = "Claude")
   return `${who} says it lifts in ${inWords(resetsAt - now)}.`;
 }
 
+/** What the account of a program says of its limits. */
+export interface Usage {
+  /** How long one counts, how much of it is used in percent, and when it starts anew. */
+  limits: { minutes: number; used: number; resetsAt: number | null }[];
+  /** Set when the account has nothing left: when it opens again, or 0 when it did not say. */
+  fullUntil: number | null;
+}
+
+export function usageWords({ limits, fullUntil }: Usage, now: number): string {
+  if (!limits.length) return "Ready. It did not say how much of its limits is used.";
+  const said = limits.map(({ minutes, used }) =>
+    `${minutes === 7 * 24 * 60 ? "weekly" : `${Math.round(minutes / 60)}-hour`} limit ${Math.round(used)}% used`);
+  const then = fullUntil !== null
+    ? fullUntil > now ? ` It opens again in ${inWords(fullUntil - now)}.` : " It did not say when it opens again."
+    : limits.some((one) => one.used >= 100) ? " It still answers." : "";
+  return `${said.join(", ")}.${then}`;
+}
+
 export function waitingWords(until: number, now: number): string {
   if (until <= now) return "Carrying on now.";
   return `Waiting. It carries on in ${inWords(until - now)}.`;

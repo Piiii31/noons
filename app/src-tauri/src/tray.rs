@@ -11,11 +11,11 @@ use tauri::{AppHandle, Emitter, Manager};
 use crate::launch::{front, MAIN};
 
 const ICON: &str = "noon";
-/// Told to the page: the window was hidden, or it is to ask about what is not saved.
+/// Told to the page: the window was hidden, or it is to write down the last change and then end Noon.
 const HIDDEN_EVENT: &str = "hidden";
 const QUIT_EVENT: &str = "quit";
 
-/// Whether the page holds changes that are not saved.
+/// Whether the page holds a change that is not on disk yet, not even as an unsaved flow.
 static UNSAVED: AtomicBool = AtomicBool::new(false);
 
 /// Puts the icon there.
@@ -113,7 +113,7 @@ pub fn close(app: &AppHandle) {
     go(app, app.tray_by_id(ICON).is_some() && shown());
 }
 
-/// Ends Noon. The window asks first when something in it is not saved.
+/// Ends Noon. The window writes down its last change first, when there is one.
 #[tauri::command]
 pub fn quit_noon(app: AppHandle) {
     quit(&app);

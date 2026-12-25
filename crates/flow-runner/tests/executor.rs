@@ -1876,3 +1876,124 @@ nodes: [{id: a, type: agent, prompt: hi, on_fail: {flow: other}}]",
     assert!(ran.report.is_err(), "{:?}", ran.report);
     assert!(ran.engine.requests().is_empty());
 }
+
+/// Stands for Noon's own hands: it does each line, but none that says "gone".
+#[derive(Debug, Default)]
+struct Does {
+    jobs: Mutex<Vec<Vec<String>>>,
+}
+
+impl Toolbox for Does {
+    fn tools(&self) -> Vec<ToolSpec> {
+        Vec::new()
+    }
+
+    fn call<'a>(
+        &'a self,
+        name: &'a str,
+        _input: Value,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ToolAnswer> + Send + 'a>> {
+        Box::pin(async move { Err(format!("there is no tool {name}")) })
+    }
+
+    fn job<'a>(
+        &'a self,
+        lines: &'a [String],
+        fill: Fill<'a>,
+        tell: Tell<'a>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ToolAnswer> + Send + 'a>> {
+        Box::pin(async move {
+            let lines = lines.iter().map(|line| fill(line));
+            let lines: Vec<String> = lines.collect::<Result<_, _>>()?;
+            lines.iter().for_each(|line| tell(line));
+            self.jobs.lock().unwrap().push(lines.clone());
+            match lines.iter().find(|line| line.contains("gone")) {
+                Some(line) => Err(format!(
+                    "Stopped at `{line}`: it is not there.\n1. Opened it."
+                )),
+                None => Ok(format!("did {}", lines.join(", "))),
+            }
+        })
+    }
+}
+
+/// Runs a flow with `Does` as its hands. The second is what it was asked to do.
+async fn run_with_hands(file: Flow) -> (Ran, Vec<Vec<String>>) {
+    let hands = Arc::new(Does::default());
+    let given = hands.clone();
+    let engine = FakeEngine::default();
+    let serve = engine.serving();
+    let ran = run_with(engine, file, &[("what", "kites")], |opts| {
+        opts.serve = Some(serve);
+        opts.own = Some(StepTools {
+            can: vec!["Browse"],
+            give: Arc::new(move |_| given.clone()),
+        });
+    });
+    let ran = ran.await;
+    let jobs = hands.jobs.lock().unwrap().clone();
+    (ran, jobs)
+}
+
+const HANDS: &str = "permissions: [Browse]\ninputs:\n  what: {type: text}";
+
+#[tokio::test]
+async fn what_noon_does_by_itself_asks_no_model_and_goes_on_to_the_next_step() {
+    let f = flow(
+        HANDS,
+        "nodes: [{id: look, type: do, steps: ['search {{inputs.what}}', 'read https://a.example/']},{id: b, type: agent, prompt: 'pick {{look.output}}'}]\nedges: [look -> b]",
+    );
+    let (ran, jobs) = run_with_hands(f).await;
+
+    let all = "search kites, read https://a.example/";
+    assert_eq!(jobs, [["search kites", "read https://a.example/"]]);
+    assert_eq!(ran.output("look"), format!("did {all}"));
+    assert_eq!(ran.output("b"), format!("out:pick did {all}"));
+    assert_eq!(ran.engine.requests().len(), 1);
+    let of = |id: &str| {
+        ran.events.iter().any(|e| {
+            matches!(e, RunEvent::Finished { node, cost_usd, .. } if node == id && *cost_usd == 0.0)
+        })
+    };
+    assert!(of("look") && !of("b"));
+    assert!(ran.events.iter().any(|e| matches!(e, RunEvent::Doing { node, doing } if node == "look" && doing == "search kites")));
+    assert!(ran.events.iter().any(|e| matches!(e, RunEvent::Text { node, delta } if node == "look" && *delta == format!("did {all}"))));
+    assert!(ran.events.iter().any(|e| matches!(e, RunEvent::Given { node, text } if node == "look" && text.contains("search kites"))));
+}
+
+#[tokio::test]
+async fn what_noon_cannot_do_any_more_is_finished_by_a_model_when_the_step_names_one() {
+    let step = |after: &str| {
+        flow(HANDS, &format!("nodes: [{{id: look, type: do, steps: ['open https://a.example/', 'press \"gone\"']{after}}},{{id: b, type: agent, prompt: 'b'}}]"))
+    };
+    let (ran, jobs) = run_with_hands(step("")).await;
+    assert_eq!(jobs.len(), 1);
+    let (id, why) = &ran.report().failed[0];
+    // Only the first line of it is for the person.
+    assert_eq!(
+        (
+            id.as_str(),
+            why.contains("not there"),
+            why.contains("Opened")
+        ),
+        ("look", true, false)
+    );
+
+    let (ran, jobs) = run_with_hands(step(", on_fail: {retry: 1, model: haiku}")).await;
+    assert_eq!(jobs.len(), 2);
+    let request = ran
+        .engine
+        .requests()
+        .into_iter()
+        .find(|r| r.model.is_some())
+        .unwrap();
+    for part in ["press \"gone\"", "it is not there", "Opened it", "do_steps"] {
+        assert!(request.prompt.contains(part), "{part}: {}", request.prompt);
+    }
+    assert!(ran.output("look").starts_with("out:"));
+    // It is given the same tools.
+    assert!(request.mcp_config.is_some());
+
+    let (ran, _) = run_with_hands(step(", on_fail: {leave_out: true}")).await;
+    assert!(ran.report().failed.is_empty());
+}

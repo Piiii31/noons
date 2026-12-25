@@ -1,0 +1,5 @@
+For a job that comes back: "every morning", "whenever a report arrives", "once that is done".
+1. Only a saved flow can run by itself. `list_flows` shows whether one does the job, and what runs by itself already. When there is none, write it first: `noon_more` with `flows` says how.
+2. Then set it up, when the person asked for it or said yes to your offer. `schedule_flow` runs a saved flow at set times, even when Noon is closed (`daily 09:00`, `mon@09:00`, `every 4 hours`). `add_trigger` starts one after another flow ends well (`after`), which gets that flow's result, or for each new file in a folder (`folder`), which gets the file, while Noon is open.
+3. Noon asks the person before it is set, so do not ask in words as well. Never set it up by other means, such as the computer's own task list or a service on the web.
+A flow that runs by itself cannot stop to ask. So it has no checkpoint, it sends, pays, deletes and signs in to nothing, and every input it needs is given when it is set up. Give it a text input for another flow's result, or a file input for a new file.

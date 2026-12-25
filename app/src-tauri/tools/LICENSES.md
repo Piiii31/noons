@@ -1,6 +1,6 @@
 # The tools that Noon's installer brings
 
-Noon reads web pages and works in apps with these programs. Others make them. The installer brings
+Noon reads and uses web pages with these programs. Others make them. The installer brings
 their files as their makers published them, and Noon unpacks them into its own folder when it
 starts for the first time.
 
@@ -9,33 +9,6 @@ starts for the first time.
 | [Obscura](https://github.com/h4ckf0r0day/obscura) | h4ckf0r0day | Apache License 2.0, below. Its archive for Windows also holds two files of Microsoft's Visual C++ runtime |
 | [Playwright MCP](https://github.com/microsoft/playwright-mcp) and Playwright | Microsoft Corporation | Apache License 2.0, below. The notices of its makers are in the archive |
 | [Node.js](https://nodejs.org) | Node.js contributors | MIT License and others: the file `LICENSE` in the archive |
-| [Freefall](https://github.com/walidboulanouar/freefall), on Windows only | Freefall contributors | MIT License, below. The licenses of what it is built on are in the package |
-
-## Freefall
-
-```text
-MIT License
-
-Copyright (c) 2026 Freefall contributors
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-```
 
 ## Obscura, Playwright MCP and Playwright
 

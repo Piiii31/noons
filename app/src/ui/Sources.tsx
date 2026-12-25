@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
-import { rowsOf, type Known, type SourceRow, type SourceState } from "../flow/sources";
+import { rowsOf, type Known, type Proof, type SourceRow, type SourceState } from "../flow/sources";
 import { CircleAlert, CircleCheck, Search } from "./icons";
 import { showToast } from "./kit/toasts";
 
@@ -55,7 +55,12 @@ export function Sources({ rows }: { rows: SourceRow[] }) {
               <CircleAlert size={16} />
             )}
             <div>
-              {row.known?.title && <span className="source-title selectable">{row.known.title}</span>}
+              {row.known?.title && (
+                <span className="source-title selectable">
+                  {row.known.number && `[${row.known.number}] `}
+                  {row.known.title}
+                </span>
+              )}
               <span className="mono selectable">{row.url}</span>
               <span className="hint">{about(row)}</span>
             </div>
@@ -75,6 +80,35 @@ export function Sources({ rows }: { rows: SourceRow[] }) {
       <p className="hint">Opened means Noon read the page, not that the page is right.</p>
     </details>
   );
+}
+
+/** At most this many missing facts are named. */
+const NAMED = 8;
+
+export function Checked({ proof: { facts, pages, missing } }: { proof: Proof }) {
+  const more = missing.length > NAMED ? ` and ${missing.length - NAMED} more` : "";
+  return (
+    <p className="hint proof" data-missing={missing.length > 0}>
+      {missing.length > 0 ? <CircleAlert size={16} aria-hidden="true" /> : <CircleCheck size={16} aria-hidden="true" />}
+      <span className="selectable">
+        Checked: {facts - missing.length} of {facts} numbers, dates and names stand in the {pages === 1 ? "page" : `${pages} pages`} Noon read.
+        {missing.length > 0 && ` Not there: ${missing.slice(0, NAMED).join(", ")}${more}. They may be worked out, translated or from memory.`}
+      </span>
+    </p>
+  );
+}
+
+/** Holds an answer against the pages its chat has read. */
+export function AnswerProof({ chat, answer, asked }: { chat: string; answer: string; asked: string }) {
+  const [proof, setProof] = useState<Proof | null>(null);
+  useEffect(() => {
+    let here = true;
+    api.chatProof(chat, answer, asked).then((found) => here && setProof(found), () => {});
+    return () => {
+      here = false;
+    };
+  }, [chat, answer, asked]);
+  return proof && <Checked proof={proof} />;
 }
 
 /** The sources of a run, under its answer. `browses` says so when an answer names pages and none was read. */

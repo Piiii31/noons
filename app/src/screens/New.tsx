@@ -86,7 +86,7 @@ export function New(props: Props) {
               className="btn btn-quiet"
               onClick={() => {
                 props.onDraft(EXAMPLE);
-                document.querySelector<HTMLElement>(".agent-box textarea")?.focus();
+                document.querySelector<HTMLElement>(".agent-composer textarea")?.focus();
               }}
             >
               <WandSparkles size={17} aria-hidden="true" /> Try an example

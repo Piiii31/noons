@@ -2,51 +2,56 @@
 //! do, and what the person answers. Each turn has a Claude of its own, or, with
 //! Remote Control, one is kept running and takes turn after turn.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use flow_agent::permit::{check_url, Verdict};
 use flow_core::Flow;
 use flow_runner::{
     build_plugin, claude_name, split_model, unix_now, ChatEvent, ChatMode, ChatRequest, Converse,
-    EngineError, Hooked, NodeResult, Provider, Reply, Right, Session, Told, Toolbox, DEFAULT_WAIT,
-    TOOLBOX_SERVER,
+    DoneBefore, EngineError, Held, Hooked, NodeResult, Provider, Reply, Right, Session, Stays,
+    Told, Toolbox, DEFAULT_WAIT, TOOLBOX_SERVER,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::sync::oneshot;
 
-use crate::builtin::{builtin_plugin, guidance, handbook, is_builtin_skill, FLOW_FORMAT};
-use crate::carry::{carry_over, trouble, Entry, Keeper, Logs, Trouble, CARRIED};
+use crate::carry::{carry_over, meanwhile, trouble, Entry, Keeper, Logs, Trouble, CARRIED};
 use crate::chooser::{stays_here, Candidate, Pays};
 use crate::conductor::Asker;
-use crate::connectors::ConnectorNote;
-use crate::create::{model_menu, shown_file, ProviderNote};
+use crate::create::{shown_file, ProviderNote};
 use crate::files::editable;
+use crate::fitting::{here_already, Kind, Thing};
+use crate::front::{self, handbook};
 use crate::library::{Library, SavedFlow};
+use crate::reach::is_question;
 use crate::resting::Resting;
 use crate::rights::said;
-use crate::skills::available_skills;
 use crate::takeover::{next_of, normal};
 
 /// The tools "always allow edits" speaks about. Commands are always asked.
 const EDITS: [&str; 3] = ["Write", "Edit", "NotebookEdit"];
 
-/// What Claude is told about the flow open beside the chat. The rest is one of
-/// the app's skills, named here and read when the talk turns to the flow.
-const FLOW_GUIDE: &str = "The person has a Noon flow open on the canvas beside this chat. \
-Before you say anything about it or change it, load the skill `flowagent:flows`, which says what \
-a flow file is and how this app takes a change.";
+/// What a model is told about the flow open beside the chat.
+const FLOW_GUIDE: &str = "The person has this Noon flow open on the canvas beside the chat. \
+Explain it in plain words. Before you change it, read `noon_more` with `flows`. Then say in a \
+sentence or two what changed, and give the whole updated file between a line that says \
+<flow-file> and a line that says </flow-file>: Noon shows it as a change to approve, so do not \
+write it to a file yourself. Keep the ids, prompts and settings of the steps you need not change.";
 
-/// The same for a model that has no tool to load a skill with: the guide itself.
-const FLOW_GUIDE_IN_FULL: &str = "The person has a Noon flow open on the canvas beside this \
-chat. This says what a flow file is and how this app takes a change:";
-
-/// Goes before the flow file format, for a model that does not load skills by itself.
-const FORMAT_FIRST: &str = "This is the flow file that `write_flow` takes. You have it here, so \
-you need not load `flowagent:flows` to write one:";
+/// The tool that does the steps of a job.
+const STEPS: &str = "do_steps";
+/// The tools that may be used in a job that is kept: beside the steps those that only look.
+const FOR_STEPS: [&str; 5] = [
+    STEPS,
+    "desktop_list_windows",
+    "desktop_observe",
+    "browser_navigate",
+    "ToolSearch",
+];
 
 /// Claude's names would send a model of another company's flow to Claude.
 const OWN_MODELS: &str = "In a flow you write, give each step `model: strong` or `model: cheap`, \
@@ -61,9 +66,10 @@ plan mode: to change anything, ask Noon for its tool with a <tool_call> block.";
 
 /// What a model that has the flow tools is told while planning: its plan is the flow itself,
 /// which the person sees drawn, and not a second account of it in words.
-const PLAN_AS_FLOW: &str = "When the job has two or more parts, make the plan a flow: two or \
-three plain lines, then the whole flow file. The person sees it as a picture they can change, and \
-approving it saves it, so do not write the steps out a second time in words.";
+const PLAN_AS_FLOW: &str = "When the job has two or more parts, make the plan a flow: read \
+`noon_more` with `flows`, then give two or three plain lines and the whole flow file. The person \
+sees it as a picture they can change, and approving it saves it, so do not write the steps out a \
+second time in words.";
 
 /// What each message says of the mode it is sent in. A model goes by what it was told last,
 /// and the person may have changed the mode since.
@@ -87,16 +93,6 @@ fn mode_now(mode: ChatMode) -> &'static str {
         }
     }
 }
-
-/// How many installed skills are named with what each is for, how many are named at all,
-/// and how much is said of one.
-const SKILLS_DESCRIBED: usize = 40;
-const SKILLS_NAMED: usize = 150;
-const SKILL_ABOUT: usize = 100;
-const CONNECTORS_NAMED: usize = 30;
-/// How many of the folder's flows are named, and how much is said of one.
-const FLOWS_NAMED: usize = 20;
-const FLOW_ABOUT: usize = 160;
 
 /// How many other models may take over for one message.
 const MOST_SWITCHES: usize = 3;
@@ -178,21 +174,17 @@ pub struct ChatMessage {
     pub flow: Option<Flow>,
     /// The step chosen there.
     pub step: Option<String>,
+    /// The app that was in front when this was said, for what is said without going to Noon.
+    pub front: Option<String>,
     /// The conversation the window shows.
     pub resume: Option<Earlier>,
-    /// Name and description of each skill a changed flow may use.
-    #[serde(skip)]
-    pub skills: Vec<(String, String)>,
     /// The providers the person has connected and some of their models, so that a
     /// flow the chat writes gives each step a model that fits it. The app sets it.
     #[serde(skip)]
     pub providers: Vec<ProviderNote>,
-    /// The connectors the person has, by name. The app sets it.
+    /// The flows, skills, connectors and programs the person has. The app sets it.
     #[serde(skip)]
-    pub connectors: Vec<ConnectorNote>,
-    /// Name and description of the flows saved in the folder. The app sets it.
-    #[serde(skip)]
-    pub saved_flows: Vec<(String, String)>,
+    pub has: Vec<Thing>,
     /// The plugin whose hooks may run: the token saver, when it is on. The app
     /// sets it; nothing the window sends can.
     #[serde(skip)]
@@ -301,8 +293,6 @@ pub enum ChatError {
     Empty,
     #[error("Remote Control is already on")]
     AlreadyRemote,
-    #[error("could not write Noon's instructions for Claude: {0}")]
-    Setup(String),
 }
 
 /// One conversation at a time.
@@ -315,6 +305,10 @@ pub struct Chat {
     logs: Logs,
     /// Models at their limit, as this chat and the flows have found them.
     resting: Resting,
+    /// The Claude that waits for the next message.
+    held: Held,
+    /// Taken while one is started early, so that its message does not start another beside it.
+    starting: tokio::sync::Mutex<()>,
 }
 
 /// A question the app itself puts to the person, about a tool a model called.
@@ -335,14 +329,16 @@ type Questions = Arc<Mutex<Option<UnboundedSender<FromApp>>>>;
 /// What one line about a tool at work may take on screen.
 const MOST_DOING: usize = 200;
 
-/// The tool that searches the web.
-const SEARCH: &str = "WebSearch";
+/// What a model is told of a no.
+const NO: &str =
+    "The person said no. Ask them what they want, and do not get the same thing another way.";
 const EDITS_KEY: &str = "chat:edits";
-const SEARCH_KEY: &str = "chat:search";
 
 #[derive(Default)]
 struct State {
     talk: Option<Talk>,
+    /// The chat something was started early for, which begins with the next message.
+    next: Option<Talk>,
     busy: bool,
     stop: Option<oneshot::Sender<()>>,
     /// Questions not yet answered, by id.
@@ -351,8 +347,6 @@ struct State {
     toolbox: Option<Arc<dyn Toolbox>>,
     /// The folder in which the person said edits need no question any more.
     edits_allowed: Option<PathBuf>,
-    /// The person said Noon's own agent may search the web in this conversation.
-    search_allowed: bool,
     /// The kept Claude, while Remote Control is on.
     live: Option<Live>,
     /// Counts the kept ones, so that one that was let go changes nothing.
@@ -368,13 +362,83 @@ struct State {
 struct SoFar {
     /// The chat the turn belongs to.
     chat: String,
-    /// The model that has the turn is run by Noon's own agent.
-    by_noon: bool,
     /// The person asked for a plan first.
     planning: bool,
     answer: String,
     /// The tools that have not ended.
     doing: Vec<Doing>,
+    /// More than steps came into it: another tool, or a no.
+    mixed: bool,
+}
+
+/// What came of a job that Noon did again by itself.
+struct Again {
+    /// What was done, one line each.
+    done: Vec<String>,
+    /// What the last call said besides, such as what the window shows.
+    shows: String,
+    /// The steps that were not done. Empty when it got to its end.
+    left: Vec<String>,
+    /// For the log. A model that answers this very message is told in other words.
+    log: Vec<Entry>,
+}
+
+impl Again {
+    fn list(&self) -> String {
+        let lines = self.done.iter().enumerate();
+        let lines: Vec<String> = lines
+            .map(|(at, line)| format!("{}. {line}", at + 1))
+            .collect();
+        lines.join("\n")
+    }
+
+    /// What a model is told of it with the message.
+    fn told(&self) -> String {
+        let list = match self.done.is_empty() {
+            true => "Nothing was done.".into(),
+            false => self.list(),
+        };
+        let shows = self.shows.trim();
+        let begins = "Noon knew how to do what the message below asks for, and has just begun \
+                      with it by itself, for this message:";
+        match self.left.is_empty() {
+            true => format!(
+                "{begins}\n{list}\n\n{shows}\n\nThat is all of it. When it is what they \
+                 asked for, do none of it again: tell them in a sentence or two that it is done, \
+                 as if you had done it. When something is missing, go on from here."
+            ),
+            false => format!(
+                "{begins}\n{list}\n\nIt did not get to its end. {shows}\n\nThese steps are \
+                 left:\n{}\n\nDo not do again what is done. Go on from here with `{STEPS}`, in \
+                 the way that fits what is there now, unless the person said no.",
+                self.left.join("\n")
+            ),
+        }
+    }
+}
+
+/// The lines at the start of an answer that say what each step did, and the rest of it.
+fn done_and_rest(answer: &str, steps: usize) -> (Vec<String>, String) {
+    let (mut done, mut rest) = (Vec::new(), Vec::new());
+    for line in answer.lines() {
+        let next = format!("{}. ", done.len() + 1);
+        match line.strip_prefix(&next).filter(|_| done.len() < steps) {
+            Some(said) => done.push(said.to_string()),
+            None => rest.push(line),
+        }
+    }
+    (done, rest.join("\n"))
+}
+
+/// Whether what is said in the chat stays on this computer.
+fn here(model: Option<&str>) -> bool {
+    stays_here(&normal(model))
+}
+
+/// The steps of a call.
+fn steps_of(call: &Value) -> impl Iterator<Item = String> + '_ {
+    let steps = call["steps"].as_array().into_iter().flatten();
+    steps.filter_map(|step| step.as_str().map(String::from))
 }
 
 struct Doing {
@@ -392,8 +456,7 @@ struct Live {
     fresh: bool,
     /// The person stopped the turn that is running.
     stopped: bool,
-    /// The flow file it has seen.
-    shown: Option<String>,
+    shown: Shown,
     /// Why Remote Control stopped working.
     lost: Option<String>,
     /// What happened before with another model, to be told with the first message.
@@ -409,10 +472,18 @@ struct Talk {
     folder: PathBuf,
     /// What Claude has reported for the conversation so far.
     spent: f64,
-    /// The flow file it has seen.
-    shown: Option<String>,
+    shown: Shown,
     /// Who holds the conversation, when that is known.
     by: Option<Keeper>,
+}
+
+/// What a conversation has been told, and need not be told again.
+#[derive(Clone, Default)]
+struct Shown {
+    /// The file of the open flow, as it was then.
+    flow: Option<String>,
+    /// The names of what was here already for what the person asked.
+    here: BTreeSet<String>,
 }
 
 impl Talk {
@@ -422,7 +493,7 @@ impl Talk {
             chat: uuid::Uuid::new_v4().to_string(),
             folder: folder.into(),
             spent: 0.0,
-            shown: None,
+            shown: Shown::default(),
             by: None,
         }
     }
@@ -557,10 +628,6 @@ impl Chat {
             return Err(ChatError::NoFolder);
         }
         let mut message = message;
-        // Whoever can write a flow is told the skills its steps may use, open flow or not.
-        if message.toolbox.is_some() && message.skills.is_empty() {
-            message.skills = available_skills(&folder);
-        }
 
         let (stop, mut stopped) = oneshot::channel();
         let (talk, turn) = {
@@ -569,8 +636,9 @@ impl Chat {
                 if continues(&state, &message, &folder) {
                     let chat = state.so_far.chat.clone();
                     let text = message.text.clone();
-                    if let Some(tools) = &message.toolbox {
-                        tools.begins(&chat, &text);
+                    state.toolbox = message.toolbox.clone().or(state.toolbox.take());
+                    if let Some(tools) = &state.toolbox {
+                        tools.begins(&chat);
                     }
                     self.logs.add(&chat, Entry::Said { text });
                     tell(&mut state, &message, &folder);
@@ -587,10 +655,7 @@ impl Chat {
             state.stop = Some(stop);
             state.toolbox = message.toolbox.clone();
             // Named before any model starts, so that a try that fails is known to the next.
-            let talk = state
-                .talk
-                .get_or_insert_with(|| Talk::begun(&folder))
-                .clone();
+            let talk = goes_on(&mut state, &folder);
             state.so_far = SoFar {
                 chat: talk.chat.clone(),
                 planning: message.mode == ChatMode::Plan,
@@ -601,15 +666,74 @@ impl Chat {
 
         let (ask, mut asked) = unbounded_channel();
         *lock(&self.questions) = Some(ask);
+        // One that is being started early is the one for this message.
+        drop(self.starting.lock().await);
         let skills = folder_skills(&folder);
-        let ours = own_skills()?;
         // A chat's first conversation takes the chat's name.
         let mut unnamed = self.logs.read(&talk.chat).is_empty();
         let text = message.text.clone();
         if let Some(tools) = &message.toolbox {
-            tools.begins(&talk.chat, &text);
+            tools.begins(&talk.chat);
         }
         self.logs.add(&talk.chat, Entry::Said { text });
+        let known = message.toolbox.as_ref().and_then(|tools| {
+            let planning = message.mode == ChatMode::Plan;
+            let front = message.front.as_deref();
+            let known = tools
+                .done_before(&message.text, front)
+                .filter(|_| !planning)?;
+            // The others depend on what the first one opens.
+            let refused = tools.refuses(STEPS, known.calls.first()?).is_some();
+            (!refused).then_some((tools.clone(), known))
+        });
+        let (mut again, mut log) = (None, Vec::new());
+        if let Some((tools, known)) = known {
+            let did = self
+                .again(&*tools, &known, &talk, &mut stopped, &mut asked, &mut sink)
+                .await;
+            let alone = known.alone && did.as_ref().is_some_and(|did| did.left.is_empty());
+            let ends = match did {
+                // They stopped it, so it is not what they want.
+                None => {
+                    tools.forget_job(&known.asked);
+                    Some(true)
+                }
+                Some(did) if alone => {
+                    let quick = known.asked.is_empty();
+                    if !quick {
+                        tools.remember(&message.text, here(message.model.as_deref()));
+                    }
+                    let how = match quick {
+                        true => "Done, without asking a model:",
+                        false => "I did this the way it worked before, without asking a model:",
+                    };
+                    let text = format!("{how}\n\n{}", did.list());
+                    let (id, chat) = (talk.id.clone(), talk.chat.clone());
+                    sink(ChatUpdate::Session { id, chat });
+                    self.log_all(&talk.chat, did.log);
+                    self.logs
+                        .add(&talk.chat, Entry::Answered { text: text.clone() });
+                    sink(ChatUpdate::Text { text });
+                    Some(false)
+                }
+                Some(did) => {
+                    again = Some(did.told());
+                    // Its steps are in there.
+                    message.has.retain(|thing| thing.kind != Kind::Job);
+                    log = did.log;
+                    None
+                }
+            };
+            if let Some(stopped) = ends {
+                drop(turn);
+                sink(ChatUpdate::Done {
+                    cost_usd: 0.0,
+                    error: None,
+                    stopped,
+                });
+                return Ok(());
+            }
+        }
         let mut model = message.model.clone();
         // Only who holds the conversation can go on in it.
         let holds = talk.by.is_none_or(|by| by == Keeper::of(model.as_deref()));
@@ -622,7 +746,6 @@ impl Chat {
         let outcome = 'turns: loop {
             message.model = model.clone();
             let keeper = Keeper::of(model.as_deref());
-            self.lock().so_far.by_noon = keeper == Keeper::Noon;
             let session = match &resume {
                 Some(id) => Session::Resume(id.clone()),
                 None => Session::New(match std::mem::take(&mut unnamed) {
@@ -646,11 +769,19 @@ impl Chat {
                         Err(Halted) => break None,
                     }
                 }
-                false => note.map(String::from),
+                // What Noon did by itself since then is in no conversation.
+                false => note
+                    .map(String::from)
+                    .or_else(|| meanwhile(&self.logs.read(&talk.chat), &talk.id, &message.text)),
             };
-            let seen = talk.shown.as_deref().filter(|_| !fresh);
+            let told: Vec<String> = carried.into_iter().chain(again.clone()).collect();
+            let carried = Some(told.join("\n\n---\n\n")).filter(|told| !told.is_empty());
+            let seen = match fresh {
+                true => Shown::default(),
+                false => talk.shown.clone(),
+            };
             let by_claude = keeper == Keeper::Claude;
-            let (text, file) = dressed(
+            let (text, shown) = dressed(
                 &message,
                 &folder,
                 fresh,
@@ -667,7 +798,7 @@ impl Chat {
             let request = ChatRequest {
                 message: text,
                 spent,
-                ..request(&message, &folder, session, &ours, skills.as_ref())
+                ..self.request(&message, &folder, session, &skills)
             };
             let run = self.run(claude, request, &mut stopped, &mut asked, &mut sink);
             let outcome = match run.await {
@@ -687,7 +818,7 @@ impl Chat {
             };
             self.close_log();
             if !matches!(outcome, Some(Err(_))) {
-                self.saw(&id, file);
+                self.saw(&id, shown);
             }
             // Whoever began a conversation holds it, however the turn ended: another
             // maker's model cannot go on in it, even after a stop.
@@ -828,11 +959,20 @@ impl Chat {
             });
         };
 
+        // A model that asks something back has not done all of it.
+        let whole = matches!(&outcome, Some(Ok(result)) if !is_question(&result.text));
         let (error, stopped) = match outcome {
             None => (None, true),
             Some(Ok(result)) => (failure(result), false),
             Some(Err(e)) => (Some(e.to_string()), false),
         };
+        self.log_all(&talk.chat, log);
+        let only_steps = !self.lock().so_far.mixed && message.mode != ChatMode::Plan;
+        if let Some(tools) = &message.toolbox {
+            if error.is_none() && whole && only_steps {
+                tools.remember(&message.text, here(model.as_deref()));
+            }
+        }
         // Free before the window hears of it, so it can send at once.
         drop(turn);
         sink(ChatUpdate::Done {
@@ -857,7 +997,7 @@ impl Chat {
             return Err(ChatError::NoFolder);
         }
 
-        let ours = own_skills()?;
+        let skills = folder_skills(&folder);
         // Replaced below, before anything can be said to it.
         let (unused, _) = unbounded_channel();
         let (number, talk) = {
@@ -869,10 +1009,7 @@ impl Chat {
                 return Err(ChatError::Busy);
             }
             settle(&mut state, &message, &folder, &self.logs);
-            let talk = state
-                .talk
-                .get_or_insert_with(|| Talk::begun(&folder))
-                .clone();
+            let talk = goes_on(&mut state, &folder);
             // Only Claude's own conversation can be gone on with here.
             let goes_on = !talk.id.is_empty() && talk.by.is_none_or(|by| by == Keeper::Claude);
             let carry = match goes_on {
@@ -884,6 +1021,7 @@ impl Chat {
                 planning: message.mode == ChatMode::Plan,
                 ..SoFar::default()
             };
+            state.toolbox = message.toolbox.clone();
             state.lives += 1;
             state.live = Some(Live {
                 number: state.lives,
@@ -891,14 +1029,20 @@ impl Chat {
                 folder: folder.clone(),
                 fresh: !goes_on,
                 stopped: false,
-                shown: talk.shown.clone().filter(|_| goes_on),
+                shown: match goes_on {
+                    true => talk.shown.clone(),
+                    false => Shown::default(),
+                },
                 lost: None,
                 carry,
             });
             (state.lives, goes_on.then_some(talk))
         };
 
-        let skills = folder_skills(&folder);
+        let (ask, mut asked) = unbounded_channel();
+        *lock(&self.questions) = Some(ask);
+        // One conversation is not held by two programs.
+        self.rest().await;
         let name = match folder.file_name() {
             Some(name) => format!("Noon: {}", name.to_string_lossy()),
             None => "Noon".into(),
@@ -917,7 +1061,7 @@ impl Chat {
                 None => break Ok(()),
             }
             let (events, mut received) = unbounded_channel();
-            let request = request(&message, &folder, session, &ours, skills.as_ref());
+            let request = self.request(&message, &folder, session, &skills);
             let run = claude.keep(request, name.clone(), hears, events);
             tokio::pin!(run);
             let outcome = loop {
@@ -926,6 +1070,7 @@ impl Chat {
                     Some(event) = received.recv() => {
                         self.hear_kept(number, event, &id, &folder, &mut sink)
                     }
+                    Some(said) = asked.recv() => self.app_said(said, &id, &folder, &mut sink),
                     result = &mut run => {
                         while let Ok(event) = received.try_recv() {
                             self.hear_kept(number, event, &id, &folder, &mut sink);
@@ -940,7 +1085,7 @@ impl Chat {
                     let mut state = self.lock();
                     let carry = carry_over(&self.logs.read(&state.so_far.chat), "");
                     if let Some(live) = state.live.as_mut() {
-                        (live.fresh, live.carry, live.shown) = (true, carry, None);
+                        (live.fresh, live.carry, live.shown) = (true, carry, Shown::default());
                     }
                 }
                 outcome => break outcome,
@@ -953,6 +1098,9 @@ impl Chat {
                 Some(kept) if kept == number => {
                     let lost = state.live.take().and_then(|l| l.lost);
                     state.waiting.clear();
+                    if let Some(tools) = &state.toolbox {
+                        tools.ends();
+                    }
                     (lost, std::mem::take(&mut state.busy))
                 }
                 // A newer one is on: "off" would be untrue.
@@ -977,6 +1125,45 @@ impl Chat {
             },
         });
         Ok(())
+    }
+
+    /// Starts Claude while the message for it is still being written, so that it answers sooner.
+    /// Nothing is said of what goes wrong: the message itself will. `message.text` is not used.
+    pub async fn ahead<C: Converse>(&self, message: ChatMessage, claude: &C) {
+        let folder = PathBuf::from(&message.folder);
+        if message.folder.is_empty() || !folder.is_dir() {
+            return;
+        }
+        let _starting = self.starting.lock().await;
+        let talk = {
+            let mut state = self.lock();
+            if state.busy || state.live.is_some() {
+                return;
+            }
+            match meant(&state, &message, &folder, &self.logs) {
+                Some(talk) => talk,
+                None => {
+                    let next = begins(&mut state, &folder);
+                    state.next.insert(next).clone()
+                }
+            }
+        };
+        let by = Keeper::of(message.model.as_deref());
+        let session = match talk.id.is_empty() {
+            false if talk.by.is_none_or(|holds| holds == by) => Session::Resume(talk.id),
+            true if self.logs.read(&talk.chat).is_empty() => Session::New(talk.chat),
+            // The message will begin a conversation that has no name yet.
+            _ => return,
+        };
+        let request = self.request(&message, &folder, session, &folder_skills(&folder));
+        claude.ahead(request).await;
+    }
+
+    /// Ends the Claude that waits for the next message, for when its program or its sign-in is
+    /// about to change. It returns once that is gone.
+    pub async fn rest(&self) {
+        let _starting = self.starting.lock().await;
+        self.held.end().await;
     }
 
     /// The flows a chat wrote or ran that there is to share.
@@ -1047,7 +1234,11 @@ impl Chat {
                 live.fresh = false;
                 state.busy = true;
                 let chat = state.so_far.chat.clone();
+                let tools = state.toolbox.clone();
                 drop(state);
+                if let Some(tools) = tools {
+                    tools.begins(&chat);
+                }
                 self.logs.add(&chat, Entry::Said { text: text.clone() });
                 sink(ChatUpdate::Heard { text });
             }
@@ -1210,10 +1401,48 @@ impl Chat {
     }
 
     /// Notes which flow file the conversation has seen.
-    fn saw(&self, session: &str, file: Option<String>) {
+    fn saw(&self, session: &str, shown: Shown) {
         let mut state = self.lock();
         if let Some(talk) = state.talk.as_mut().filter(|t| t.id == session) {
-            talk.shown = file.or(talk.shown.take());
+            talk.shown = shown;
+        }
+    }
+
+    /// What Claude is started with for a message, whatever it says.
+    fn request(
+        &self,
+        message: &ChatMessage,
+        folder: &Path,
+        session: Session,
+        skills: &Option<Arc<tempfile::TempDir>>,
+    ) -> ChatRequest {
+        ChatRequest {
+            message: String::new(),
+            model: message.model.clone(),
+            effort: message.effort.clone(),
+            mode: message.mode,
+            session,
+            cwd: folder.into(),
+            user_settings: message.user_settings,
+            browser: message.browser,
+            plugin_dir: skills.as_ref().map(|dir| dir.path().to_path_buf()),
+            hooked: message.hooked.clone(),
+            spent: 0.0,
+            looking: match (&message.mcp_config, &message.toolbox) {
+                (Some(_), Some(tools)) => tools
+                    .tools()
+                    .into_iter()
+                    .filter(|spec| spec.looks)
+                    .map(|spec| claude_name(TOOLBOX_SERVER, &spec.name))
+                    .collect(),
+                _ => Vec::new(),
+            },
+            mcp_config: message.mcp_config.clone(),
+            toolbox: message.toolbox.clone(),
+            stays: Some(Stays {
+                held: self.held.clone(),
+                needs: skills.iter().cloned().collect(),
+            }),
         }
     }
 
@@ -1240,24 +1469,102 @@ impl Chat {
                 // Dropping the run ends Claude.
                 _ = &mut *stopped => return None,
                 Some(event) = received.recv() => self.hear(event, &session, &folder, sink),
-                Some(said) = asked.recv() => match said {
-                    FromApp::Doing(text) => sink(ChatUpdate::Doing { text }),
-                    FromApp::Ask(question) => {
-                        let ask = ChatEvent::Ask {
-                            id: format!("flow-{}", uuid::Uuid::new_v4()),
-                            tool: question.tool,
-                            input: question.input,
-                            reply: question.reply,
-                        };
-                        self.hear(ask, &session, &folder, sink);
-                    }
-                },
+                Some(said) = asked.recv() => self.app_said(said, &session, &folder, sink),
                 result = &mut run => {
                     while let Ok(event) = received.try_recv() {
                         self.hear(event, &session, &folder, sink);
                     }
                     return Some(result);
                 }
+            }
+        }
+    }
+
+    fn log_all(&self, chat: &str, entries: Vec<Entry>) {
+        for entry in entries {
+            self.logs.add(chat, entry);
+        }
+    }
+
+    /// Does a job again that worked before. `None` when the person stopped it.
+    async fn again(
+        &self,
+        tools: &dyn Toolbox,
+        known: &DoneBefore,
+        talk: &Talk,
+        stopped: &mut oneshot::Receiver<()>,
+        asked: &mut UnboundedReceiver<FromApp>,
+        sink: &mut (impl FnMut(ChatUpdate) + Send),
+    ) -> Option<Again> {
+        let mut did = Again {
+            done: Vec::new(),
+            shows: String::new(),
+            left: Vec::new(),
+            log: Vec::new(),
+        };
+        for (at, call) in known.calls.iter().enumerate() {
+            let id = format!("again-{}", uuid::Uuid::new_v4());
+            let name = claude_name(TOOLBOX_SERVER, STEPS);
+            let summary = summary(&talk.folder, &name, call);
+            let what = format!("{STEPS} {summary}").trim().to_string();
+            let tool = ChatUpdate::Tool {
+                id: id.clone(),
+                name,
+                summary,
+            };
+            sink(tool);
+            let doing = tools.call(STEPS, call.clone());
+            tokio::pin!(doing);
+            let answer = loop {
+                tokio::select! {
+                    biased;
+                    _ = &mut *stopped => {
+                        did.log.push(Entry::Did { what, ok: false });
+                        self.log_all(&talk.chat, did.log);
+                        return None;
+                    }
+                    Some(said) = asked.recv() => {
+                        self.app_said(said, &talk.id, &talk.folder, sink);
+                    }
+                    answer = &mut doing => break answer,
+                }
+            };
+            let steps: Vec<String> = steps_of(call).collect();
+            let ok = answer.is_ok();
+            let (done, shows) = done_and_rest(&answer.unwrap_or_else(|why| why), steps.len());
+            let left = steps.into_iter().skip(done.len());
+            did.left = left.collect();
+            did.done.extend(done);
+            did.shows = shows;
+            did.log.push(Entry::Did { what, ok });
+            sink(ChatUpdate::ToolDone { id, ok });
+            if !did.left.is_empty() {
+                let rest = known.calls[at + 1..].iter();
+                did.left.extend(rest.flat_map(steps_of));
+                break;
+            }
+        }
+        Some(did)
+    }
+
+    /// What one of the app's own tools says or asks while it works.
+    fn app_said(
+        &self,
+        said: FromApp,
+        session: &str,
+        folder: &Path,
+        sink: &mut impl FnMut(ChatUpdate),
+    ) {
+        match said {
+            FromApp::Doing(text) => sink(ChatUpdate::Doing { text }),
+            FromApp::Ask(question) => {
+                let ask = ChatEvent::Ask {
+                    id: format!("flow-{}", uuid::Uuid::new_v4()),
+                    tool: question.tool,
+                    input: question.input,
+                    reply: question.reply,
+                };
+                self.hear(ask, session, folder, sink);
             }
         }
     }
@@ -1280,7 +1587,7 @@ impl Chat {
                         chat: chat.clone(),
                         folder: folder.into(),
                         spent: 0.0,
-                        shown: None,
+                        shown: Shown::default(),
                         by: None,
                     });
                 }
@@ -1297,18 +1604,22 @@ impl Chat {
                 sink(ChatUpdate::Text { text });
             }
             ChatEvent::Tool { id, name, input } => {
-                let (name, summary) = match own_skill(&name, &input) {
+                let (name, input) = itself(name, input);
+                let (name, summary) = match front::reads_guide(&name) {
                     true => ("Read".into(), "Noon's guide".into()),
                     false => {
                         self.log_answer();
                         let summary = summary(folder, &name, &input);
-                        let tool = name.strip_prefix("mcp__noon__").unwrap_or(&name);
+                        let tool = front::plain(&name);
+                        let mixed = !FOR_STEPS.contains(&tool);
                         let doing = Doing {
                             id: id.clone(),
                             what: format!("{tool} {summary}").trim().to_string(),
                             flow: flow_entry(&name, &summary, &input),
                         };
-                        self.lock().so_far.doing.push(doing);
+                        let mut state = self.lock();
+                        state.so_far.mixed |= mixed;
+                        state.so_far.doing.push(doing);
                         (name, summary)
                     }
                 };
@@ -1334,9 +1645,15 @@ impl Chat {
                 input,
                 reply,
             } => {
+                let (tool, input) = itself(tool, input);
                 let mut state = self.lock();
-                let allowed = own_skill(&tool, &input)
-                    || (tool == SEARCH && state.so_far.by_noon && state.search_allowed)
+                // Planning, Claude Code asks about every tool, those that only look too.
+                let looks = state
+                    .toolbox
+                    .as_ref()
+                    .is_some_and(|tools| tools.looks(front::plain(&tool)) == Some(true));
+                let allowed = looks
+                    || reads_the_web(&tool, &input)
                     || (EDITS.contains(&tool.as_str())
                         && state.edits_allowed.as_deref() == Some(folder)
                         && path_of(&input).is_some_and(|path| editable(folder, path)));
@@ -1378,7 +1695,7 @@ impl Chat {
                     (Some(tools), Some((name, what))) => tools.wants(name, what),
                     _ => Vec::new(),
                 };
-                // A yes to a site or an app holds for all that is harmless there.
+                // What is final in an app or on a page is in `allows`. The rest goes ahead.
                 let covered = allows.is_empty()
                     && !state.so_far.planning
                     && call.is_some_and(|(name, _)| crate::reach::DOES.contains(&name));
@@ -1452,20 +1769,13 @@ impl Chat {
             key: EDITS_KEY.into(),
             says: format!("change files in {} without asking", folder.display()),
         });
-        let search = state.search_allowed.then(|| Right {
-            key: SEARCH_KEY.into(),
-            says: "search the web without asking".into(),
-        });
-        edits.into_iter().chain(search).collect()
+        edits.into_iter().collect()
     }
 
     /// The person takes back one of those.
     pub fn take_back(&self, key: &str) {
-        let mut state = self.lock();
-        match key {
-            EDITS_KEY => state.edits_allowed = None,
-            SEARCH_KEY => state.search_allowed = false,
-            _ => {}
+        if key == EDITS_KEY {
+            self.lock().edits_allowed = None;
         }
     }
 
@@ -1483,10 +1793,7 @@ impl Chat {
         if allow && always && EDITS.contains(&waiting.tool.as_str()) {
             state.edits_allowed = Some(waiting.folder);
         }
-        // One yes is enough for a conversation: each search sends only its own words.
-        if allow && waiting.tool == SEARCH && state.so_far.by_noon {
-            state.search_allowed = true;
-        }
+        state.so_far.mixed |= !allow;
         // Before the model hears the yes, so that what it then runs is already allowed.
         if let Some(tools) = state.toolbox.as_ref().filter(|_| allow) {
             tools.allow(&waiting.allows);
@@ -1502,7 +1809,7 @@ impl Chat {
         }
         let reply = match allow {
             true => Reply::Allow,
-            false => Reply::Deny("The person said no.".into()),
+            false => Reply::Deny(NO.into()),
         };
         waiting.reply.send(reply).is_ok()
     }
@@ -1592,34 +1899,59 @@ fn continues(state: &State, message: &ChatMessage, folder: &Path) -> bool {
     same_folder && same_talk && by_claude && !message.restart
 }
 
+/// The conversation the message is about. None when it begins another.
+fn meant(state: &State, message: &ChatMessage, folder: &Path, logs: &Logs) -> Option<Talk> {
+    if message.restart {
+        return None;
+    }
+    let now = state.talk.as_ref().filter(|t| t.folder == folder);
+    let earlier = message.resume.as_ref();
+    let other = earlier.filter(|e| match e.id.is_empty() {
+        // No model has begun a conversation for it: Noon did all of it so far.
+        true => !e.chat.is_empty() && now.is_none_or(|t| t.chat != e.chat),
+        false => now.is_none_or(|t| t.id != e.id),
+    });
+    let Some(earlier) = other else {
+        return now.cloned();
+    };
+    let chat = match earlier.chat.is_empty() {
+        true => earlier.id.clone(),
+        false => earlier.chat.clone(),
+    };
+    let kept = logs.kept(&chat, &earlier.id);
+    Some(Talk {
+        id: earlier.id.clone(),
+        chat,
+        folder: folder.into(),
+        spent: kept.map_or(earlier.spent, |(_, spent)| spent),
+        shown: Shown::default(),
+        by: kept.map(|(by, _)| by),
+    })
+}
+
 /// Makes the conversation the one the message is about.
 fn settle(state: &mut State, message: &ChatMessage, folder: &Path, logs: &Logs) {
-    let moved = state.talk.as_ref().is_some_and(|t| t.folder != folder);
-    if message.restart || moved {
-        state.talk = None;
+    let talk = meant(state, message, folder, logs);
+    let which = |t: &Option<Talk>| t.as_ref().map(|t| (t.id.clone(), t.folder.clone()));
+    if which(&talk) != which(&state.talk) {
         state.edits_allowed = None;
-        state.search_allowed = false;
     }
-    let earlier = message.resume.as_ref().filter(|e| !e.id.is_empty());
-    if let Some(earlier) = earlier.filter(|_| !message.restart) {
-        if state.talk.as_ref().is_none_or(|t| t.id != earlier.id) {
-            let chat = match earlier.chat.is_empty() {
-                true => earlier.id.clone(),
-                false => earlier.chat.clone(),
-            };
-            let kept = logs.kept(&chat, &earlier.id);
-            state.talk = Some(Talk {
-                id: earlier.id.clone(),
-                chat,
-                folder: folder.into(),
-                spent: kept.map_or(earlier.spent, |(_, spent)| spent),
-                shown: None,
-                by: kept.map(|(by, _)| by),
-            });
-            state.edits_allowed = None;
-            state.search_allowed = false;
-        }
-    }
+    state.talk = talk;
+}
+
+/// A new chat in the folder: the one something was started early for, if there is one.
+fn begins(state: &mut State, folder: &Path) -> Talk {
+    let next = state.next.take().filter(|t| t.folder == folder);
+    next.unwrap_or_else(|| Talk::begun(folder))
+}
+
+/// The conversation that is settled, or the new chat it begins.
+fn goes_on(state: &mut State, folder: &Path) -> Talk {
+    let talk = match state.talk.take() {
+        Some(talk) => talk,
+        None => begins(state, folder),
+    };
+    state.talk.insert(talk).clone()
 }
 
 /// Hands the message to the kept Claude.
@@ -1629,11 +1961,11 @@ fn tell(state: &mut State, message: &ChatMessage, folder: &Path) {
     };
     // Only Claude is kept running, with Remote Control.
     let carry = live.carry.take();
-    let seen = live.shown.as_deref();
-    let (text, file) = dressed(message, folder, live.fresh, seen, true, carry.as_deref());
+    let seen = std::mem::take(&mut live.shown);
+    let (text, shown) = dressed(message, folder, live.fresh, seen, true, carry.as_deref());
     live.fresh = false;
     live.stopped = false;
-    live.shown = file.or(live.shown.take());
+    live.shown = shown;
     let said = Told::Say {
         message: text,
         mode: message.mode,
@@ -1671,51 +2003,17 @@ fn id_of(session: &Session) -> String {
     }
 }
 
-fn request(
-    message: &ChatMessage,
-    folder: &Path,
-    session: Session,
-    ours: &tempfile::TempDir,
-    skills: Option<&tempfile::TempDir>,
-) -> ChatRequest {
-    ChatRequest {
-        message: String::new(),
-        model: message.model.clone(),
-        effort: message.effort.clone(),
-        mode: message.mode,
-        session,
-        cwd: folder.into(),
-        user_settings: message.user_settings,
-        browser: message.browser,
-        plugin_dir: skills.map(|s| s.path().to_path_buf()),
-        extra_plugins: vec![ours.path().to_path_buf()],
-        hooked: message.hooked.clone(),
-        spent: 0.0,
-        looking: match (&message.mcp_config, &message.toolbox) {
-            (Some(_), Some(tools)) => tools
-                .tools()
-                .into_iter()
-                .filter(|spec| spec.looks)
-                .map(|spec| claude_name(TOOLBOX_SERVER, &spec.name))
-                .collect(),
-            _ => Vec::new(),
-        },
-        mcp_config: message.mcp_config.clone(),
-        toolbox: message.toolbox.clone(),
-    }
-}
-
 /// The message with what Claude should know before it: the folder's notes at the
-/// start, and the open flow when it has not seen it as it is. Also gives the
-/// flow file it will then have seen.
+/// start, the open flow when it has not seen it as it is, and what is here already for what
+/// is asked. Also gives what it will then have seen.
 fn dressed(
     message: &ChatMessage,
     folder: &Path,
     fresh: bool,
-    seen: Option<&str>,
+    mut seen: Shown,
     by_claude: bool,
     carried: Option<&str>,
-) -> (String, Option<String>) {
+) -> (String, Shown) {
     let mut parts = Vec::new();
     // Claude Code reads these itself when the person's setup is loaded.
     if fresh && !message.user_settings {
@@ -1726,62 +2024,47 @@ fn dressed(
         }
     }
     let file = message.flow.as_ref().and_then(shown_file);
-    let writes_flows = fresh && message.toolbox.is_some();
-    // Every model, whoever makes it, learns what this app is and what it can offer.
+    // Every model, whoever makes it, learns what this app is and what it can offer. The rest
+    // comes with the tools that need it.
     if fresh {
-        parts.push(handbook().to_string());
-        // Whoever has the tools for flows is told how to manage them.
-        if writes_flows {
-            parts.push(guidance("conduct").to_string());
-            parts.push(crate::builtin::planning_guide());
-            parts.push("When a user decision materially changes the plan, call Noon ask_user with concise questions, useful options and multiSelect if needed. Wait for the actual answers. Never use a question as permission to install or act. Decide routine implementation choices yourself.".into());
-            parts.extend(saved_list(&message.saved_flows));
-            // With a flow open, what follows gives the format and the skills itself.
-            if file.is_none() {
-                if !by_claude {
-                    parts.push(format!("{FORMAT_FIRST}\n\n{FLOW_FORMAT}"));
-                }
-                parts.push(step_skills(&message.skills));
-                parts.extend(connector_list(&message.connectors));
-                if !message.providers.is_empty() {
-                    parts.push(model_menu(&message.providers));
-                }
-            }
-        }
+        let given = message.toolbox.as_ref().map(|tools| tools.tools());
+        parts.push(handbook(&given.unwrap_or_default()));
     }
     if let Some(file) = &file {
-        match seen {
+        match &seen.flow {
             Some(seen) if seen == file => {}
             Some(_) => parts.push(format!(
                 "The open flow has changed since you last saw it. This is it now:\n\n{file}"
             )),
-            None => {
-                let guide = match by_claude {
-                    true => FLOW_GUIDE.to_string(),
-                    false => format!("{FLOW_GUIDE_IN_FULL}\n\n{}", guidance("flows")),
-                };
-                parts.push(format!(
-                    "{guide}\n\n{}\n\n{}\n\nThis is the flow the person has open now:\n\n{file}",
-                    step_skills(&message.skills),
-                    model_menu(&message.providers)
-                ));
-            }
+            None => parts.push(format!("{FLOW_GUIDE}\n\n{file}")),
         }
         if let Some(step) = &message.step {
             parts.push(format!("The step chosen on the canvas is `{step}`."));
         }
     }
     parts.extend(carried.map(String::from));
+    if message.toolbox.is_some() {
+        parts.extend(here_already(
+            &message.has,
+            folder,
+            &message.text,
+            &mut seen.here,
+        ));
+    }
     // Last, so that it outweighs the examples above it.
-    if writes_flows && !by_claude {
+    if fresh && message.toolbox.is_some() && !by_claude {
         parts.push(OWN_MODELS.to_string());
     }
+    if let Some(app) = &message.front {
+        parts.push(format!(
+            "They said this aloud while `{app}` was in front of them. \"This\" or \"here\" is likely \
+             what is in it."
+        ));
+    }
     let mut mode = mode_now(message.mode).to_string();
-    let reads_only = matches!(
-        Keeper::of(message.model.as_deref()),
-        Keeper::Gemini | Keeper::Codex
-    );
-    if reads_only && message.mode != ChatMode::Plan {
+    // Codex has Noon's tools in its own list, and is told so where they are given to it.
+    let in_words = Keeper::of(message.model.as_deref()) == Keeper::Gemini;
+    if in_words && message.mode != ChatMode::Plan {
         mode = format!("{mode} {WRITE_THROUGH_NOON}");
     }
     if message.mode == ChatMode::Plan && message.toolbox.is_some() {
@@ -1789,7 +2072,8 @@ fn dressed(
     }
     parts.push(mode);
     parts.push(message.text.clone());
-    (parts.join("\n\n---\n\n"), file)
+    seen.flow = file.or(seen.flow);
+    (parts.join("\n\n---\n\n"), seen)
 }
 
 /// The flow file a plan carries, without the words around it.
@@ -1817,78 +2101,6 @@ fn planned_flow(plan: &str) -> Option<String> {
     })
 }
 
-/// The flows of the folder, so that even a model that does not look knows what is there.
-fn saved_list(flows: &[(String, String)]) -> Option<String> {
-    let lines: String = flows
-        .iter()
-        .take(FLOWS_NAMED)
-        .map(|(name, about)| {
-            let about: String = about.chars().take(FLOW_ABOUT).collect();
-            format!("\n- {name}: {about}")
-        })
-        .collect();
-    (!flows.is_empty()).then(|| {
-        format!(
-            "Flows saved in this folder. Run one, call it from your flow, or change it (read_flow, \
-             then write_flow with overwrite: true):{lines}"
-        )
-    })
-}
-
-/// The connectors a step may name, and those that have to be set up first.
-fn connector_list(connectors: &[ConnectorNote]) -> Option<String> {
-    let (ready, other): (Vec<_>, Vec<_>) = connectors.iter().partition(|c| c.ready);
-    let mut said = Vec::new();
-    if !ready.is_empty() {
-        let lines: String = ready
-            .iter()
-            .take(CONNECTORS_NAMED)
-            .map(|c| format!("\n- {}: {}", c.name, c.about))
-            .collect();
-        said.push(format!(
-            "Connectors set up on this computer. A step uses one with `mcp: [name]`, and Noon \
-             fills in its settings when you save the flow:{lines}"
-        ));
-    }
-    if !other.is_empty() {
-        let names: Vec<&str> = other
-            .iter()
-            .take(CONNECTORS_NAMED)
-            .map(|c| c.name.as_str())
-            .collect();
-        said.push(format!(
-            "Claude Code also has these, not set up for flows yet; ask for one with \
-             <connectors-needed> before you use it: {}.",
-            names.join(", ")
-        ));
-    }
-    (!said.is_empty()).then(|| said.join("\n\n"))
-}
-
-/// The skills a step may be given.
-fn step_skills(skills: &[(String, String)]) -> String {
-    if skills.is_empty() {
-        return "No skills are installed, so add none.".into();
-    }
-    let mut text = String::from(
-        "Installed skills a step may use. Put one on a step it fits, with `skills: [name]`:",
-    );
-    for (name, about) in skills.iter().take(SKILLS_DESCRIBED) {
-        let about: String = about.chars().take(SKILL_ABOUT).collect();
-        text.push_str(&format!("\n- {name}: {about}"));
-    }
-    let more: Vec<&str> = skills
-        .iter()
-        .take(SKILLS_NAMED)
-        .skip(SKILLS_DESCRIBED)
-        .map(|(name, _)| name.as_str())
-        .collect();
-    if !more.is_empty() {
-        text.push_str(&format!("\nAlso installed: {}.", more.join(", ")));
-    }
-    text
-}
-
 fn forgotten(said: &str) -> bool {
     said.contains("No conversation found")
 }
@@ -1905,7 +2117,7 @@ fn failure(result: NodeResult) -> Option<String> {
 
 /// The folder's own skills, copied into a plugin with what they may do taken
 /// out. The plugin lasts as long as the returned folder handle.
-fn folder_skills(folder: &Path) -> Option<tempfile::TempDir> {
+fn folder_skills(folder: &Path) -> Option<Arc<tempfile::TempDir>> {
     let dir = folder.join(".claude").join("skills");
     let names: Vec<String> = std::fs::read_dir(&dir)
         .ok()?
@@ -1917,16 +2129,19 @@ fn folder_skills(folder: &Path) -> Option<tempfile::TempDir> {
     if names.is_empty() {
         return None;
     }
-    build_plugin(&names, &[dir]).ok()
+    build_plugin(&names, &[dir]).ok().map(Arc::new)
 }
 
-fn own_skills() -> Result<tempfile::TempDir, ChatError> {
-    builtin_plugin().map_err(|e| ChatError::Setup(e.to_string()))
+/// A call as what it does: a tool reached through another is that tool.
+fn itself(tool: String, input: Value) -> (String, Value) {
+    front::meant(&tool, &input).unwrap_or((tool, input))
 }
 
-/// Whether the tool call is Claude reading one of the app's own skills.
-fn own_skill(tool: &str, input: &Value) -> bool {
-    tool == "Skill" && input["skill"].as_str().is_some_and(is_builtin_skill)
+/// Whether the tool call only reads the web, which needs no question. An address inside the
+/// person's own network does.
+fn reads_the_web(tool: &str, input: &Value) -> bool {
+    let url = input["url"].as_str().unwrap_or_default();
+    tool == "WebSearch" || (tool == "WebFetch" && check_url(url) == Verdict::Allow)
 }
 
 /// How much of a folder's CLAUDE.md is passed on.
@@ -1948,7 +2163,7 @@ fn path_of(input: &Value) -> Option<&Path> {
 /// The name of one of the tools for working with flows, whichever way it is called: Claude Code
 /// says `mcp__noon__run_flow`, a model Noon runs itself says `run_flow`.
 fn flow_tool(tool: &str) -> Option<&str> {
-    let name = tool.strip_prefix("mcp__noon__").unwrap_or(tool);
+    let name = front::plain(tool);
     [
         "list_flows",
         "read_flow",
@@ -1967,15 +2182,15 @@ fn flow_tool(tool: &str) -> Option<&str> {
         "note_mission",
         "schedule_flow",
         "add_trigger",
+        "read_skill",
         "find_skills",
         "find_programs",
         "research_council",
         "add_skill",
         "add_program",
         "list_models",
-        "browser_search",
+        "research",
         "browser_navigate",
-        "browser_extract",
         "browser_screenshot",
         "browser_interact",
         "browser_request_login",
@@ -1984,7 +2199,10 @@ fn flow_tool(tool: &str) -> Option<&str> {
         "desktop_observe",
         "desktop_act",
         "desktop_launch_app",
+        "desktop_note",
+        "desktop_show",
         "desktop_task",
+        "do_steps",
     ]
     .contains(&name)
     .then_some(name)
@@ -2009,7 +2227,9 @@ fn flow_entry(tool: &str, summary: &str, input: &Value) -> Option<Entry> {
 /// What one of those tools is about, in a few words: which flow, and given what.
 fn flow_tool_summary(tool: &str, input: &Value) -> String {
     let text = |key: &str| input[key].as_str().map(str::trim).filter(|t| !t.is_empty());
-    let named = || text("name").map_or("something without a name".into(), |n| format!("\"{n}\""));
+    let name_in =
+        |key: &str| text(key).map_or("something without a name".into(), |n| format!("\"{n}\""));
+    let named = || name_in("name");
     match tool {
         "run_flow" | "start_flow" => {
             let name = text("name").unwrap_or("a flow");
@@ -2036,7 +2256,7 @@ fn flow_tool_summary(tool: &str, input: &Value) -> String {
                 false => format!("{name} ({}){on}", given.join(", ")),
             }
         }
-        "read_flow" => text("name").unwrap_or_default().into(),
+        "read_flow" | "read_skill" => text("name").unwrap_or_default().into(),
         "schedule_flow" => [text("name"), text("when")]
             .into_iter()
             .flatten()
@@ -2061,7 +2281,7 @@ fn flow_tool_summary(tool: &str, input: &Value) -> String {
         },
         "add_skill" | "add_program" => text("id").unwrap_or_default().into(),
         "list_models" => text("search").unwrap_or_default().into(),
-        "browser_search" => text("query").unwrap_or_default().into(),
+        "research" => text("question").unwrap_or_default().into(),
         "browser_navigate" | "browser_screenshot" | "browser_request_login" => {
             text("url").unwrap_or_default().into()
         }
@@ -2077,17 +2297,14 @@ fn flow_tool_summary(tool: &str, input: &Value) -> String {
                 "enter" => format!("press Enter in {name}"),
                 "read" => "read the page".into(),
                 "scroll" => "scroll down".into(),
+                "collect" => "collect the list".into(),
                 "back" => "go back".into(),
                 "accept" => "accept what the page asks".into(),
                 "dismiss" => "dismiss what the page asks".into(),
                 other => other.into(),
             }
         }
-        "browser_extract" => match (text("url"), text("find")) {
-            (Some(url), Some(find)) => format!("{find}, on {url}"),
-            (url, find) => url.or(find).unwrap_or("the page opened last").into(),
-        },
-        "desktop_task" => match (text("app"), text("task")) {
+        "desktop_task" | "desktop_note" => match (text("app"), text("task").or(text("note"))) {
             (Some(app), Some(task)) => format!("{app}: {task}"),
             (app, task) => app.or(task).unwrap_or_default().into(),
         },
@@ -2095,7 +2312,19 @@ fn flow_tool_summary(tool: &str, input: &Value) -> String {
             let page = text("url").unwrap_or_default();
             format!("{page} in {}", text("app").unwrap_or("a browser"))
         }
-        "desktop_observe" | "desktop_launch_app" => text("app").unwrap_or_default().into(),
+        "desktop_observe" | "desktop_launch_app" | "desktop_show" => {
+            text("app").unwrap_or_default().into()
+        }
+        "do_steps" => {
+            let steps: Vec<&str> = match &input["steps"] {
+                Value::Array(steps) => steps.iter().filter_map(Value::as_str).collect(),
+                one => one.as_str().unwrap_or_default().lines().collect(),
+            };
+            let words = |one: &&str| one.split_whitespace().collect::<Vec<_>>().join(" ");
+            let steps: Vec<String> = steps.iter().map(words).collect();
+            let steps: Vec<String> = steps.into_iter().filter(|one| !one.is_empty()).collect();
+            steps.join(", ")
+        }
         // As with a page, the name is the app's own.
         "desktop_act" => {
             let name = named();
@@ -2106,7 +2335,12 @@ fn flow_tool_summary(tool: &str, input: &Value) -> String {
                 "type" => format!("type {words} in {name}"),
                 "add" => format!("add {words} to {name}"),
                 "key" => format!("press {given}"),
-                "scroll" => format!("scroll {name}"),
+                does @ ("scroll" | "collect") if text("name").is_none() => {
+                    format!("{does} the list")
+                }
+                does @ ("scroll" | "collect") => format!("{does} {name}"),
+                "hover" => format!("point at {name}"),
+                "drag" => format!("drag {name} onto {}", name_in("to_name")),
                 "focus" => format!("go to {name}"),
                 other => other.into(),
             };
@@ -2204,6 +2438,45 @@ mod tests {
             summary(folder, "desktop_act", &nameless),
             "press something without a name, in pad"
         );
+        let does = |tool: &str, action: &str, name: &str| {
+            let to = json!({"app": "pad", "action": action, "name": name, "to_name": "Bin"});
+            summary(folder, tool, &to)
+        };
+        assert_eq!(does("browser_interact", "collect", ""), "collect the list");
+        assert_eq!(
+            does("desktop_act", "collect", ""),
+            "collect the list, in pad"
+        );
+        assert_eq!(
+            does("desktop_act", "scroll", "Files"),
+            "scroll \"Files\", in pad"
+        );
+        assert_eq!(
+            does("desktop_act", "hover", "File"),
+            "point at \"File\", in pad"
+        );
+        assert_eq!(
+            does("desktop_act", "drag", "a.txt"),
+            "drag \"a.txt\" onto \"Bin\", in pad"
+        );
+        let lines = json!([
+            "in \"pad\"",
+            "type \"Milk\nBread\" in \"Text\"",
+            "key ctrl+s"
+        ]);
+        let text = json!("in \"pad\"\n\nkey ctrl+s\n");
+        for (steps, said) in [
+            (
+                lines,
+                "in \"pad\", type \"Milk Bread\" in \"Text\", key ctrl+s",
+            ),
+            (text, "in \"pad\", key ctrl+s"),
+        ] {
+            let steps = json!({ "steps": steps });
+            assert_eq!(summary(folder, "mcp__noon__do_steps", &steps), said);
+        }
+        let show = json!({"app": "pad", "marks": [{"control": "c1", "label": "Click here"}]});
+        assert_eq!(summary(folder, "mcp__noon__desktop_show", &show), "pad");
         // A long value is cut to its first line.
         let long = json!({"name": "A", "inputs": {"x": "a".repeat(100)}});
         assert!(summary(folder, "run_flow", &long).ends_with("…)"));

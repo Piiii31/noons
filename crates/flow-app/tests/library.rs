@@ -143,7 +143,7 @@ fn a_damaged_list_file_is_an_empty_list_and_is_replaced_by_the_next_save() {
 
 #[test]
 fn a_flow_kept_inside_the_apps_own_folder_is_not_listed() {
-    // Favorites and recovery files live there; they have their own places on screen.
+    // Favorites and unsaved flows live there; they have their own places on screen.
     let data = tempfile::tempdir().unwrap();
     let inside = data.path().join("favorites");
     fs::create_dir_all(&inside).unwrap();
@@ -225,7 +225,7 @@ fn two_flows_with_one_name_are_not_guessed_between() {
 }
 
 #[test]
-fn the_flows_of_one_folder_are_those_saved_under_it() {
+fn the_flows_of_one_folder_come_before_the_others() {
     let data = tempfile::tempdir().unwrap();
     let (here, there) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let library = Library::new(data.path());
@@ -236,14 +236,17 @@ fn the_flows_of_one_folder_are_those_saved_under_it() {
     library
         .record(&saved(there.path(), "b.md", "Theirs"))
         .unwrap();
+    let gone = saved(there.path(), "c.md", "Gone");
+    library.record(&gone).unwrap();
+    std::fs::remove_file(gone).unwrap();
 
     let names: Vec<String> = library
-        .flows_in(here.path())
+        .here_first(here.path())
         .into_iter()
         .map(|flow| flow.name)
         .collect();
 
-    assert_eq!(names, ["Mine"]);
+    assert_eq!(names, ["Mine", "Theirs"]);
 }
 
 /// A flow with one step that calls each of `calls`.

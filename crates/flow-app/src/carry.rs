@@ -235,14 +235,39 @@ fn answers(entries: &[Entry]) -> String {
 }
 
 /// How what is carried over begins.
-pub const CARRIED: &str = "This chat began with another model, which cannot hand its memory over, \
-so this is what happened in it. Go on from here: do not start over, and do not do again what is \
-done already. What was said in it about modes, permissions or read-only access no longer holds: go \
-by the mode named below.";
+pub const CARRIED: &str = "This chat began without you, and what was in it before cannot hand \
+its memory over, so this is what happened in it. Go on from here: do not start over, and do not \
+do again what is done already. What was said in it about modes, permissions or read-only access \
+no longer holds: go by the mode named below.";
 
 /// What a model that cannot see the chat is told before the message being sent, `now`.
 /// `None` when there is nothing to tell.
 pub fn carry_over(entries: &[Entry], now: &str) -> Option<String> {
+    told(entries, now).map(|told| format!("{CARRIED}\n\n{told}"))
+}
+
+/// What happened in the chat since the conversation `session` was last gone on with: what Noon
+/// did without a model. `None` when there is nothing to tell.
+pub fn meanwhile(entries: &[Entry], session: &str, now: &str) -> Option<String> {
+    let last = entries
+        .iter()
+        .rposition(|entry| matches!(entry, Entry::Kept { session: of, .. } if of == session))?;
+    let since = &entries[last + 1..];
+    // The message being sent, and what is done for it, is told with it.
+    let current = since
+        .iter()
+        .rposition(|entry| matches!(entry, Entry::Said { text } if text == now))?;
+    let since = &since[..current];
+    if answers(since).is_empty() {
+        return None;
+    }
+    let told = told(since, "")?;
+    Some(format!(
+        "Since your last answer, Noon did this in the chat without a model:\n\n{told}"
+    ))
+}
+
+fn told(entries: &[Entry], now: &str) -> Option<String> {
     // The message being sent is not news: whoever sends it adds it.
     let current = entries
         .iter()
@@ -312,7 +337,7 @@ pub fn carry_over(entries: &[Entry], now: &str) -> Option<String> {
             ends(&begun)
         ));
     }
-    (!parts.is_empty()).then(|| format!("{CARRIED}\n\n{}", parts.join("\n\n")))
+    (!parts.is_empty()).then(|| parts.join("\n\n"))
 }
 
 /// `text` said in fewer words by `model`, which changes nothing and keeps no session. `None`

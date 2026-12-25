@@ -1,6 +1,7 @@
 <!doctype html>
 <!-- Over the whole screen while Noon works in an app: light along the sides, and Noon's own
-     cursor. It takes no clicks. See src-tauri/src/overlay.rs. -->
+     cursor. Or marks at what the person uses, while Noon shows them how. It takes no clicks. See
+     src-tauri/src/overlay.rs. -->
 <html lang="en" data-on="false">
   <head>
     <meta charset="UTF-8" />
@@ -54,7 +55,7 @@
         opacity: 1;
         transition:
           opacity 200ms ease,
-          transform 620ms cubic-bezier(0.3, 0.7, 0.2, 1);
+          transform 180ms cubic-bezier(0.3, 0.7, 0.2, 1);
       }
       #cursor svg {
         display: block;
@@ -84,10 +85,10 @@
       }
       /* Two names, so that one press after another starts it again. */
       [data-press="0"] #ring {
-        animation: press-a 480ms ease-out 600ms;
+        animation: press-a 480ms ease-out 160ms;
       }
       [data-press="1"] #ring {
-        animation: press-b 480ms ease-out 600ms;
+        animation: press-b 480ms ease-out 160ms;
       }
       @keyframes press-a {
         from {
@@ -99,6 +100,71 @@
         from {
           opacity: 0.9;
           transform: scale(0.25);
+        }
+      }
+      #marks > * {
+        position: fixed;
+        box-sizing: border-box;
+        animation: come 240ms ease-out;
+      }
+      /* White on both sides, so that it is seen on any app. */
+      .box,
+      .circle {
+        border: 3px solid #fe3494;
+        border-radius: 9px;
+        box-shadow:
+          0 0 0 2px #fff,
+          inset 0 0 0 2px #fff;
+      }
+      .circle {
+        border-radius: 50%;
+      }
+      .line {
+        height: 3px;
+        margin-top: -1.5px;
+        transform-origin: 0 50%;
+        background: #fe3494;
+        box-shadow: 0 0 0 1.5px #fff;
+      }
+      .line.points::after {
+        content: "";
+        position: absolute;
+        top: -8px;
+        right: -2px;
+        width: 18px;
+        height: 19px;
+        background: #fe3494;
+        clip-path: polygon(0 0, 100% 50%, 0 100%);
+      }
+      .label {
+        max-width: 280px;
+        padding: 7px 12px 8px;
+        border-radius: 10px;
+        background: #25262b;
+        color: #f2f1f4;
+        font: 600 calc(14px * var(--larger, 1)) / 1.35 system-ui, sans-serif;
+        box-shadow:
+          0 0 0 1.5px #fff,
+          0 3px 12px rgb(0 0 0 / 0.4);
+      }
+      .label b {
+        display: inline-block;
+        min-width: 1.45em;
+        margin-right: 8px;
+        border-radius: 1em;
+        background: #9bea52;
+        color: #25262b;
+        text-align: center;
+      }
+      .label b:empty {
+        display: none;
+      }
+      [data-text="large"] {
+        --larger: 1.15;
+      }
+      @keyframes come {
+        from {
+          opacity: 0;
         }
       }
       [data-motion="reduced"] * {
@@ -131,6 +197,7 @@
       </svg>
       <span>Noon</span>
     </div>
+    <div id="marks"></div>
     <script src="overlay.js"></script>
   </body>
 </html>

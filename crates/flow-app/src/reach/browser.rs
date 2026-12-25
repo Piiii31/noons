@@ -3,13 +3,13 @@
 
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use flow_agent::mcp::{picture_of, Pool};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use super::Hit;
+use super::{act, Hit, MOMENT};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -57,10 +57,15 @@ impl Way {
                 .chain(shared)
                 .map(|at| format!("MAP {at} ~NOTFOUND")),
         );
-        json!({ "browser": {
-            "contextOptions": { "acceptDownloads": false },
-            "launchOptions": { "args": [format!("--host-resolver-rules={}", rules.join(", "))] },
-        } })
+        json!({
+            "browser": {
+                "contextOptions": { "acceptDownloads": false },
+                "launchOptions": { "args": [format!("--host-resolver-rules={}", rules.join(", "))] },
+            },
+            // How long it waits after all it does, besides for what that fetches. Noon itself looks
+            // until a page is still, and half a second each time adds up.
+            "timeouts": { "settle": 100 },
+        })
     }
 }
 
@@ -73,7 +78,6 @@ pub(super) struct Look {
     pub said: String,
     /// What stands in the boxes for passwords, cards and codes.
     pub hidden: Vec<String>,
-    pub links: Vec<String>,
     /// What it asks in a window of its own, which has to be answered first.
     pub message: Option<String>,
 }
@@ -87,6 +91,8 @@ pub struct Browser {
     at: Mutex<String>,
     /// What pages told in a window of their own, since it was asked for last.
     told: Mutex<Vec<String>>,
+    /// The page whose boxes were looked at last, what they hold, and what of it is shown to nobody.
+    boxes: Mutex<(String, Vec<String>, Vec<String>)>,
     // What a page makes the browser save lands here, and goes with it.
     _folder: tempfile::TempDir,
 }
@@ -97,6 +103,8 @@ pub struct Page {
     pub url: String,
     pub title: String,
     pub status: Option<u16>,
+    /// The day it was written or changed last, where that is known.
+    pub date: String,
     pub text: String,
     /// The words and the address of each link.
     pub links: Vec<(String, String)>,
@@ -108,15 +116,24 @@ pub const INWARD: &str = "it leads to an address on this computer or its network
 const TIME: Duration = Duration::from_secs(45);
 /// A page with less text than this has not shown what it holds.
 pub const THIN: usize = 200;
+/// Such a page gets this long to fetch the rest.
+const FILLS: Duration = Duration::from_secs(3);
 const SERVER: &str = "browser";
 
 /// Gives the page's words and links. The part that holds the content, where the page names it.
 const READ: &str = r#"(() => {
   const all = document.body;
   if (!all) return "{}";
-  const words = (n) => n.innerText || n.textContent || "";
-  const main = document.querySelector("main, [role=main], article");
-  const root = main && words(main).trim().length > 400 ? main : all;
+  const words = (n) => {
+    if (n.innerText) return n.innerText;
+    // What it holds and does not show, without its scripts: a page of nothing else is none.
+    const copy = n.cloneNode(true);
+    for (const one of copy.querySelectorAll("script, style, noscript, template")) one.remove();
+    return copy.textContent || "";
+  };
+  // Of several articles none is the page.
+  const main = ["main, [role=main]", "article"].map((part) => document.querySelectorAll(part)).find((part) => part.length === 1);
+  const root = main && words(main[0]).trim().length > 400 ? main[0] : all;
   const seen = new Set();
   const links = [];
   for (const a of root.querySelectorAll("a[href]")) {
@@ -128,12 +145,57 @@ const READ: &str = r#"(() => {
   return JSON.stringify({ title: document.title, text: words(root).slice(0, 400000), links });
 })()"#;
 
-/// What is not shown to a model, and the whole address of each link.
+/// What is not shown to a model, and of which page that is.
 const SEEN: &str = r#"() => JSON.stringify({
+  at: location.href,
   hidden: [...document.querySelectorAll('input[type=password], input[autocomplete^="cc-"], input[autocomplete="one-time-code"]')]
     .map((box) => box.value).filter(Boolean),
-  links: [...document.links].map((a) => a.href).filter((to) => /^https?:/.test(to)).slice(0, 500),
 })"#;
+
+/// Goes down the window and the largest thing in it that scrolls, less than a screen at a time, for
+/// `long` thousandths of a second or until nothing has moved for `quiet`. Where a page takes away
+/// what is out of sight it stops at once, so that nothing is missed.
+// shortcut: what scrolls inside a frame or a part of its own stays, look in there when a site needs it.
+const DOWN: &str = r#"async (long, quiet) => {
+  const size = (one) => one.clientWidth * one.clientHeight;
+  const rolls = (one) => one.scrollHeight - one.clientHeight > 40 && /auto|scroll|overlay/.test(getComputedStyle(one).overflowY);
+  const inner = [...document.querySelectorAll("body *")].filter(rolls).sort((a, b) => size(b) - size(a))[0];
+  const all = [document.scrollingElement, inner].filter(Boolean);
+  const goes = (part) => all.map((one) => {
+    const at = one.scrollTop;
+    one.scrollBy({ top: one.clientHeight * part, behavior: "instant" });
+    return one.scrollTop - at > 1;
+  }).includes(true);
+  const rest = () => new Promise((on) => setTimeout(on, 100));
+  let gone = false;
+  const watch = new MutationObserver((told) => {
+    const words = (one) => one.nodeType === 1 && one.textContent.trim();
+    // A clock changes a word or two, a list that uses its rows again many.
+    const turned = told.filter((one) => one.type === "characterData" || [...one.removedNodes].some((old) => old.nodeType === 3));
+    gone ||= turned.length > 2 || told.some((one) => [...one.removedNodes].some(words));
+  });
+  watch.observe(document, { childList: true, subtree: true, characterData: true });
+  const began = performance.now();
+  let [last, moved, end, still] = [began, false, false, 0];
+  while (!gone && !end) {
+    const now = performance.now();
+    if (goes(0.8)) {
+      [last, moved, still] = [now, true, 0];
+      if (now - began > long) break;
+    } else if (now - last > quiet) end = true;
+    else if (++still % 5 === 0) {
+      // Some lists miss that one is at their end, until one comes there again.
+      goes(-0.5);
+      await rest();
+      goes(0.5);
+      await rest();
+      gone = false;
+    }
+    await rest();
+  }
+  watch.disconnect();
+  return (moved ? "moved " : "") + (end ? "end" : "");
+}"#;
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
@@ -183,6 +245,7 @@ impl Browser {
             pool,
             at: Mutex::default(),
             told: Mutex::default(),
+            boxes: Mutex::default(),
             _folder: folder,
         })
     }
@@ -256,6 +319,50 @@ impl Browser {
         serde_json::from_str(value).map_err(|_| UNREAD.into())
     }
 
+    /// Goes down the page, as `DOWN` says. Whether it moved, and whether it is at its end.
+    pub(super) async fn down(&self, long: u32, quiet: u32) -> Result<(bool, bool), String> {
+        let went = format!("() => ({DOWN})({long}, {quiet})");
+        let went = self.asked(&went, None).await?;
+        Ok((went.contains("moved"), went.contains("end")))
+    }
+
+    /// What nobody may be shown of what stands in the boxes of this page. The page is asked only
+    /// when they hold something else than before: each time costs half a second.
+    async fn hidden(&self, url: &str, said: &str) -> Vec<String> {
+        #[derive(Deserialize)]
+        struct Seen {
+            at: String,
+            hidden: Vec<String>,
+        }
+        let held = act::held(said);
+        if held.is_empty() {
+            return held;
+        }
+        let known = || self.boxes.lock().unwrap_or_else(|e| e.into_inner());
+        let (at, before, hidden) = known().clone();
+        if at == url && before == held {
+            return hidden;
+        }
+        let seen = self.asked(SEEN, None).await.unwrap_or_default();
+        match serde_json::from_str::<Seen>(&seen) {
+            Ok(seen) if seen.at == url => {
+                *known() = (url.into(), held, seen.hidden.clone());
+                seen.hidden
+            }
+            // It could not say, or it is another page by now: nobody is shown any of it.
+            _ => held,
+        }
+    }
+
+    /// Whether a page told something in a window of its own.
+    pub(super) fn tells(&self) -> bool {
+        !self
+            .told
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
+    }
+
     pub(super) fn told(&self) -> Vec<String> {
         std::mem::take(&mut *self.told.lock().unwrap_or_else(|e| e.into_inner()))
     }
@@ -278,12 +385,6 @@ impl Browser {
     }
 
     pub(super) async fn look(&self) -> Result<Look, String> {
-        #[derive(Default, Deserialize)]
-        #[serde(default)]
-        struct Seen {
-            hidden: Vec<String>,
-            links: Vec<String>,
-        }
         let (said, message) = self
             .turn("browser_tabs", json!({ "action": "list" }))
             .await?;
@@ -303,16 +404,15 @@ impl Browser {
             let select = json!({ "action": "select", "index": at });
             self.turn("browser_tabs", select).await?;
         }
-        let seen = self.asked(SEEN, None).await.unwrap_or_default();
-        let Seen { hidden, links } = serde_json::from_str(&seen).unwrap_or_default();
         let (said, message) = self.turn("browser_snapshot", json!({})).await?;
         let shown = said.split_once("```yaml\n").map_or("", |(_, rest)| rest);
+        let shown = shown.split("\n```").next().unwrap_or_default();
+        let url = line(&said, "- Page URL: ").unwrap_or_default();
         Ok(Look {
-            url: line(&said, "- Page URL: ").unwrap_or_default(),
+            hidden: self.hidden(&url, shown).await,
+            url,
             title: line(&said, "- Page Title: ").unwrap_or_default(),
-            said: shown.split("\n```").next().unwrap_or_default().into(),
-            hidden,
-            links,
+            said: shown.into(),
             message,
         })
     }
@@ -380,13 +480,27 @@ impl Browser {
             s.split(|c: char| !c.is_ascii_digit())
                 .find_map(|n| n.parse().ok())
         });
-        let mut read = self.read_playwright().await?;
-        if read.text.trim().len() < THIN {
-            // It does not wait for what a page fetches after it has loaded.
-            tokio::time::sleep(Duration::from_secs(3)).await;
-            read = self.read_playwright().await?;
+        let (began, mut read) = (Instant::now(), self.read_playwright().await?);
+        // It does not wait for what a page fetches after it has loaded.
+        while read.text.trim().len() < THIN && began.elapsed() < FILLS {
+            let fetches = self.fetches().await;
+            tokio::time::sleep(MOMENT).await;
+            let before = std::mem::replace(&mut read, self.read_playwright().await?);
+            if !fetches && before.text == read.text {
+                break;
+            }
         }
         Ok(page(url, status, read))
+    }
+
+    /// Whether the page waits for an answer to something it has asked for.
+    pub(super) async fn fetches(&self) -> bool {
+        let asked = self.turn("browser_network_requests", json!({})).await;
+        // "2. [GET] https://a.example/data", and once it is there also " => [200] OK"
+        let waits = |line: &str| {
+            line.contains(". [") && !line.contains(" => ") && !line.contains("] blob:")
+        };
+        asked.is_ok_and(|(said, _)| said.lines().any(waits))
     }
 
     async fn read_playwright(&self) -> Result<Read, String> {
@@ -436,10 +550,19 @@ impl Browser {
 
 /// The line of an answer that says why it did not work.
 fn why(said: &str) -> String {
+    for (sign, means) in [
+        ("intercepts pointer events", "This was not done: something else on the page lies over it, such as a question about cookies. Answer or close that first"),
+        ("element is not enabled", "This was not done: it is greyed out now, so the page wants something else first"),
+    ] {
+        if said.contains(sign) {
+            return means.into();
+        }
+    }
     let line = said
         .lines()
         .find(|l| l.trim_start_matches('#').trim() != "Error");
     let line = line.unwrap_or_default().trim_start_matches("Error: ");
+    let line = line.rsplit_once(".callTool: ").map_or(line, |(_, why)| why);
     line.chars().take(300).collect()
 }
 
@@ -473,6 +596,7 @@ fn page(url: String, status: Option<u16>, read: Read) -> Page {
         url,
         title: title.chars().take(200).collect(),
         status,
+        date: String::new(),
         text: tidy(&read.text),
         links: read.links,
     }
@@ -539,12 +663,26 @@ mod tests {
     }
 
     #[test]
+    fn a_press_that_did_not_work_says_what_is_in_the_way() {
+        let late = "### Error\nTimeoutError: browserBackend.callTool: Timeout 5000ms exceeded.\nCall log:\n\u{1b}[2m  - waiting for locator('aria-ref=e2')\u{1b}[22m";
+        let over = format!("{late}\n      - <div id=\"over\">…</div> intercepts pointer events");
+        assert!(why(&over).contains("lies over it"), "{}", why(&over));
+        let grey = format!("{late}\n      - element is not enabled");
+        assert!(why(&grey).contains("greyed out"), "{}", why(&grey));
+        // Nobody needs the name of a part of the driver.
+        assert!(why(late).starts_with("Timeout 5000ms"), "{}", why(late));
+        assert_eq!(why("### Error\nError: no such page"), "no such page");
+    }
+
+    #[test]
     fn a_browser_reaches_inside_only_where_it_was_let() {
         let way = Way {
             own: vec!["localhost:3000".into()],
             profile: None,
         };
         let settings = way.settings();
+        // Else each question to a page takes half a second.
+        assert_eq!(settings["timeouts"]["settle"], 100);
         let rules = settings["browser"]["launchOptions"]["args"][0]
             .as_str()
             .unwrap();

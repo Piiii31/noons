@@ -4,9 +4,10 @@
 //! A key lives in the system keychain, like a connector's, and goes no further
 //! than the engine: no function here hands one to the window.
 
-use std::net::ToSocketAddrs;
+use std::net::{TcpStream, ToSocketAddrs};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
+use std::time::Duration;
 
 use flow_agent::probe;
 pub use flow_agent::probe::{ModelInfo, Tested, ToolSkill};
@@ -475,15 +476,30 @@ pub fn with_local_models(
     mut notes: Vec<ProviderNote>,
     settings: &Settings,
     chat_model: Option<&str>,
-    running: impl Fn(Provider) -> Option<Vec<String>>,
+    running: impl Fn(Provider) -> Option<Vec<String>> + Sync,
 ) -> Vec<ProviderNote> {
     let used = [chat_model, settings.default_model.as_deref()];
-    for provider in Provider::ALL.into_iter().filter(|p| p.is_local()) {
+    let known = |provider: Provider| {
+        let mut known = notes.iter().filter(|note| !note.models.is_empty());
+        known.any(|note| note.id == provider.id())
+    };
+    let mut local = Provider::ALL.to_vec();
+    local.retain(|provider| provider.is_local() && !known(*provider));
+    // Side by side: one that is not there takes a while to show it.
+    let running = &running;
+    let offers = std::thread::scope(|all| {
+        let ask = |provider| (provider, all.spawn(move || running(provider)));
+        let asked: Vec<_> = local.into_iter().map(ask).collect();
+        let told = |(provider, asked): (Provider, std::thread::ScopedJoinHandle<_>)| {
+            (provider, asked.join().ok().flatten().unwrap_or_default())
+        };
+        asked
+            .into_iter()
+            .map(told)
+            .collect::<Vec<(_, Vec<String>)>>()
+    });
+    for (provider, mut models) in offers {
         let at = notes.iter().position(|note| note.id == provider.id());
-        if at.is_some_and(|at| !notes[at].models.is_empty()) {
-            continue;
-        }
-        let mut models = running(provider).unwrap_or_default();
         models.truncate(MODELS_IN_A_PLAN);
         for name in used.into_iter().flatten() {
             let target = split_model(Some(name));
@@ -536,10 +552,16 @@ fn listening(address: &str) -> bool {
         Some((_, port)) if port.parse::<u16>().is_ok() => host.to_string(),
         _ => format!("{host}:80"),
     };
-    let wait = std::time::Duration::from_millis(300);
-    with_port.to_socket_addrs().is_ok_and(|mut found| {
-        found.any(|one| std::net::TcpStream::connect_timeout(&one, wait).is_ok())
-    })
+    let (tell, told) = mpsc::channel();
+    // Side by side: `localhost` is two addresses, and most servers are at one of them only.
+    for one in with_port.to_socket_addrs().into_iter().flatten() {
+        // Windows takes two seconds to say that nothing listens here. What does answers at once.
+        let wait = Duration::from_millis(if one.ip().is_loopback() { 100 } else { 300 });
+        let tell = tell.clone();
+        std::thread::spawn(move || tell.send(TcpStream::connect_timeout(&one, wait).is_ok()));
+    }
+    drop(tell);
+    told.into_iter().any(|here| here)
 }
 
 /// [`statuses`] with the real keychain and environment.

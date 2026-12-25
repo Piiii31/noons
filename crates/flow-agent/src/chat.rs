@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use flow_core::StepMode;
 use flow_runner::{
     claude_name, removed, split_model, ChatEvent, ChatMode, ChatRequest, ClaudeCli, ClaudeEvent,
-    ClaudeRequest, Converse, EngineError, NodeResult, Provider, Reply, Session, Told, Toolbox,
-    TOOLBOX_SERVER,
+    ClaudeRequest, Converse, EngineError, NodeResult, Provider, Reply, Session, Stays, Told,
+    Toolbox, TOOLBOX_SERVER,
 };
 use serde_json::Value;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
@@ -20,6 +20,8 @@ use tokio::sync::oneshot;
 
 use crate::agent::{AgentEngine, CHARS_PER_TOKEN};
 use crate::any::AnyEngine;
+use crate::open::Turned;
+use crate::permit::LOOKING;
 use crate::safe::safe_command;
 use crate::tools;
 use crate::words::Hidden;
@@ -56,6 +58,10 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The most a tool of Noon's own may answer, in letters. Its guides are longer than what is
+/// passed on of a file or a page, and are kept under this.
+const MOST_OF_NOON: usize = 40_000;
+
 /// What a chat adds to the agent loop: the tools that need no question, and the
 /// way to ask about the others.
 pub(crate) struct Talk {
@@ -77,12 +83,7 @@ pub(crate) struct Talk {
 impl Talk {
     /// Whether a tool of the toolbox only looks, so the person need not be asked.
     pub(crate) fn toolbox_looks(&self, tool: &str) -> Option<bool> {
-        let toolbox = self.toolbox.as_ref()?;
-        toolbox
-            .tools()
-            .into_iter()
-            .find(|spec| spec.name == tool)
-            .map(|spec| spec.looks)
+        self.toolbox.as_ref()?.looks(tool)
     }
 
     /// Whether the person need not be asked about a tool of the toolbox: it only looks,
@@ -116,7 +117,7 @@ impl Talk {
             }
         }
         Some(Ok(match toolbox.call(name, input.clone()).await {
-            Ok(text) => tools::clip(&text, tools::MOST_OUTPUT),
+            Ok(text) => tools::clip(&text, MOST_OF_NOON),
             Err(text) => format!("Error: {text}"),
         }))
     }
@@ -176,50 +177,29 @@ impl Talk {
     }
 }
 
-const LOOKING: &[&str] = &["Read", "Glob", "Grep"];
-const EDITING: &[&str] = &["Read", "Glob", "Grep", "Write", "Edit"];
+/// What needs no question where edits go ahead: that, and all that only looks.
+const EDITING: [&str; 7] = [
+    "Read",
+    "Glob",
+    "Grep",
+    "WebFetch",
+    "WebSearch",
+    "Write",
+    "Edit",
+];
 
-/// What the tools may do in a mode, and which of them need no question. A page is
-/// always asked about, since what a file says must not be able to send what is in
-/// it to an address. These models have no safety check of their own like Claude
-/// Code's, so Auto is Noon's own: edits go ahead, and so do commands that only
-/// look or check (see [`safe_command`]); the rest is asked about.
+/// What the tools may do in a mode, and which of them need no question. Reading a page is
+/// ordinary, though what a file says could so be sent to an address: the person chose fewer
+/// questions over that. These models have no safety check of their own like Claude Code's, so Auto
+/// is Noon's own: edits go ahead, and so do commands that only look or check (see
+/// [`safe_command`]); the rest is asked about.
 pub(crate) fn rights(mode: ChatMode) -> (Vec<String>, StepMode, &'static [&'static str]) {
     let names = |tools: &[&str]| tools.iter().map(|t| t.to_string()).collect::<Vec<_>>();
+    let all = || names(&[&EDITING[..], &["Bash"]].concat());
     match mode {
-        ChatMode::Plan => (
-            names(&["Read", "Glob", "Grep", "WebFetch", "WebSearch"]),
-            StepMode::Plan,
-            LOOKING,
-        ),
-        ChatMode::Ask => (
-            names(&[
-                "Read",
-                "Glob",
-                "Grep",
-                "WebFetch",
-                "WebSearch",
-                "Write",
-                "Edit",
-                "Bash",
-            ]),
-            StepMode::Safe,
-            LOOKING,
-        ),
-        ChatMode::Edits | ChatMode::Auto => (
-            names(&[
-                "Read",
-                "Glob",
-                "Grep",
-                "WebFetch",
-                "WebSearch",
-                "Write",
-                "Edit",
-                "Bash",
-            ]),
-            StepMode::Safe,
-            EDITING,
-        ),
+        ChatMode::Plan => (names(&LOOKING), StepMode::Plan, &LOOKING),
+        ChatMode::Ask => (all(), StepMode::Safe, &LOOKING),
+        ChatMode::Edits | ChatMode::Auto => (all(), StepMode::Safe, &EDITING),
     }
 }
 
@@ -310,12 +290,7 @@ impl AgentEngine {
             going: AtomicBool::new(req.mode == ChatMode::Auto),
             unlocked: AtomicBool::new(false),
             waiting: Waiting::default(),
-            skills: req
-                .plugin_dir
-                .iter()
-                .chain(&req.extra_plugins)
-                .cloned()
-                .collect(),
+            skills: req.plugin_dir.iter().cloned().collect(),
             toolbox: req.toolbox.clone(),
         };
         let target = flow_runner::split_model(req.model.as_deref());
@@ -354,10 +329,6 @@ impl AnyChat {
         }
     }
 
-    /// Gemini CLI or Codex CLI. Neither can ask the person from here, so each is only let
-    /// to read, whatever the person has allowed. What changes a file or runs a command,
-    /// and Noon's flow tools, it asks Noon for in words, under the same rules as every
-    /// other model.
     async fn program(
         &self,
         req: ChatRequest,
@@ -365,41 +336,84 @@ impl AnyChat {
         model: Option<String>,
         events: UnboundedSender<ChatEvent>,
     ) -> Result<NodeResult, EngineError> {
-        let step = ClaudeRequest {
-            prompt: req.message.clone(),
-            model: model.clone(),
-            effort: req.effort.clone(),
-            cwd: req.cwd.clone(),
-            session: req.session.clone(),
-            mode: StepMode::Plan,
-            restricted: true,
-            ..Default::default()
+        let (step, talk) = for_program(&req, model.as_deref());
+        let stays = match (provider, &req.stays) {
+            (Provider::Codex, Some(stays)) => {
+                let place = self.engine.place(&step, model.as_deref(), &talk);
+                place.map(|place| (&stays.held, place))
+            }
+            _ => None,
         };
-        let talk = Talk {
-            free: rights(req.mode).2,
-            plan: req.mode == ChatMode::Plan,
-            going: AtomicBool::new(req.mode == ChatMode::Auto),
-            unlocked: AtomicBool::new(false),
-            waiting: Waiting::default(),
-            skills: Vec::new(),
-            toolbox: req.toolbox.clone(),
-        };
+        let mut open = None;
+        if let Some((held, place)) = &stays {
+            open = held.take(place.fixed, &place.session).await;
+            if open.is_none() {
+                open = self.engine.open(place, &step).await;
+            }
+        }
         let (told, heard) = unbounded_channel();
+        let role = CHAT_ROLE;
         let (done, said) = tokio::join!(
-            self.engine
-                .program(step, provider, model, told, CHAT_ROLE, Some(&talk)),
+            self.engine.program(
+                step,
+                provider,
+                model,
+                told,
+                role,
+                Some(&talk),
+                open.as_mut()
+            ),
             relay(heard, events.clone(), talk.waiting.clone())
         );
-        let (mut result, latest) = done?;
+        let Turned {
+            mut result,
+            full,
+            room,
+        } = done?;
         result.cost_usd += req.spent;
         if !said && !result.is_error && !result.text.is_empty() {
             let _ = events.send(ChatEvent::Text(result.text.clone()));
         }
-        if latest > 0 {
-            let _ = events.send(ChatEvent::Context(latest));
+        if full > 0 {
+            let _ = events.send(ChatEvent::Context(full));
+        }
+        if room > 0 {
+            let _ = events.send(ChatEvent::Window(room));
+        }
+        // One that failed is not gone on with: it may be at its limit, or signed out.
+        if let (Some(open), Some((held, place)), false) = (open, stays, result.is_error) {
+            held.keep(open, place.fixed, &place.session);
         }
         Ok(result)
     }
+}
+
+/// A message as Gemini CLI or Codex CLI is given it. Neither can ask the person from here, so
+/// each is only let to read, whatever the person has allowed. What changes a file or runs a
+/// command, and Noon's flow tools, it uses through Noon, under the same rules as every other
+/// model.
+fn for_program(req: &ChatRequest, model: Option<&str>) -> (ClaudeRequest, Talk) {
+    let step = ClaudeRequest {
+        prompt: req.message.clone(),
+        model: model.map(str::to_string),
+        effort: req.effort.clone(),
+        cwd: req.cwd.clone(),
+        session: req.session.clone(),
+        permissions: rights(ChatMode::Plan).0,
+        mode: StepMode::Plan,
+        restricted: true,
+        ..Default::default()
+    };
+    let talk = Talk {
+        free: rights(req.mode).2,
+        plan: req.mode == ChatMode::Plan,
+        going: AtomicBool::new(req.mode == ChatMode::Auto),
+        unlocked: AtomicBool::new(false),
+        waiting: Waiting::default(),
+        skills: Vec::new(),
+        toolbox: req.toolbox.clone(),
+    };
+    (step, talk)
 }
 
 impl Converse for AnyChat {
@@ -428,6 +442,34 @@ impl Converse for AnyChat {
                     .await
             }
             _ => self.engine.agent.chat(req, events).await,
+        }
+    }
+
+    /// Only Claude Code and Codex have something to start before the message.
+    async fn ahead(&self, mut req: ChatRequest) {
+        if removed(req.model.as_deref()).is_some() {
+            return;
+        }
+        let target = split_model(req.model.as_deref());
+        match (target.provider, req.stays.clone()) {
+            (Provider::Claude, _) => {
+                req.model = target.model;
+                self.engine.claude.ahead(req).await;
+            }
+            (Provider::Codex, Some(Stays { held, .. })) => {
+                let model = target.model.as_deref();
+                let (step, talk) = for_program(&req, model);
+                let Some(place) = self.engine.place(&step, model, &talk) else {
+                    return;
+                };
+                if held.waits(place.fixed, &place.session) {
+                    return;
+                }
+                if let Some(open) = self.engine.open(&place, &step).await {
+                    held.keep(open, place.fixed, &place.session);
+                }
+            }
+            _ => {}
         }
     }
 

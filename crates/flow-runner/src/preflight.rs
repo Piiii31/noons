@@ -475,6 +475,12 @@ fn inspect_graph(graph: &Graph, needs: &mut Needs) -> Result<(), PreflightError>
                     needs.tools.push((node.id.clone(), tool.clone()));
                 }
             }
+            NodeKind::Do(job) => {
+                if let Some(on_fail) = &job.on_fail {
+                    model(&on_fail.model)?;
+                    needs.backup |= on_fail.flow.is_some();
+                }
+            }
             NodeKind::Split(s) => {
                 model(&s.model)?;
                 effort(&s.effort)?;

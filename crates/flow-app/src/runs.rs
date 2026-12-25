@@ -15,8 +15,8 @@ use serde::Serialize;
 use tokio::sync::oneshot;
 use tokio::task::AbortHandle;
 
+use crate::bridged;
 use crate::conductor::result_of;
-use crate::conductor_http::bridged;
 use crate::connectors::Keychain;
 use crate::history::{History, NewRun, RunRecord, RunStatus, Trigger};
 use crate::library::Library;
@@ -86,6 +86,9 @@ pub struct StartRun {
     pub workdir: PathBuf,
     pub inputs: BTreeMap<String, String>,
     pub auto_approve: bool,
+    /// What a step must ask about reaches the person all the same: a chat shows it on the
+    /// flow's card. Without this, everything approved beforehand counts as a no to it.
+    pub asks: bool,
     pub user_settings: bool,
     /// The file the flow was opened from or saved to.
     pub source: Option<String>,
@@ -259,11 +262,11 @@ impl Runs {
         if let Some(previous) = &earlier {
             reach::carry_over(data, &previous.id, &id);
         }
-        // With everything approved beforehand nobody expects a question, so it counts as a no.
-        let person = (!run.auto_approve).then(|| self.ask_through(id.clone()));
-        options = with_reach(data, &flow, &id, person.clone(), options);
-        if person.is_some() {
-            options.approve = person;
+        let person = self.ask_through(id.clone());
+        let asked = (run.asks || !run.auto_approve).then(|| person.clone());
+        options = with_reach(data, &flow, &id, asked, options);
+        if !run.auto_approve {
+            options.approve = Some(person);
         }
         let asked = self.limit_through(id.clone());
         options.on_limit = Some(match &self.others {
@@ -459,7 +462,8 @@ impl Runs {
                 active.waiting.insert(point.node.clone(), sender);
                 active.sink.clone()
             });
-            if let Some(sink) = sink {
+            let (run, node, question) = (run.clone(), point.node.clone(), point.question);
+            if let Some(sink) = &sink {
                 sink(Update::Checkpoint {
                     run: run.clone(),
                     node: point.node,
@@ -470,8 +474,16 @@ impl Runs {
                     question: point.question,
                 });
             }
-            // A dropped sender, as when the run is stopped, is a rejection.
-            async move { receiver.await.ok().flatten() }
+            async move {
+                // A dropped sender, as when the run is stopped, is a rejection.
+                let answer = receiver.await.ok()?;
+                // By itself a step says so only with its next action, which can take a while.
+                if let Some(sink) = sink.filter(|_| question || answer.is_some()) {
+                    let event = RunEvent::Resumed { node };
+                    sink(Update::Event { run, event });
+                }
+                answer
+            }
         })
     }
 
@@ -537,5 +549,46 @@ impl Runs {
     fn lock(&self) -> MutexGuard<'_, HashMap<String, Active>> {
         // Nothing here can be left half done by a panic.
         self.active.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_step_is_said_to_go_on_as_soon_as_it_has_its_answer() {
+        for (question, answer, goes_on) in [
+            (true, Some("yes"), true),
+            // It goes on without what it asked for.
+            (true, None, true),
+            (false, Some("ok"), true),
+            // A no at a checkpoint is the end of it.
+            (false, None, false),
+        ] {
+            let heard = Arc::new(Mutex::new(Vec::new()));
+            let hears = heard.clone();
+            let active = Active {
+                sink: Arc::new(move |update| hears.lock().unwrap().push(update)),
+                abort: None,
+                waiting: HashMap::new(),
+                limits: HashMap::new(),
+            };
+            let runs = Runs::default();
+            runs.lock().insert("r".into(), active);
+            let asked = runs.ask_through("r".into()).ask(Checkpoint {
+                node: "a".into(),
+                message: String::new(),
+                input: String::new(),
+                plan: false,
+                reconciliation: false,
+                question,
+            });
+            assert!(runs.answer("r", "a", answer.map(String::from)));
+            assert_eq!(asked.await.as_deref(), answer);
+            let last = heard.lock().unwrap().pop();
+            let resumed = matches!(&last, Some(Update::Event { event: RunEvent::Resumed { node }, .. }) if node == "a");
+            assert_eq!(resumed, goes_on, "{question} {answer:?}: {last:?}");
+        }
     }
 }

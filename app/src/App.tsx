@@ -2,19 +2,18 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Group, Panel, Separator } from "react-resizable-panels";
-import { api, type AccountView, type Favorite, type InstallKind, type ProviderAccountsView, type ProviderStatus, type BuiltFile, type Found, type PackFrom, type ReachState } from "./api";
+import { api, type AccountView, type Draft, type Favorite, type InstallKind, type ProviderAccountsView, type ProviderStatus, type BuiltFile, type Found, type PackFrom, type ReachState } from "./api";
 import type { Shown } from "./canvas/Toolbar";
 import { FIT } from "./canvas/view";
 import { addConnector } from "./flow/connectors";
 import { asksClaude, flowUses } from "./flow/cards";
 import { modelName } from "./flow/models";
-import { nameIn } from "./flow/modelSearch";
 import { providerOf } from "./flow/providers";
 import { standInModel } from "./flow/standIn";
 import { connectorProblems, withConnector } from "./flow/connectorStatus";
 import { toolProblems } from "./flow/tools";
 import { serverSummary } from "./flow/developer";
-import { ago, fileName } from "./flow/form";
+import { fileName } from "./flow/form";
 import { jobDescription, type N8nJob, type N8nNeed, type N8nReading } from "./flow/n8n";
 import { meetNeed, needsLeft } from "./flow/needs";
 import { looksLikeFlow, looksLikeN8n } from "./flow/paste";
@@ -53,11 +52,9 @@ import {
   CircleAlert,
   ClipboardPaste,
   Copy,
-  Cpu,
   Download,
   FilePlus,
   FolderOpen,
-  History as HistoryIcon,
   Merge as MergeIcon,
   Plug,
   Save,
@@ -120,10 +117,14 @@ import { useTools } from "./useTools";
 import { useDocument } from "./useDocument";
 import { diffFlows } from "./flow/diff";
 import type { CanvasHand } from "./ui/agent/AgentPanel";
+import { ModelMenu } from "./ui/agent/ModelMenu";
+import { MyMouse } from "./ui/agent/ThisComputer";
+import { Voice } from "./ui/agent/VoiceDialog";
+import { useVoice } from "./useVoice";
 import { useNarrow } from "./useNarrow";
 import { tellHidden, useCard, useChatNotice, useDoneNotice } from "./useDoneNotice";
 import { FolderMenu, TopBar } from "./ui/TopBar";
-import { useRecovery } from "./useRecovery";
+import { useDrafts } from "./useDrafts";
 import { lastAsk, sameFlow, skillRequest, type SkillNeed } from "./flow/agent";
 import { alreadyHere, attachSkill, stepSkills, type Suggestion } from "./flow/skills";
 import { SkillReview } from "./ui/SkillReview";
@@ -173,7 +174,7 @@ import { useLaunchScreen } from "./splash";
 import { withFolder } from "./flow/settings";
 
 /** Where a message is written. */
-const BOX = ".agent-box textarea";
+const BOX = ".agent-composer textarea";
 
 /** Where the folder was kept before there was a settings file. */
 const OLD_FOLDER = "flowagent.folder";
@@ -214,8 +215,10 @@ type Ask =
   | { kind: "allow"; preset: Preset; spot?: Spot }
   /** Step cards a flow brought that the person does not keep yet. */
   | { kind: "cards"; cards: [string, StepStyle][] }
-  | { kind: "paste" | "schedule" | "new" | "quit" | "check" }
-  /** The model of steps that have none of their own. */
+  | { kind: "paste" | "schedule" | "check" }
+  /** Quitting would lose the last change: it could not be kept. */
+  | { kind: "quit"; why: string }
+  /** Every model, to choose the one that builds a flow from its description. */
   | { kind: "model" }
   /** A flow about to be shared as one file. */
   | { kind: "pack"; from: PackFrom }
@@ -238,8 +241,9 @@ type Ask =
 
 export function App() {
   const doc = useDocument();
-  const { flow, change, replace: replaceDocument, startBlank } = doc;
-  const recovery = useRecovery(flow, doc.path, doc.dirty, say);
+  const { flow, change, replace: replaceDocument, startWith } = doc;
+  const unsaved = doc.dirty && flow.graph.nodes.length > 0;
+  const drafts = useDrafts({ id: doc.draft, flow, path: doc.path, unsaved }, doc.bringBack, say);
   const [loops, setLoops] = useState<Path>([]);
   const [selected, setSelected] = useState<string | null>(null);
   /** The pages gone through, for Back and Forward. */
@@ -367,7 +371,7 @@ export function App() {
     if (talk.options.model && providerOf(talk.options.model) === "claude") talk.change({ model: "" });
     showToast({
       kind: "info",
-      text: `Claude Code is not installed, so Noon now uses ${modelName(model)}. You can choose another in the chat, and at the top of the Playground.`,
+      text: `Claude Code is not installed, so Noon now uses ${modelName(model)}. You can choose another in the chat. The one for steps is under Run settings in the Playground.`,
     });
     // Looked at again when what is connected changes, not each time the chat does.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -397,8 +401,29 @@ export function App() {
     if (!(view === "canvas" && chatShown)) setView("home");
   });
   useCard();
+  const voice = useVoice({
+    settings,
+    change: updateSettings,
+    talk,
+    send: (text, front) => {
+      if (!folder) return false;
+      if (!(view === "canvas" && chatShown)) setView("home");
+      talk.send(text, folder, settings.defaultModel ?? "sonnet", undefined, front);
+      return true;
+    },
+  });
   /** Where steps work. Empty until the settings have been read. */
   const folder = loaded ? (settings.defaultFolder ?? fallback) : "";
+  // What will answer starts while the person still writes, so that it answers sooner.
+  const writing = talk.draft.trim() !== "" && !talk.chat.busy;
+  const signedIn = claude.status?.state === "ready";
+  const { options } = talk;
+  // Again when what it is started with changes, not with every word.
+  const startsWith = [options.model, options.effort, options.userSettings, options.browser, options.appsOff].join();
+  useEffect(() => {
+    if (writing && folder) talk.ahead(folder, settings.defaultModel ?? "sonnet", signedIn);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [writing, folder, signedIn, settings.defaultModel, startsWith, talk.chat.session]);
   const blankFlow = () => emptyFlow(settings.newFlowBudgetUsd);
   const workIn = (folder: string) => updateSettings(withFolder(settings, folder));
   /** Edits that refuse impossible requests say why. */
@@ -542,8 +567,8 @@ export function App() {
   }, [flow]);
 
   useEffect(() => {
-    if (loaded) startBlank(emptyFlow(settings.newFlowBudgetUsd));
-  }, [loaded, settings.newFlowBudgetUsd, startBlank]);
+    if (loaded) startWith(emptyFlow(settings.newFlowBudgetUsd));
+  }, [loaded, settings.newFlowBudgetUsd, startWith]);
 
   useEffect(() => {
     if (!folder) return;
@@ -558,30 +583,38 @@ export function App() {
     return () => clearTimeout(timer);
   }, [flow, folder, empty, installs]);
 
-  // Quitting must not lose a flow without asking. Closing the window only hides it.
-  useEffect(() => void api.unsaved(doc.dirty).catch(say), [doc.dirty]);
+  const { flush } = drafts;
   useEffect(() => {
-    const listening = [api.onQuit(() => setAsk({ kind: "quit" })), api.onHidden(tellHidden)];
+    const quit = () => getCurrentWindow().destroy();
+    const listening = [
+      api.onQuit(() => void flush().then(quit, (why) => setAsk({ kind: "quit", why: String(why) }))),
+      api.onHidden(tellHidden),
+    ];
     return () => listening.forEach((one) => void one.then((stop) => stop()));
-  }, []);
+  }, [flush]);
 
   /** What the flow that is open needs connectors for: set when it comes from n8n. */
   const [needs, setNeeds] = useState<N8nNeed[]>([]);
   const incoming = useRef<N8nNeed[]>([]);
   /** A flow the chat started, to be followed on the canvas once its file is open there. */
   const toFollow = useRef<{ path: string; id: string } | null>(null);
-  const replace = (next: Flow, path: string | null, dirty: boolean) => {
-    replaceDocument(next, path, dirty);
+  /** Puts another flow in the place of the open one, on whatever page the person is. */
+  const swap = (next: Flow, path: string | null, dirty: boolean, draft?: string) => {
+    replaceDocument(next, path, dirty, draft);
     setNeeds(incoming.current);
     incoming.current = [];
     setPicking(null);
     setLoops([]);
     setSelected(null);
-    setView("canvas");
     setVisited(new Set());
     setShowProblems(false);
     lastSelected.current = null;
     closeRun();
+  };
+  const replace = (next: Flow, path: string | null, dirty: boolean, draft?: string) => {
+    if (unsaved) showToast({ kind: "info", text: `${flow.meta.name} is not saved yet. Noon keeps it on the Flows page.` });
+    swap(next, path, dirty, draft);
+    setView("canvas");
     const wanted = toFollow.current;
     toFollow.current = null;
     if (wanted && wanted.path === path) followJob(wanted.id);
@@ -895,7 +928,7 @@ export function App() {
   };
 
   /** Opens the page of a Mac's settings that lets Noon work in apps. */
-  const letIntoApps = () => void api.reachAskToAllow().catch(say);
+  const letIntoApps = () => void api.reachAskToAllow(false).catch(say);
 
   /** The connectors and programs of the open flow, with how each one stands. */
   const usedTools = {
@@ -1178,6 +1211,50 @@ export function App() {
       (opened) => setAsk({ kind: "import", flow: opened, source: "your favorites", path: null, kept: true }),
       say,
     );
+  };
+
+  /** One that is not saved yet is the person's own, so it opens at once. */
+  const openDraft = (draft: Draft) => {
+    if (draft.id === doc.draft) return setView("canvas");
+    if (!free()) return;
+    api.draftOpen(draft.id).then(({ flow, path }) => {
+      drafts.opened(draft.id, flow, path);
+      replace(flow, path, true, draft.id);
+    }, say);
+  };
+  /** Saves one without opening it. */
+  const saveDraft = async (draft: Draft) => {
+    if (draft.id === doc.draft) await save();
+    else
+      try {
+        const { flow, path } = await api.draftOpen(draft.id);
+        // Its file may have changed since, so the system asks before it is replaced.
+        const to = await api.pickSaveFile(path?.replace(/\.md$/i, "") ?? fileName(flow.meta.name));
+        if (!to) return;
+        const saved = await api.saveFlow(to, flow, folder);
+        await api.draftRemove(draft.id);
+        showToast({ kind: "done", text: sharedNotice("Saved", saved.unknown_skills) });
+      } catch (e) {
+        say(e);
+      }
+    await drafts.refresh();
+  };
+  const deleteDraft = async (draft: Draft) => {
+    const open = draft.id === doc.draft;
+    if (open && !free()) return;
+    try {
+      const { flow, path } = await api.draftOpen(draft.id);
+      if (open) swap(blankFlow(), null, false);
+      await api.draftRemove(draft.id);
+      showToast({
+        kind: "info",
+        text: `${draft.name} is deleted.`,
+        action: { label: "Undo", run: () => void api.draftSave(draft.id, flow, path).then(drafts.refresh, say) },
+      });
+    } catch (e) {
+      say(e);
+    }
+    await drafts.refresh();
   };
 
   /** Takes a flow out of the favorites. */
@@ -1505,9 +1582,7 @@ export function App() {
   const canRun = !empty && !running;
 
   const startEmpty = () => {
-    if (!free()) return;
-    if (doc.dirty) setAsk({ kind: "new" });
-    else replace(blankFlow(), null, false);
+    if (free()) replace(blankFlow(), null, false);
   };
 
   const fileMenu: (MenuEntry | null)[] = [
@@ -1745,6 +1820,10 @@ export function App() {
               const permissions = setGroup(flow.meta.permissions ?? [], group, on);
               change({ ...flow, meta: { ...flow.meta, permissions } }, "flow settings");
             }}
+            onAllowTool={(tool) => {
+              const permissions = [...(flow.meta.permissions ?? []), tool];
+              change({ ...flow, meta: { ...flow.meta, permissions } }, "flow settings");
+            }}
           />
         ) : (
           <FlowSettings
@@ -1752,6 +1831,8 @@ export function App() {
             flow={flow}
             path={doc.path}
             folder={folder}
+            stepsModel={settings.defaultModel ?? "sonnet"}
+            onStepsModel={(defaultModel) => updateSettings({ defaultModel })}
             onChange={(next) => change(next, "flow settings")}
           />
         )}
@@ -1763,20 +1844,6 @@ export function App() {
   const folderMenu = (
     <FolderMenu folder={folder} recent={settings.recentFolders} onChoose={workIn} onPick={pickFolder} />
   );
-  const stepsModel = (
-    <button
-      type="button"
-      className="btn btn-quiet bar-btn"
-      title="The model of steps that have none of their own, also when a flow runs on a schedule"
-      aria-haspopup="dialog"
-      onClick={() => setAsk({ kind: "model" })}
-    >
-      <Cpu size={16} aria-hidden="true" />
-      <span className="sr-only">Model of the steps: </span>
-      <span className="folder-name">{nameIn(settings.defaultModel ?? "sonnet", modelCatalogs)}</span>
-      <ChevronDown size={14} aria-hidden="true" />
-    </button>
-  );
 
   return (
     <Developer.Provider value={settings.developerMode}>
@@ -1784,6 +1851,8 @@ export function App() {
       <ProviderModels.Provider value={withPrograms(settings.providerModels, providerStatuses)}>
       <ModelCatalog.Provider value={modelCatalogs}>
       <ModelFavorites.Provider value={{ list: settings.favoriteModels, toggle: toggleFavoriteModel }}>
+      <MyMouse.Provider value={{ on: settings.useMouse, turn: (useMouse) => updateSettings({ useMouse }) }}>
+      <Voice.Provider value={voice.talking}>
       <SkillReader.Provider
         value={{
           value: settings.readingModel ?? "",
@@ -1826,8 +1895,6 @@ export function App() {
               dirty={doc.dirty}
               path={doc.path}
               savedAt={doc.savedAt}
-              folder={folderMenu}
-              model={stepsModel}
               share={shareMenu}
               canShare={!empty}
               canRun={canRun}
@@ -1920,6 +1987,7 @@ export function App() {
                     talk={talk}
                     folder={folder}
                     defaultModel={settings.defaultModel ?? "sonnet"}
+                    folderMenu={folderMenu}
                     canvas={hand}
                     onOpenFlow={openJob}
                     onKeep={keepAsFlow}
@@ -2060,6 +2128,15 @@ export function App() {
             {empty && (
               <StartBox
                 folder={folder}
+                folderMenu={folderMenu}
+                modelMenu={
+                  <ModelMenu
+                    model={talk.options.model || (settings.defaultModel ?? "sonnet")}
+                    effort={talk.options.effort}
+                    onChange={talk.change}
+                    onAll={() => setAsk({ kind: "model" })}
+                  />
+                }
                 servers={flow.meta.requires.mcp}
                 onBuild={planInChat}
                 onAdd={openPicker}
@@ -2137,6 +2214,11 @@ export function App() {
           />
         ) : view === "flows" ? (
           <Flows
+            drafts={drafts.list}
+            onDrafts={drafts.refresh}
+            onOpenDraft={openDraft}
+            onSaveDraft={(draft) => void saveDraft(draft)}
+            onDeleteDraft={(draft) => void deleteDraft(draft)}
             onOpen={(path) => void openPath(path)}
             onDuplicate={(path) => void duplicateFlow(path)}
             favorites={favorites.list}
@@ -2268,7 +2350,6 @@ export function App() {
           flow={ask.flow}
           folder={folder}
           source={ask.source}
-          discards={doc.dirty}
           creating={ask.made !== undefined}
           adding={ask.adding || ask.asStep !== undefined}
           asStep={ask.asStep !== undefined}
@@ -2336,54 +2417,20 @@ export function App() {
           }
         />
       )}
-      {(ask?.kind === "new" || ask?.kind === "quit") && (
+      {ask?.kind === "quit" && (
         <Dialog
-          title="Discard your changes?"
+          title="Quit and lose your last change?"
           icon={TriangleAlert}
           tone="danger"
-          about={`${flow.meta.name} has changes that are not saved.`}
+          about={`${flow.meta.name} is not saved, and Noon could not keep it for you: ${ask.why}`}
           onClose={() => setAsk(null)}
           actions={
             <>
               <button type="button" className="btn" onClick={() => setAsk(null)}>
                 Keep editing
               </button>
-              <button
-                type="button"
-                className="btn btn-danger"
-                onClick={() => {
-                  if (ask.kind === "quit")
-                    return void recovery.forget().then(() => getCurrentWindow().destroy());
-                  replace(blankFlow(), null, false);
-                  setAsk(null);
-                }}
-              >
-                {ask.kind === "quit" ? "Discard and quit" : "Discard and start new"}
-              </button>
-            </>
-          }
-        />
-      )}
-      {recovery.found && (
-        <Dialog
-          title="Restore your unsaved work?"
-          icon={HistoryIcon}
-          about={`${recovery.found.flow.meta.name}, changed ${ago(recovery.found.saved_at, Date.now())}, was not saved when Noon closed.`}
-          actions={
-            <>
-              <button type="button" className="btn" onClick={recovery.settle}>
-                Discard
-              </button>
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={() => {
-                  const { flow, path } = recovery.found!;
-                  replace(flow, path, true);
-                  recovery.settle();
-                }}
-              >
-                Restore
+              <button type="button" className="btn btn-danger" onClick={() => void getCurrentWindow().destroy()}>
+                Quit anyway
               </button>
             </>
           }
@@ -2400,7 +2447,6 @@ export function App() {
         <CreateDialog
           standIn={standIn}
           folder={folder}
-          discards={doc.dirty}
           start={ask.start}
           cost={settings.modelCost}
           onCost={(modelCost) => updateSettings({ modelCost })}
@@ -2615,11 +2661,11 @@ export function App() {
       )}
       {ask?.kind === "model" && (
         <ModelChooser
-          label="Model of the steps"
-          value={settings.defaultModel ?? "sonnet"}
+          label="Model that builds the flow"
+          value={talk.options.model || (settings.defaultModel ?? "sonnet")}
           unset={null}
           reads
-          onChange={(defaultModel) => updateSettings({ defaultModel })}
+          onChange={(model) => talk.change({ model })}
           onClose={() => setAsk(null)}
         />
       )}
@@ -2659,6 +2705,9 @@ export function App() {
       </Workdir.Provider>
       </DefaultModel.Provider>
       </SkillReader.Provider>
+      {voice.dialog}
+      </Voice.Provider>
+      </MyMouse.Provider>
       </ModelFavorites.Provider>
       </ModelCatalog.Provider>
       </ProviderModels.Provider>

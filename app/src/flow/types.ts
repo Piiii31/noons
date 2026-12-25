@@ -153,6 +153,15 @@ export interface AgentNode {
   max_tool_calls?: number;
 }
 
+/** Something Noon does by itself, in apps and on pages, with no model. */
+export interface DoNode {
+  id: string;
+  type: "do";
+  /** One line for each thing it does, such as `open https://...` or `collect`. */
+  steps: string[];
+  on_fail?: AgentNode["on_fail"];
+}
+
 export interface SplitNode {
   id: string;
   type: "split";
@@ -238,6 +247,7 @@ export interface OutputNode {
 export type FlowNode =
   | FlowStepNode
   | AgentNode
+  | DoNode
   | SplitNode
   | DebateNode
   | MergeNode

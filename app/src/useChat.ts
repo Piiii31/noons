@@ -2,8 +2,8 @@ import { useEffect, useReducer, useRef, useState } from "react";
 import { api, type ChatMessage } from "./api";
 import { sameFlow } from "./flow/agent";
 import { GO_AHEAD } from "./flow/approve";
-import { chatReducer, EMPTY_CHAT, type About, type Chat, type ChatAction, type ChatMode } from "./flow/chat";
-import { chatAuto, chatSettings } from "./flow/chatModel";
+import { chatReducer, EMPTY_CHAT, waitsForPerson, type About, type Chat, type ChatAction, type ChatMode, type Queued } from "./flow/chat";
+import { chatAuto, chatModel, chatSettings } from "./flow/chatModel";
 import {
   conversationOf,
   forget,
@@ -146,7 +146,10 @@ export function useChat() {
     const empty = !now.items.length && now.remote.state === "off";
     const restart = empty || now.folder !== folder;
     const resume =
-      !restart && now.session ? { id: now.session, chat: now.chat ?? "", spent: now.cost } : null;
+      // A chat in which only Noon did something has a name and no conversation yet.
+      !restart && (now.session || now.chat)
+        ? { id: now.session ?? "", chat: now.chat ?? "", spent: now.cost }
+        : null;
     return { restart, resume };
   };
 
@@ -156,13 +159,19 @@ export function useChat() {
     api.chatSend(message).catch((e) => dispatch({ type: "failed", error: String(e) }));
   };
 
-  const deliver = (text: string, folder: string, defaultModel: string, about?: About, patch?: Partial<ChatOptions>) => {
+  const deliver = (
+    { text, about, front }: Queued,
+    folder: string,
+    defaultModel: string,
+    patch?: Partial<ChatOptions>,
+  ) => {
     const context = about && canvas.current && sameFlow(about, canvas.current.about) ? canvas.current : null;
     post(
       {
         ...asked(folder, defaultModel, patch),
         ...continuing(folder),
         text,
+        front,
         flow: context?.flow ?? null,
         step: context?.step ?? null,
       },
@@ -170,12 +179,22 @@ export function useChat() {
     );
   };
 
+  /** Starts what will answer while the person still writes. What goes wrong is said once they send. */
+  const ahead = (folder: string, defaultModel: string, signedIn: boolean) => {
+    const message = { ...asked(folder, defaultModel), ...continuing(folder), text: "" };
+    // A Claude that starts before the sign-in would not know of it.
+    if (!signedIn && chatModel(message.model).byClaude) return;
+    api.chatAhead(message).catch(() => undefined);
+  };
+
   /** A message about a flow carries `about`. While Claude is busy it waits. */
-  const send = (text: string, folder: string, defaultModel: string, about?: About) => {
+  const send = (text: string, folder: string, defaultModel: string, about?: About, front?: string | null) => {
     from.current = { folder, model: defaultModel };
     setDraft("");
-    if (latest.current.busy) dispatch({ type: "queued", message: { text, about } });
-    else deliver(text, folder, defaultModel, about);
+    if (latest.current.busy) {
+      dispatch({ type: "queued", message: { text, about, front } });
+      void api.chatWrote();
+    } else deliver({ text, about, front }, folder, defaultModel);
   };
 
   /** Sends words the person did not type, leaving what they are typing in the box. */
@@ -189,7 +208,7 @@ export function useChat() {
     if (chat.busy || !chat.queue.length) return;
     const [next] = chat.queue;
     dispatch({ type: "unqueued", at: 0 });
-    deliver(next.text, from.current.folder, from.current.model, next.about);
+    deliver(next, from.current.folder, from.current.model);
   }, [chat.busy, chat.queue]);
 
   const answer = (id: string, allowed: boolean, always = false) => {
@@ -229,7 +248,7 @@ export function useChat() {
     const mode = chatAuto(options.model || defaultModel) ? "auto" : "ask";
     change({ mode });
     from.current = { folder, model: defaultModel };
-    deliver(GO_AHEAD, folder, defaultModel, undefined, { mode });
+    deliver({ text: GO_AHEAD }, folder, defaultModel, { mode });
   };
 
   /** Sends a suggested flow back with the person's changes. False when it was not taken. */
@@ -273,6 +292,7 @@ export function useChat() {
     ended,
     went,
     change,
+    ahead,
     send,
     sendAside,
     answer,
@@ -313,8 +333,7 @@ export function useChat() {
     },
     remoteOn,
     remoteOff,
-    /** Whether Claude is waiting for the person. */
-    waiting: chat.items.some((item) => item.type === "ask" && item.answer === null),
+    waiting: waitsForPerson(chat),
   };
 }
 

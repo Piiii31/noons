@@ -1,6 +1,6 @@
 //! What lets a model act as a manager of flows: it can list the saved flows, read one, write a
 //! new one, run flows (several at once, each on its own model) and wait for what they made. The
-//! same tools reach Claude Code through the connector in `conductor_http`, and a model Noon runs
+//! same tools reach Claude Code through `flow_agent::Bridge`, and a model Noon runs
 //! itself directly, so every model works with flows the same way.
 //!
 //! The rules, all of them kept here and not left to the model:
@@ -23,11 +23,10 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use flow_core::{
-    folders_meet, parse, project_folder, validate, Flow, FlowStep, Graph, NodeKind, Note, Worker,
-    Zone,
+    folders_meet, parse, project_folder, Flow, FlowStep, Graph, NodeKind, Note, Worker, Zone,
 };
 use flow_runner::{
-    unix_now, Hooked, Reply, Right, RunEvent, Spend, ToolAnswer, ToolSpec, Toolbox, Why,
+    unix_now, DoneBefore, Hooked, Reply, Right, RunEvent, Spend, ToolAnswer, ToolSpec, Toolbox, Why,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -38,13 +37,15 @@ use crate::connectors::{fill_connectors, ready_connectors};
 use crate::council::{
     council_flow, findings_of, proposal_in, seats, worth_it, Proposal as Drawn, Seats,
 };
-use crate::create::{models_in, step_models};
+use crate::create::{models_in, step_models, Need};
 use crate::discover::{
-    needs_of, program_added, program_card, programs_said, skill_card, skills_said, Discovery,
+    local_programs, needs_of, program_added, program_card, programs_said, skill_card, skills_said,
+    unmet, Discovery,
 };
-use crate::document::{problems, read_flow, write_flow};
+use crate::document::{faults, problems, read_flow, write_flow};
 use crate::earlier::{alike, alike_flows, listed, listed_flows, named, Earlier, ALIKE, MOST_FOUND};
 use crate::finder::Candidate;
+use crate::fitting;
 use crate::history::{History, RunStatus};
 use crate::job_steps::{self, JobStep};
 use crate::learned::{
@@ -56,8 +57,8 @@ use crate::mission::{
 };
 use crate::offered::Offered;
 use crate::providers::search_note;
-use crate::reach::{Reach, ONCE_RIGHT, RIGHTS};
-use crate::rights::{rights_of, said};
+use crate::reach::{Reach, ONCE_RIGHT};
+use crate::rights::{ordinary, rights_of, said};
 use crate::roles::{fill_roles, works_offline};
 use crate::runs::{Sink, StartRun, Update};
 use crate::schedule::{same_name, NewSchedule, Schedule, Schedules, When};
@@ -73,7 +74,7 @@ const MOST_REPAIRS: u32 = 3;
 /// going, and may wait again.
 pub const WAIT_MOST: Duration = Duration::from_secs(600);
 /// Who uses the browser when it is no step of a run.
-const CHAT: &str = "chat";
+pub(crate) const CHAT: &str = "chat";
 /// What flows may cost together in one chat, unless the person says otherwise.
 pub const DEFAULT_CAP_USD: f64 = 5.0;
 const NO_MISSION: &str = "no mission has been approved in this chat. Call propose_mission first";
@@ -224,9 +225,6 @@ pub struct JobAsk {
     /// The step asks whether it may do something: yes or no.
     pub question: bool,
 }
-
-/// What is said of a flow that has not finished.
-const STILL_RUNNING: &str = "Still running. Call wait_flow with this job to keep waiting.";
 
 /// The mission approved in this chat, as the window draws it and the model reads it.
 #[derive(Debug, Clone, Serialize)]
@@ -643,22 +641,23 @@ impl Conductor {
         }
     }
 
-    /// Those of `rights` the person has not allowed yet.
+    /// Those of `rights` the person has not allowed yet. What is ordinary is no question of its
+    /// own, and is told with one that is asked anyway.
     fn unallowed(&self, mut rights: Vec<Right>) -> Vec<Right> {
         let state = self.lock();
         rights.retain(|r| !state.allowed.contains_key(&r.key));
+        if rights.iter().all(ordinary) {
+            rights.clear();
+        }
         rights
     }
 
-    /// What the person has said yes to and still holds, for the chat that is open.
-    pub fn allows(&self, chat: &str) -> Vec<Right> {
-        let here = self.inner.reach.as_ref().is_some_and(|r| r.chat() == chat);
+    /// What the person has said yes to and still holds.
+    pub fn allows(&self) -> Vec<Right> {
         let state = self.lock();
         let all = state.allowed.iter().filter(|(key, _)| {
             // What was added is there already: taking back the yes would not remove it.
-            !key.starts_with(ONCE_RIGHT)
-                && !key.starts_with("add-")
-                && (here || !key.starts_with(RIGHTS))
+            !key.starts_with(ONCE_RIGHT) && !key.starts_with("add-")
         });
         all.map(|(key, says)| Right {
             key: key.clone(),
@@ -670,9 +669,6 @@ impl Conductor {
     /// The person takes back a yes: it is asked about again.
     pub fn take_back(&self, key: &str) {
         self.lock().allowed.remove(key);
-        if let Some(reach) = &self.inner.reach {
-            reach.take_back(key);
-        }
     }
 
     /// The saved flow of this name, with the flows it calls filled in.
@@ -810,6 +806,7 @@ impl Conductor {
                         job.answered(&node);
                         if job.asks.is_empty() && job.limits.is_empty() {
                             job.state = JobState::Running;
+                            job.step = Some(node);
                         }
                     }
                     RunEvent::LeftOut { node, error } => {
@@ -1215,7 +1212,7 @@ impl Conductor {
         let missing = self.unallowed(rights_of(&flow));
         if !missing.is_empty() {
             return Err(format!(
-                "{} would {}, which the person has not allowed, so it was not started. Use a flow that needs less, or ask the person what they want",
+                "{} would {}, which the person has not allowed, so it was not started. Ask them about it. Do not write another flow for the same job, and do not do its work yourself",
                 flow.meta.name,
                 said(&missing).join("; ")
             ));
@@ -1340,8 +1337,8 @@ impl Conductor {
         models_of(&filled.graph, &mut models);
         let flow_name = flow.meta.name.clone();
         let given = inputs.clone();
-        // The yes given for this chat covers what the steps do. A flow with a checkpoint
-        // asks the person there, on its card, and its plans with it.
+        // The yes given for this chat covers what the steps do, but for what is asked about each
+        // time. A flow with a checkpoint asks the person there too, and its plans with it.
         let auto_approve = !has_checkpoint(&flow.graph);
         let id = (self.inner.launch)(
             StartRun {
@@ -1349,6 +1346,7 @@ impl Conductor {
                 workdir: folder.to_path_buf(),
                 inputs,
                 auto_approve,
+                asks: true,
                 user_settings: false,
                 source: source.clone(),
                 hooked,
@@ -1403,15 +1401,7 @@ impl Conductor {
 }
 
 const NO_GOAL: &str = "`goal` is needed: the whole job, in the person's words";
-
-/// What is asked before search words leave this computer.
-fn searching() -> Right {
-    Right {
-        key: "search-github".into(),
-        says: "send your search words to GitHub and the web, to look for skills and programs"
-            .into(),
-    }
-}
+const NO_SKILL: &str = "`name` is needed: the name of an installed skill";
 
 /// Stops a job when the call that waits for it is given up.
 struct StopOnDrop<'a> {
@@ -1614,6 +1604,13 @@ fn set_model(graph: &mut Graph, model: &str) {
                     a.model = to()
                 }
             }
+            // What finishes it when it does not work any more.
+            NodeKind::Do(job) => {
+                let named = job.on_fail.as_mut().filter(|after| after.model.is_some());
+                if let Some(after) = named {
+                    after.model = to();
+                }
+            }
             NodeKind::Split(s) => s.model = to(),
             NodeKind::Merge(m) => m.model = to(),
             NodeKind::Debate(d) => {
@@ -1646,6 +1643,11 @@ pub(crate) fn models_of(graph: &Graph, found: &mut Vec<String>) {
             NodeKind::Agent(a) => {
                 add(found, &a.model);
                 if let Some(on_fail) = &a.on_fail {
+                    add(found, &on_fail.model);
+                }
+            }
+            NodeKind::Do(job) => {
+                if let Some(on_fail) = &job.on_fail {
                     add(found, &on_fail.model);
                 }
             }
@@ -1828,7 +1830,25 @@ fn inputs_of(input: &Value) -> Result<BTreeMap<String, String>, String> {
         .collect())
 }
 
-fn tell(job: &FlowJob, over_note: &str) -> String {
+/// What a model does next about a flow it started, when there is something to do.
+fn note_of(job: &FlowJob, warned: bool) -> Option<String> {
+    let asks = job.asks.iter().map(|ask| match ask.plan {
+        true => format!("whether the plan of the step \"{}\" is good", ask.node),
+        false => ask.message.clone(),
+    });
+    let held = job.limits.iter().map(|limit| limit.reason.clone());
+    let waits: Vec<String> = asks.chain(held).collect();
+    match (job.state.is_over(), waits.is_empty()) {
+        (false, true) => Some("Still running. Call wait_flow with this job to keep waiting.".into()),
+        (false, false) => Some(format!(
+            "It waits for the person, who was asked on its card in this chat: {}. It goes on with their answer, so call wait_flow with this job. Do not start it again, do not write another flow for it, and do not do its work yourself.",
+            waits.join("; ")
+        )),
+        (true, _) => warned.then(|| "`warnings` says what went wrong on the way. Where a step lacked a tool, add it to the permissions of this same flow (read_flow, then write_flow with `overwrite: true`) and run it again. Do not write another flow for it.".into()),
+    }
+}
+
+fn tell(job: &FlowJob) -> String {
     let mut out = json!({
         "job": job.id,
         "flow": job.flow,
@@ -1852,8 +1872,16 @@ fn tell(job: &FlowJob, over_note: &str) -> String {
     if let Some(result) = &job.result {
         map.insert("result".into(), json!(clip(result, MOST_RESULT)));
     }
-    if !job.state.is_over() {
-        map.insert("note".into(), json!(over_note));
+    let warnings = |step: &JobStep| {
+        let said = step.warnings.iter().map(|w| format!("{}: {w}", step.id));
+        said.collect::<Vec<_>>()
+    };
+    let warnings: Vec<String> = job.steps.iter().flat_map(warnings).collect();
+    if let Some(note) = note_of(job, !warnings.is_empty()) {
+        map.insert("note".into(), json!(note));
+    }
+    if !warnings.is_empty() {
+        map.insert("warnings".into(), json!(warnings));
     }
     serde_json::to_string_pretty(&out).unwrap_or_default()
 }
@@ -2028,11 +2056,11 @@ impl Hands {
         // What is saved keeps its calls as calls; they are filled in only to check them.
         let mut whole = flow.clone();
         self.conductor.library().expand(&mut whole)?;
-        if let Err(errors) = validate(&whole) {
-            let list: Vec<String> = errors.iter().map(ToString::to_string).collect();
+        let faults = faults(&whole);
+        if !faults.is_empty() {
             return Err(format!(
                 "the flow is not valid, so it was not saved:\n- {}",
-                list.join("\n- ")
+                faults.join("\n- ")
             ));
         }
         self.models_there(&flow)?;
@@ -2229,7 +2257,7 @@ impl Hands {
                 approval.push(one.model);
                 continue;
             }
-            (self.telling())(format!("Checking quota and response for {}", one.model));
+            (self.telling())(format!("Checking {}", one.model));
             match offered.resting.verify(&one, tools, false).await {
                 Ok(_) => tested.push(one),
                 Err(reason) => failures.push(format!("{} unavailable. {reason}", one.model)),
@@ -2295,13 +2323,14 @@ impl Hands {
         }
         let tell = self.telling();
         tell("Checking skills and programs".into());
-        let (skills, programs) =
-            tokio::try_join!(self.searched_skills(&needs), self.searched_programs(&needs))?;
         let tools = tools_dir(&data);
+        let (open, still) = (self.no_skill_for(&needs), self.no_program_for(&needs));
+        let (skills, programs) =
+            tokio::try_join!(self.searched_skills(&open), self.searched_programs(&still))?;
         let found = format!(
             "{}\n\n{}",
-            skills_said(&self.folder, &needs, &skills),
-            programs_said(&tools, &needs, &programs)
+            skills_said(&self.folder, &needs, &open, &skills),
+            programs_said(&tools, &needs, &still, &programs)
         );
         let (Some(seats), Some(key)) = (seats, key) else {
             return Ok(found);
@@ -2352,7 +2381,7 @@ impl Hands {
                             "{found}\nThe Council has no verified model. Plan from these findings."
                         ));
                     };
-                    tell(format!("Checking quota and response for {id}"));
+                    tell(format!("Checking {id}"));
                     if attempts >= 8 {
                         return Ok(format!("{found}\nNo verified Council team is available."));
                     }
@@ -2486,19 +2515,41 @@ impl Hands {
         })
     }
 
+    /// The needs that no installed skill does.
+    fn no_skill_for(&self, needs: &[Need]) -> Vec<Need> {
+        unmet(&fitting::skills(&self.folder), needs)
+    }
+
+    /// The needs that no installed program does.
+    fn no_program_for(&self, needs: &[Need]) -> Vec<Need> {
+        let installed = local_programs(&tools_dir(&self.conductor.inner.data));
+        unmet(&fitting::programs(&installed), needs)
+    }
+
     async fn find_skills(&self, input: &Value) -> ToolAnswer {
         let needs = needs_of(input)?;
-        self.only_allowed("find_skills", input)?;
-        let search = self.searched_skills(&needs).await?;
-        Ok(skills_said(&self.folder, &needs, &search))
+        let open = match input["wider"].as_bool() == Some(true) {
+            true => needs.clone(),
+            false => self.no_skill_for(&needs),
+        };
+        let search = self.searched_skills(&open).await?;
+        Ok(skills_said(&self.folder, &needs, &open, &search))
     }
 
     async fn find_programs(&self, input: &Value) -> ToolAnswer {
         let needs = needs_of(input)?;
-        self.only_allowed("find_programs", input)?;
-        let search = self.searched_programs(&needs).await?;
+        let open = match input["wider"].as_bool() == Some(true) {
+            true => needs.clone(),
+            false => self.no_program_for(&needs),
+        };
+        let search = self.searched_programs(&open).await?;
         let tools = tools_dir(&self.conductor.inner.data);
-        Ok(programs_said(&tools, &needs, &search))
+        Ok(programs_said(&tools, &needs, &open, &search))
+    }
+
+    fn read_skill(&self, input: &Value) -> ToolAnswer {
+        let name = text_of(input, "name").ok_or(NO_SKILL)?;
+        fitting::skill_text(&self.folder, &name)
     }
 
     async fn add_skill(&self, input: &Value) -> ToolAnswer {
@@ -2544,7 +2595,7 @@ impl Hands {
                 Ok(())
             }
             _ => Err(format!(
-                "the person has not allowed this: it would {}. It was not done. Use a flow that needs less, or ask the person what they want",
+                "the person has not allowed this: it would {}. It was not done. Ask them what they want, and do not get the same thing another way",
                 said(&missing).join("; ")
             )),
         }
@@ -2879,11 +2930,11 @@ impl Hands {
         if has_checkpoint(&whole.graph) {
             return Err("a piece cannot stop to ask a person at a checkpoint: nobody is asked while a mission runs".into());
         }
-        if let Err(errors) = validate(&whole) {
-            let list: Vec<String> = errors.iter().map(ToString::to_string).collect();
+        let faults = faults(&whole);
+        if !faults.is_empty() {
             return Err(format!(
                 "the piece is not valid, so it was not written:\n- {}",
-                list.join("\n- ")
+                faults.join("\n- ")
             ));
         }
         within(mission, &whole)?;
@@ -3330,7 +3381,7 @@ impl Hands {
         Ok(format!(
             "Started. Call wait_flow with job {} to get what it makes.\n{}",
             job.id,
-            tell(&job, STILL_RUNNING)
+            tell(&job)
         ))
     }
 
@@ -3394,7 +3445,7 @@ impl Toolbox for Hands {
             ),
             spec(
                 "run_flow",
-                "Runs a saved flow and waits for what it made. It runs in the background of this app, on the models the flow names, and may take minutes. If it is still going after ten minutes you are told, and can call wait_flow. Several flows can run at once: use start_flow for that. A run that stopped or failed goes on where it was.",
+                "Runs a saved flow, on the models it names, and gives what it made. That may take minutes: after ten you are told where it is, and can call wait_flow. A run that stopped or failed goes on where it was.",
                 run_props.clone(),
                 &["name"],
                 false,
@@ -3572,21 +3623,29 @@ impl Toolbox for Hands {
             &["name"],
             false,
         ));
+        tools.push(spec(
+            "read_skill",
+            "Gives the whole text of a skill that is installed on this computer, so that you can work by it yourself. Read the one that fits before you do such work.",
+            json!({ "name": { "type": "string", "description": "The skill's name" } }),
+            &["name"],
+            true,
+        ));
         if self.conductor.inner.discovery.is_some() {
             let needs = json!({
                 "needs": { "type": "array", "items": { "type": "string" }, "description": "Each thing a step must be able to do, in a few English words, such as \"read pdf files\"" },
+                "wider": { "type": "boolean", "description": "Look elsewhere too for what something on this computer does already" },
             });
             let id = |what: &str| json!({ "id": { "type": "string", "description": format!("The id of the {what}, as the search listed it") } });
             tools.push(spec(
                 "find_skills",
-                "Looks for skills a step could follow: those installed on this computer first, then GitHub and the web. Look only when the job needs something that is not installed; the search words go to GitHub and the web, and the person is asked the first time. Nothing is installed.",
+                "Looks for skills a step could follow: on this computer, and on GitHub and the web for what nothing here does. The search words go to GitHub and the web. Nothing is installed.",
                 needs.clone(),
                 &["needs"],
                 true,
             ));
             tools.push(spec(
                 "find_programs",
-                "Looks for a ready-made program that does the job of a step, so that nobody builds it again: those installed on this computer first, then GitHub and the web, where paid services are told of too. Look only when a step needs more than a model and its tools can do. Nothing is installed.",
+                "Looks for a ready-made program that does the job of a step, so that nobody builds it again: on this computer, and for what nothing here does on GitHub and the web, where paid services are told of too. Look only when a step needs more than a model and its tools can do. Nothing is installed.",
                 needs,
                 &["needs"],
                 true,
@@ -3654,12 +3713,12 @@ impl Toolbox for Hands {
         tools
     }
 
-    fn begins(&self, chat: &str, said: &str) {
-        let begins = |reach: &Arc<Reach>| reach.begins(chat, said, &self.folder);
-        if self.reach().is_some_and(begins) {
-            // A yes to the web holds for the chat it was given in.
+    fn begins(&self, chat: &str) {
+        if let Some(reach) = self.reach() {
+            reach.begins(chat, &self.folder);
+            // A yes for one call that never came is over with its turn.
             let mut state = self.conductor.lock();
-            state.allowed.retain(|key, _| !key.starts_with(RIGHTS));
+            state.allowed.retain(|key, _| !key.starts_with(ONCE_RIGHT));
         }
     }
 
@@ -3667,6 +3726,21 @@ impl Toolbox for Hands {
         if let Some(reach) = self.reach() {
             reach.ends();
         }
+    }
+
+    fn done_before(&self, asked: &str, front: Option<&str>) -> Option<DoneBefore> {
+        self.reach()?.done_before(asked, front)
+    }
+
+    fn remember(&self, asked: &str, here: bool) {
+        if let Some(reach) = self.reach() {
+            reach.remember(asked, here);
+        }
+    }
+
+    fn forget_job(&self, asked: &str) {
+        // One that cannot be forgotten now can be in the window.
+        let _ = crate::reach::forget_job(&self.conductor.inner.data, asked);
     }
 
     fn wants(&self, name: &str, input: &Value) -> Vec<Right> {
@@ -3695,21 +3769,16 @@ impl Toolbox for Hands {
                 .planned_trigger(input)
                 .map(|(_, rights)| self.conductor.unallowed(rights))
                 .unwrap_or_default(),
-            "find_skills" | "find_programs" => self.conductor.unallowed(vec![searching()]),
             "research_council" => {
-                let mut rights = vec![searching()];
                 let settings = Settings::load(&self.conductor.inner.data);
                 let paid = settings.council && self.seats(&settings).is_some_and(|s| s.paid);
-                if paid {
-                    rights.push(Right {
-                        key: "council-paid".into(),
-                        says:
-                            "ask models that are charged by use, about 8 times, to weigh what is \
-                               found"
-                                .into(),
-                    });
-                }
-                self.conductor.unallowed(rights)
+                let right = paid.then(|| Right {
+                    key: "council-paid".into(),
+                    says:
+                        "ask models that are charged by use, about 8 times, to weigh what is found"
+                            .into(),
+                });
+                self.conductor.unallowed(right.into_iter().collect())
             }
             "add_skill" => self
                 .found_skill(input)
@@ -3741,9 +3810,7 @@ impl Toolbox for Hands {
                 self.gains(&flow, replaced.as_ref())
             }
             _ => self.reach().map_or_else(Vec::new, |reach| {
-                let model = self.conductor.active_model();
-                self.conductor
-                    .unallowed(reach.wants(CHAT, model.as_deref(), name, input))
+                self.conductor.unallowed(reach.wants(CHAT, name, input))
             }),
         }
     }
@@ -3755,6 +3822,7 @@ impl Toolbox for Hands {
             "add_trigger" => self.planned_trigger(input).err(),
             "propose_mission" => self.proposed(input).err(),
             "continue_mission" => self.kept(input).err(),
+            "read_skill" if text_of(input, "name").is_none() => Some(NO_SKILL.into()),
             "find_skills" | "find_programs" => needs_of(input).err(),
             "research_council" => match text_of(input, "goal") {
                 None => Some(NO_GOAL.into()),
@@ -3813,7 +3881,6 @@ impl Toolbox for Hands {
                 return Err(why);
             }
             self.ask_first(name, &input).await?;
-            let again = STILL_RUNNING;
             match name {
                 "project_search" => {
                     crate::graphify::query(
@@ -3866,6 +3933,7 @@ impl Toolbox for Hands {
                 }
                 "schedule_flow" => self.schedule(&input),
                 "add_trigger" => self.add_trigger(&input),
+                "read_skill" => self.read_skill(&input),
                 "find_skills" => self.find_skills(&input).await,
                 "find_programs" => self.find_programs(&input).await,
                 "research_council" => self.research_council(&input).await,
@@ -3877,13 +3945,13 @@ impl Toolbox for Hands {
                     Ok(format!(
                         "Started. Call wait_flow with job {} to get what it makes.\n{}",
                         job.id,
-                        tell(&job, again)
+                        tell(&job)
                     ))
                 }
                 "run_flow" => {
                     let job = self.start(&input)?;
                     let job = self.conductor.wait(&job.id, WAIT_MOST).await?;
-                    Ok(tell(&job, again))
+                    Ok(tell(&job))
                 }
                 "wait_flow" => {
                     let id =
@@ -3892,7 +3960,7 @@ impl Toolbox for Hands {
                         .as_u64()
                         .map_or(WAIT_MOST, Duration::from_secs);
                     let job = self.conductor.wait(&id, limit).await?;
-                    Ok(tell(&job, again))
+                    Ok(tell(&job))
                 }
                 "wait_any" => {
                     let only: Option<Vec<String>> = input
@@ -3906,7 +3974,7 @@ impl Toolbox for Hands {
                         .map_or(WAIT_MOST, Duration::from_secs);
                     let (job, running) = self.conductor.wait_any(only.as_deref(), limit).await?;
                     let mut told: Value = match &job {
-                        Some(job) => serde_json::from_str(&tell(job, again)).unwrap_or_default(),
+                        Some(job) => serde_json::from_str(&tell(job)).unwrap_or_default(),
                         None => json!({ "note": "None has finished yet. Call wait_any again." }),
                     };
                     told["still_running"] = json!(running);
@@ -3926,7 +3994,7 @@ impl Toolbox for Hands {
                             json!({
                                 "job": j.id, "flow": j.flow, "state": j.state, "doing": j.step,
                                 "cost_usd": (j.cost_usd * 10_000.0).round() / 10_000.0,
-                                "error": j.error,
+                                "error": j.error, "note": note_of(j, false),
                             })
                         })
                         .collect();
@@ -3960,8 +4028,9 @@ impl Toolbox for Hands {
                 other => match self.reach().filter(|_| Reach::has(other)) {
                     Some(reach) => {
                         let model = self.conductor.active_model();
-                        let asked = reach.wants(CHAT, model.as_deref(), other, &input);
-                        nothing_missing(&self.conductor.unallowed(asked.clone()))?;
+                        let wants = reach.wants(CHAT, other, &input);
+                        let asked = !wants.is_empty();
+                        nothing_missing(&self.conductor.unallowed(wants))?;
                         let lasts = |key: &String, _: &mut String| !key.starts_with(ONCE_RIGHT);
                         self.conductor.lock().allowed.retain(lasts);
                         let call = reach.call(CHAT, model.as_deref(), other, &input, asked);

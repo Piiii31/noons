@@ -132,6 +132,7 @@ fn rename_node(node: &mut Node, by: &Renames) {
                 }
             }
         }
+        NodeKind::Do(job) => job.steps.iter_mut().for_each(text),
         NodeKind::Split(split) => maybe(&mut split.prompt),
         NodeKind::Merge(merge) => maybe(&mut merge.prompt),
         NodeKind::Debate(debate) => {

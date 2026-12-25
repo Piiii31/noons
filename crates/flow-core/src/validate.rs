@@ -4,8 +4,8 @@ use crate::call::workers_of;
 use crate::command::tool_problem;
 use crate::folders::project_folder;
 use crate::model::{
-    AgentNode, Flow, Graph, Node, NodeKind, SplitMode, StepMode, MAX_CALL_DEPTH, MAX_OUTPUT_NAME,
-    MOST_RETRIES,
+    line_needs, AgentNode, DoNode, Flow, Graph, LineNeeds, Node, NodeKind, OnFail, SplitMode,
+    StepMode, MAX_CALL_DEPTH, MAX_OUTPUT_NAME, MOST_LINES, MOST_RETRIES,
 };
 use crate::order::{layers, Cycle};
 use crate::style::{style_problem, MAX_STYLES};
@@ -33,6 +33,8 @@ pub enum ValidationError {
     EmptyCheck(String),
     #[error("node `{0}` only plans, so a person checks it: take out `check` and `on_fail`, or `mode: plan`")]
     CheckWhilePlanning(String),
+    #[error("node `{node}`: {why}")]
+    BadLines { node: String, why: String },
     #[error("the flow has no nodes")]
     EmptyFlow,
     #[error("node `{0}` has no instructions")]
@@ -343,7 +345,12 @@ impl<'a> Check<'a> {
             self.errors
                 .push(ValidationError::CheckWhilePlanning(id.into()));
         }
-        let Some(on_fail) = &agent.on_fail else {
+        self.after(&agent.on_fail, id);
+    }
+
+    /// What comes after a failure.
+    fn after(&mut self, on_fail: &Option<OnFail>, id: &str) {
+        let Some(on_fail) = on_fail else {
             return;
         };
         if on_fail.retry > MOST_RETRIES {
@@ -357,6 +364,60 @@ impl<'a> Check<'a> {
                 });
             }
         }
+    }
+
+    /// The lines of a step that Noon does by itself.
+    fn lines(&mut self, job: &DoNode, id: &str) {
+        let mut wrong = |why: String| {
+            self.errors.push(ValidationError::BadLines {
+                node: id.into(),
+                why,
+            })
+        };
+        if job.steps.is_empty() {
+            wrong("it has no steps: give one line for each".into());
+        }
+        if job.steps.len() > MOST_LINES {
+            wrong(format!(
+                "it has more than {MOST_LINES} lines: make two steps of it"
+            ));
+        }
+        let allowed = |name: &str| {
+            let mut all = self.flow.meta.permissions.iter();
+            all.any(|one| one.split('(').next() == Some(name))
+        };
+        let (pages, apps) = (allowed("Browse"), allowed("Desktop"));
+        let (mut open, mut missing) = (false, None);
+        for line in &job.steps {
+            let needs = match line_needs(line) {
+                Ok(needs) => needs,
+                Err(_) if line.trim_start().starts_with("{{") => {
+                    wrong(format!("a line begins with what is done, such as open or press, and not with `{line}`"));
+                    continue;
+                }
+                Err(why) => {
+                    wrong(why);
+                    continue;
+                }
+            };
+            missing = missing.or(match needs {
+                LineNeeds::Pages if !pages => Some("`Browse`, for web pages"),
+                LineNeeds::App if !apps => Some("`Desktop(app)`, with the name of the app"),
+                LineNeeds::Either if !pages && !apps => Some("`Browse` or `Desktop(app)`"),
+                LineNeeds::Opened if !open => {
+                    wrong(format!("it begins with `open`, `in`, `search` or `read https://...`, and `{line}` comes before"));
+                    open = true;
+                    None
+                }
+                _ => None,
+            });
+            let alone = needs == LineNeeds::Pages && !line.trim_start().starts_with("open");
+            open |= !alone;
+        }
+        if let Some(missing) = missing {
+            wrong(format!("the flow's `permissions` must list {missing}"));
+        }
+        self.after(&job.on_fail, id);
     }
 
     fn node(&mut self, node: &'a Node, seen: &Seen<'a>) {
@@ -410,6 +471,12 @@ impl<'a> Check<'a> {
                     });
                 }
                 self.template(id, &a.prompt, seen);
+            }
+            NodeKind::Do(job) => {
+                self.lines(job, id);
+                for line in &job.steps {
+                    self.template(id, line, seen);
+                }
             }
             NodeKind::Split(s) => self.optional(id, &s.prompt, seen),
             NodeKind::Merge(m) => self.optional(id, &m.prompt, seen),

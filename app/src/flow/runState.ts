@@ -247,7 +247,7 @@ function applyEvent(state: RunState, event: RunEvent): RunState {
     case "paused":
       return change(state, event.data.node, () => ({ paused: true, limited: true, doing: undefined }));
     case "resumed":
-      return change(resolved(state, event.data.node), event.data.node, () => ({
+      return change(resolved(answered(state, event.data.node), event.data.node), event.data.node, () => ({
         paused: false,
         limited: false,
         status: "running",

@@ -15,8 +15,8 @@ import { answersAt, askedAbout, couldBeFlow, foldsOf, onlyAsks } from "../../flo
 import { showToast } from "../kit/toasts";
 import { Action, ActionLine } from "./ActionLine";
 import { canKeep, type FlowJob } from "../../flow/jobs";
-import { sourcesUnder, usesWeb, type Known, type SourceRow } from "../../flow/sources";
-import { Sources } from "../Sources";
+import { askedBefore, citing, sourcesUnder, usesWeb, type Known, type SourceRow } from "../../flow/sources";
+import { AnswerProof, Sources } from "../Sources";
 
 interface Props {
   talk: Talk;
@@ -115,6 +115,8 @@ export function Transcript({
   }, [busy, chat, web]);
   const sources: Map<number, SourceRow[]> = read && read.chat === chat ? sourcesUnder(items, read.known, busy) : new Map();
 
+  const cited = (text: string) => (read && read.chat === chat ? citing(text, read.known) : text);
+
   const stopJob = (job: FlowJob) => void api.jobStop(job.id);
   const answerJob = (job: FlowJob, node: string, answer: string | null) =>
     api.answerCheckpoint(job.id, node, answer);
@@ -163,17 +165,19 @@ export function Transcript({
           </div>
         );
       case "claude": {
+        const known = read && read.chat === chat && answers.has(at);
+        const before = known ? askedBefore(items, at, sources.has(at)) : null;
         const { asked, wanted, keyed, parts, file } = answerParts(item.text, pasted === true);
         return (
           <div key={at} className="agent-answer">
             {file ? (
               <>
-                {file.before && <Answer text={file.before} />}
+                {file.before && <Answer text={cited(file.before)} />}
                 {proposal(file.file, about, approval(at, file.file))}
-                {file.after && <Answer text={file.after} />}
+                {file.after && <Answer text={cited(file.after)} />}
               </>
             ) : (
-              parts.before && <Answer text={parts.before} />
+              parts.before && <Answer text={cited(parts.before)} />
             )}
             {parts.writing && (
               <p className="hint proposal-wait">
@@ -181,7 +185,7 @@ export function Transcript({
               </p>
             )}
             {parts.file !== null && proposal(parts.file, about, approval(at, parts.file))}
-            {parts.after && <Answer text={parts.after} />}
+            {parts.after && <Answer text={cited(parts.after)} />}
             {asked.writing && (
               <p className="hint proposal-wait">
                 <LoaderCircle size={14} aria-hidden="true" /> Asking for skills…
@@ -195,6 +199,7 @@ export function Transcript({
             )}
             {wanted.needs.length > 0 && connectors?.(wanted.needs, about)}
             {keyed.providers.length > 0 && keys?.(keyed.providers)}
+            {chat && before !== null && <AnswerProof chat={chat} answer={item.text} asked={before} />}
             {sources.has(at) && <Sources rows={sources.get(at)!} />}
             {answers.has(at) && !parts.file && !file && item.text.trim() && (
               <button

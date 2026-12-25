@@ -53,6 +53,8 @@ export function moreSummary(node: FlowNode): string[] {
         node.check !== undefined ? "a check" : "",
         node.on_fail ? "a way out if it fails" : "",
       ].filter(Boolean);
+    case "do":
+      return node.on_fail ? ["a way out if it fails"] : [];
     case "debate":
     case "loop":
       return node.judge_model ? [`judge ${modelName(node.judge_model)}`] : [];

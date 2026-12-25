@@ -1,4 +1,4 @@
-//! Getting what Noon reads the web and works in apps with ready, by itself, after it has started.
+//! Getting what Noon reads the web with ready, by itself, after it has started.
 //! Noon's installer brings it all as files (see `app/bundle-tools.mjs`), and Noon unpacks them into
 //! its own folder. What is not there, as in a Noon that was built without the installer, it
 //! downloads. Each file is one fixed version, checked before it is unpacked. Edge or Chrome is on
@@ -18,7 +18,6 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use super::browser::{Engine, Kind};
-use super::desktop;
 use crate::install::{run_command, Lines, Tool};
 
 /// The files, for each system and chip: the address, the size and the checksum. The installer's are
@@ -48,10 +47,8 @@ const NODE_LEAST: u32 = 20;
 
 const NODE: &str = "node-v26.15.1";
 
-const FREEFALL: &str = "freefall-0.3.0";
-
 /// The address of a file, its size and its checksum.
-type Pinned = (String, u64, String);
+pub(crate) type Pinned = (String, u64, String);
 
 /// One of the things Noon gets ready.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,7 +56,6 @@ pub enum Part {
     Obscura,
     Node,
     Driver,
-    Freefall,
 }
 
 static WAITS: Mutex<Option<String>> = Mutex::new(None);
@@ -83,7 +79,7 @@ fn pinned_here(what: &str) -> Result<Pinned, String> {
         .ok_or_else(|| format!("{what} is not made for this computer."))
 }
 
-fn file_name(url: &str) -> &str {
+pub(crate) fn file_name(url: &str) -> &str {
     url.rsplit('/').next().unwrap_or(url)
 }
 
@@ -92,7 +88,6 @@ fn place(data: &Path, part: Part) -> PathBuf {
         Part::Obscura => OBSCURA,
         Part::Node => NODE,
         Part::Driver => DRIVER,
-        Part::Freefall => FREEFALL,
     })
 }
 
@@ -110,12 +105,6 @@ fn own_node(data: &Path) -> Option<(PathBuf, PathBuf)> {
     let npm = top.join(packages).join("npm/bin/npm-cli.js");
     let node = top.join(node);
     (node.is_file() && npm.is_file()).then_some((node, npm))
-}
-
-/// Noon's own copy of Freefall.
-pub(super) fn own_freefall(data: &Path) -> Option<PathBuf> {
-    let program = "PFiles64/Freefall/bin/freefall-windows.exe";
-    Some(place(data, Part::Freefall).join(program)).filter(|program| program.is_file())
 }
 
 /// The browser Playwright is to drive: its name, what Playwright calls it, and its program.
@@ -190,12 +179,16 @@ pub fn engines(data: &Path) -> Vec<Engine> {
     all
 }
 
-/// Deletes what is left of one that Noon was closed in the middle of.
+/// Deletes what is left of one that Noon was closed in the middle of, and what an earlier Noon got
+/// ready and this one does not use.
 // shortcut: the folder of an older version stays, delete it here once one of the versions changes.
 fn tidy(data: &Path) {
     let left = fs::read_dir(folder(data)).into_iter().flatten().flatten();
-    for one in left.filter(|one| one.file_name().to_string_lossy().starts_with("adding-")) {
-        let _ = gone(&one.path());
+    for one in left {
+        let name = one.file_name().to_string_lossy().into_owned();
+        if name.starts_with("adding-") || name.starts_with("freefall-") {
+            let _ = gone(&one.path());
+        }
     }
 }
 
@@ -225,9 +218,6 @@ fn lacks(data: &Path) -> Vec<Part> {
         if !place(data, Part::Driver).join(DRIVER_CLI).is_file() {
             all.push(Part::Driver);
         }
-    }
-    if cfg!(windows) && desktop::find(data).is_none() {
-        all.push(Part::Freefall);
     }
     all
 }
@@ -284,7 +274,6 @@ async fn add(data: &Path, brought: &Path, part: Part) -> Result<(), String> {
         Part::Driver => File::open(from.join(format!("{DRIVER}.tar.gz")))
             .map_err(|e| broken(&e))
             .and_then(|packed| unpack_all(packed, &out)),
-        Part::Freefall => freefall_into(&out, &from),
     });
     match (part, unpacked.await.map_err(|e| e.to_string())?) {
         // The installer did not bring it.
@@ -305,7 +294,7 @@ async fn add(data: &Path, brought: &Path, part: Part) -> Result<(), String> {
 }
 
 /// Deletes a folder that a program was only just using.
-pub(super) fn gone(folder: &Path) -> Result<(), String> {
+pub(crate) fn gone(folder: &Path) -> Result<(), String> {
     let mut tries = 0;
     loop {
         match fs::remove_dir_all(folder) {
@@ -333,18 +322,26 @@ fn fetched(folder: &Path, brought: &Path, file: &Pinned) -> Result<File, String>
             Err(why) => eprintln!("{url}: the installer's copy is of no use: {why}"),
         }
     }
+    let mut answer = download(url, Duration::from_secs(30 * 60))?;
+    kept(&mut answer.body_mut().as_reader())
+}
+
+/// A file from the internet, to be read as it comes.
+pub(crate) fn download(
+    url: &str,
+    longest: Duration,
+) -> Result<ureq::http::Response<ureq::Body>, String> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .https_only(true)
         .timeout_connect(Some(Duration::from_secs(20)))
-        .timeout_global(Some(Duration::from_secs(30 * 60)))
+        .timeout_global(Some(longest))
         .user_agent("Noon")
         .build()
         .into();
-    let mut answer = agent
+    agent
         .get(url)
         .call()
-        .map_err(|e| format!("{url} could not be downloaded: {e}"))?;
-    kept(&mut answer.body_mut().as_reader())
+        .map_err(|e| format!("{url} could not be downloaded: {e}"))
 }
 
 fn obscura_into(folder: &Path, brought: &Path) -> Result<(), String> {
@@ -373,44 +370,17 @@ fn unpack_all(mut tar: File, folder: &Path) -> Result<(), String> {
         .map_err(|e| broken(&e))
 }
 
-/// Unpacks Freefall's installer. Nothing is installed by that, and Windows asks for nothing.
-fn freefall_into(folder: &Path, brought: &Path) -> Result<(), String> {
-    let mut file = fetched(folder, brought, &pinned_here("Freefall")?)?;
-    // Beside what comes out of it: Windows puts a small installer of the same name there.
-    let (from, name) = (folder.join("from"), "freefall.msi");
-    let installer = from.join(name);
-    fs::create_dir(&from).map_err(|e| broken(&e))?;
-    file.rewind()
-        .and_then(|()| io::copy(&mut file, &mut File::create_new(&installer)?))
-        .map_err(|e| broken(&e))?;
-    drop(file);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        let system = std::env::var_os("SystemRoot").unwrap_or(r"C:\Windows".into());
-        let mut command =
-            std::process::Command::new(Path::new(&system).join(r"System32\msiexec.exe"));
-        // It reads quotes in a way of its own.
-        command.raw_arg(format!(
-            "/a \"{}\" /qn TARGETDIR=\"{}\"",
-            installer.display(),
-            folder.display()
-        ));
-        let ended = command.status().map_err(|e| broken(&e))?;
-        if !ended.success() {
-            return Err(broken(&ended));
-        }
-    }
-    let _ = fs::remove_file(folder.join(name));
-    gone(&from)
-}
-
 fn broken(why: &dyn std::fmt::Display) -> String {
     format!("It could not be unpacked: {why}")
 }
 
 /// Copies exactly the file that is expected, or fails.
-fn keep_checked(mut from: impl Read, to: &mut File, bytes: u64, sha: &str) -> Result<(), String> {
+pub(crate) fn keep_checked(
+    mut from: impl Read,
+    to: &mut File,
+    bytes: u64,
+    sha: &str,
+) -> Result<(), String> {
     let mut hash = Sha256::new();
     let mut have = 0;
     let mut part = vec![0; 256 * 1024];
@@ -437,11 +407,11 @@ fn keep_checked(mut from: impl Read, to: &mut File, bytes: u64, sha: &str) -> Re
 }
 
 /// Takes these files, and no others, out of an archive.
-fn unpack(zip: impl Read + Seek, names: &[&str], into: &Path) -> Result<(), String> {
+pub(crate) fn unpack(zip: impl Read + Seek, names: &[&str], into: &Path) -> Result<(), String> {
     let mut zip = zip::ZipArchive::new(zip).map_err(|e| broken(&e))?;
     for name in names {
         let entry = zip.by_name(name).map_err(|e| broken(&e))?;
-        let mut file = File::create_new(into.join(name)).map_err(|e| broken(&e))?;
+        let mut file = File::create_new(into.join(file_name(name))).map_err(|e| broken(&e))?;
         let size = io::copy(&mut entry.take(MOST_FILE + 1), &mut file).map_err(|e| broken(&e))?;
         if size > MOST_FILE {
             return Err(broken(&format!("{name} is too large")));
@@ -451,7 +421,11 @@ fn unpack(zip: impl Read + Seek, names: &[&str], into: &Path) -> Result<(), Stri
 }
 
 /// The same out of a .tar.gz, which also says that they are programs.
-fn unpack_tar(mut tar: impl Read + Seek, names: &[&str], into: &Path) -> Result<(), String> {
+pub(crate) fn unpack_tar(
+    mut tar: impl Read + Seek,
+    names: &[&str],
+    into: &Path,
+) -> Result<(), String> {
     let broken = |e: io::Error| broken(&e);
     tar.rewind().map_err(broken)?;
     let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(tar));
@@ -461,7 +435,7 @@ fn unpack_tar(mut tar: impl Read + Seek, names: &[&str], into: &Path) -> Result<
         let path = entry.path_bytes().into_owned();
         let found = left.iter().position(|name| name.as_bytes() == path);
         if let (true, Some(at)) = (entry.header().entry_type().is_file(), found) {
-            let to = into.join(left.swap_remove(at));
+            let to = into.join(file_name(left.swap_remove(at)));
             entry.unpack(to).map_err(broken)?;
         }
     }
@@ -564,6 +538,17 @@ mod tests {
     }
 
     #[test]
+    fn what_was_left_half_way_and_what_noon_no_longer_uses_is_deleted() {
+        let data = tempfile::tempdir().unwrap();
+        let there = |name: &str| folder(data.path()).join(name).exists();
+        for name in ["adding-x1", "freefall-0.3.0", NODE] {
+            fs::create_dir_all(folder(data.path()).join(name).join("in")).unwrap();
+        }
+        tidy(data.path());
+        assert!(!there("adding-x1") && !there("freefall-0.3.0") && there(NODE));
+    }
+
+    #[test]
     fn nothing_but_the_named_files_leaves_the_archive() {
         let mut zip = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
         let plain = zip::write::SimpleFileOptions::default();
@@ -624,11 +609,7 @@ mod tests {
 
     #[test]
     fn the_files_are_there_for_every_computer_noon_is_made_for() {
-        for (what, folder) in [
-            ("Obscura", OBSCURA),
-            ("Node.js", NODE),
-            ("Freefall", FREEFALL),
-        ] {
+        for (what, folder) in [("Obscura", OBSCURA), ("Node.js", NODE)] {
             for (system, chip) in [
                 ("windows", "x86_64"),
                 ("linux", "x86_64"),
@@ -636,10 +617,7 @@ mod tests {
                 ("macos", "aarch64"),
             ] {
                 let windows = system == "windows";
-                let Some((url, bytes, sha)) = pinned(what, system, chip) else {
-                    assert!(what == "Freefall" && !windows, "{what} {system} {chip}");
-                    continue;
-                };
+                let (url, bytes, sha) = pinned(what, system, chip).unwrap();
                 let version = folder.rsplit('-').next().unwrap().trim_start_matches('v');
                 assert!(
                     url.starts_with("https://") && url.contains(version),

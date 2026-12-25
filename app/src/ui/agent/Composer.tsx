@@ -1,4 +1,5 @@
 import { Fragment, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { Voice, type Talking } from "./VoiceDialog";
 import { api, type Entry } from "../../api";
 import {
   commandsMatching,
@@ -11,20 +12,18 @@ import {
   tokens,
   triggerAt,
   USUAL_WINDOW,
-  voiceTypingHere,
   type Command,
 } from "../../flow/agent";
 import type { ChatMode } from "../../flow/chat";
 import { autoHint, chatAuto, chatModel, chatModelGroups } from "../../flow/chatModel";
 import { EFFORT_NAMES, effortsFor, modelName, validEffort } from "../../flow/models";
-import { nameIn, readsImages } from "../../flow/modelSearch";
+import { readsImages } from "../../flow/modelSearch";
 import type { Talk } from "../../useChat";
 import {
   ArrowUp,
   AtSign,
   Check,
   ChevronDown,
-  Cpu,
   FilePen,
   Folder,
   Globe,
@@ -42,11 +41,11 @@ import {
 } from "../icons";
 import { Menu } from "../kit/Menu";
 import { showToast } from "../kit/toasts";
-import { ModelMark } from "../art";
 import { ModelChooser } from "../pickers";
-import { ModelCatalog, ModelFavorites, ProviderModels } from "../providerModels";
+import { ModelCatalog, ProviderModels } from "../providerModels";
 import type { SkillChoice } from "../Extras";
 import type { CanvasHand } from "./AgentPanel";
+import { ModelMenu } from "./ModelMenu";
 import { ThisComputer } from "./ThisComputer";
 
 /** `line` is what a mode does in a few words; `hint` is all of it. Green asks, and rose goes furthest by itself. */
@@ -56,7 +55,7 @@ const MODES: { id: ChatMode; name: string; line: string; hint: string; icon: typ
     name: "Ask me first",
     line: "Asks before it changes a file",
     tone: "lime",
-    hint: "Reads this folder on its own. Asks before it changes anything or looks outside it.",
+    hint: "Asks before it changes a file, runs a command or looks outside this folder. On websites and in apps it asks before it sends, pays, deletes or signs in.",
     icon: Hand,
   },
   {
@@ -91,16 +90,20 @@ interface Props {
   defaultModel: string;
   canvas?: CanvasHand;
   skills: SkillChoice[];
-  /** The menu of the working folder, where the top of the window does not show it already. */
-  folderMenu?: ReactNode;
+  /** The menu of the working folder. */
+  folderMenu: ReactNode;
   /** Turns Remote Control on (after asking) or off. */
   onRemote: () => void;
   onNew: () => void;
 }
 
-const VOICE = "Voice typing (Win+H). Windows turns your speech into text.";
-/** The rest of the starred models are in the window with all of them. */
-const MOST_FAVORITES = 7;
+/** What the microphone button says. */
+const voiceWords = (voice: Talking) =>
+  voice.system
+    ? { name: "Voice typing", title: "Voice typing (Win+H). Windows turns your speech into text." }
+    : voice.now === "hearing"
+      ? { name: "Done speaking", title: "Press when you have said it. Escape forgets it." }
+      : { name: "Speak", title: "Speak to Noon. What you say stays on this computer." };
 
 /** How full the conversation is. */
 function Ring({ used, window }: { used: number; window: number | null }) {
@@ -142,7 +145,6 @@ export function Composer({ talk, folder, defaultModel, canvas, skills, folderMen
   const [files, setFiles] = useState<{ dir: string; entries: Entry[] } | null>(null);
   const found = useContext(ProviderModels);
   const catalogs = useContext(ModelCatalog);
-  const favorites = useContext(ModelFavorites).list;
   /** The window the model is chosen in is open. */
   const [choosing, setChoosing] = useState(false);
 
@@ -153,8 +155,8 @@ export function Composer({ talk, folder, defaultModel, canvas, skills, folderMen
   const current = MODES.find((each) => each.id === mode)!;
   const levels = effortsFor(model);
   const effort = validEffort(model, options.effort);
-  const nameOf = (id: string) => nameIn(id, catalogs);
-  const voice = voiceTypingHere(navigator.userAgent);
+  const voice = useContext(Voice);
+  const said = voiceWords(voice);
   /** Pictures in the message that the chosen model is known not to see. */
   const unseen = readsImages(model, catalogs) === false ? picturesIn(draft) : [];
 
@@ -338,6 +340,7 @@ export function Composer({ talk, folder, defaultModel, canvas, skills, folderMen
 
   /** Windows writes what it hears into the box that has the cursor. */
   const speak = () => {
+    if (!voice.system) return voice.press();
     box.current?.focus();
     api.voiceTyping().catch((e) => showToast({ kind: "error", text: String(e) }));
   };
@@ -572,45 +575,21 @@ export function Composer({ talk, folder, defaultModel, canvas, skills, folderMen
               </span>
             )}
             {chat.used > 0 && <Ring used={chat.used} window={chat.window} />}
-            <Menu
-              trigger={
-                <button
-                  type="button"
-                  className="foot-mode foot-model"
-                  aria-label={`Model: ${nameOf(model)}${levels.length ? `, effort: ${effort ? EFFORT_NAMES[effort] : "Default"}` : ""}`}
-                  title={`${who.name}: ${nameOf(model)}. Change the model or how hard it thinks.`}
-                >
-                  <span>{nameOf(model)}</span>
-                  {levels.length > 0 && <span className="foot-effort">{effort ? EFFORT_NAMES[effort] : "Default"}</span>}
-                  <ChevronDown size={13} aria-hidden="true" />
-                </button>
-              }
-              entries={[
-                ...(levels.length
-                  ? [
-                      { id: "effort", label: "Effort", head: true, run: () => {} },
-                      ...[undefined, ...levels].map((level) => ({
-                        id: `effort:${level ?? ""}`,
-                        label: level ? EFFORT_NAMES[level] : "Default",
-                        checked: effort === level,
-                        run: () => talk.change({ effort: level ?? "" }),
-                      })),
-                      null,
-                    ]
-                  : []),
-                { id: "model", label: "Model", head: true, run: () => {} },
-                ...[...new Set([model, ...favorites])].slice(0, MOST_FAVORITES).map((each) => ({
-                  id: each,
-                  label: nameOf(each),
-                  icon: <ModelMark model={each} />,
-                  checked: each === model,
-                  run: () => talk.change({ model: each }),
-                })),
-                { label: "All models…", icon: <Cpu size={16} />, run: () => setChoosing(true) },
-              ]}
-            />
-            {voice && (draft.trim() || chat.busy) && (
-              <button type="button" className="foot-btn" aria-label="Voice typing" title={VOICE} onClick={speak}>
+            <ModelMenu model={model} effort={options.effort} onChange={talk.change} onAll={() => setChoosing(true)} />
+            {voice.now !== "idle" && (
+              <span className="foot-note" role="status">
+                {voice.now === "hearing" ? "Listening…" : "Writing it down…"}
+              </span>
+            )}
+            {voice.can && (draft.trim() || chat.busy) && (
+              <button
+                type="button"
+                className="foot-btn"
+                data-hears={voice.now === "hearing" || undefined}
+                aria-label={said.name}
+                title={said.title}
+                onClick={speak}
+              >
                 <Mic size={17} aria-hidden="true" />
               </button>
             )}
@@ -618,8 +597,15 @@ export function Composer({ talk, folder, defaultModel, canvas, skills, folderMen
               <button type="button" className="foot-send" data-stop aria-label="Stop" title="Stop (Esc)" onClick={talk.stop}>
                 <Square size={13} aria-hidden="true" />
               </button>
-            ) : voice && !draft.trim() ? (
-              <button type="button" className="foot-send" aria-label="Voice typing" title={VOICE} onClick={speak}>
+            ) : voice.can && !draft.trim() ? (
+              <button
+                type="button"
+                className="foot-send"
+                data-hears={voice.now === "hearing" || undefined}
+                aria-label={said.name}
+                title={said.title}
+                onClick={speak}
+              >
                 <Soundwave size={18} aria-hidden="true" />
               </button>
             ) : (

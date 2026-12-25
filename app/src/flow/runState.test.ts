@@ -276,6 +276,21 @@ describe("a limit", () => {
     expect(going.nodes.a.status).toBe("running");
   });
 
+  it("asks nothing any more once the step goes on, wherever it was answered", () => {
+    const state = play(event("started", "a"), {
+      type: "checkpoint",
+      run: "r1",
+      node: "a",
+      message: "The step wants to press Send, this once.",
+      input: "",
+      plan: false,
+      reconciliation: false,
+      question: true,
+    });
+    expect(state.checkpoints).toHaveLength(1);
+    expect(apply(state, event("resumed", { node: "a" })).checkpoints).toEqual([]);
+  });
+
   it("remembers that the model could not be had", () => {
     const state = play(
       event("started", "a"),

@@ -31,6 +31,7 @@ describe("an action in plain words", () => {
 
   it("names the site, the app or the file", () => {
     expect(words("mcp__noon__browser_navigate", "https://www.books.toscrape.com/?q=1")).toBe("Read books.toscrape.com");
+    expect(words("mcp__noon__research", "How high is it?")).toBe("Looked up How high is it?");
     expect(words("browser_extract", "the price, on https://a.com/b/")).toBe("Read more of a.com/b");
     expect(words("desktop_task", "testpad: type hello, then press Mark ready")).toBe("Worked in testpad");
     expect(words("Write", "notes/a.md")).toBe("Wrote notes/a.md");
@@ -47,9 +48,22 @@ describe("an action in plain words", () => {
   it("says what was done in an app", () => {
     expect(words("mcp__noon__desktop_observe", "testpad")).toBe("Read testpad");
     expect(words("desktop_launch_app", "Notepad", "running")).toBe("Open an app on this computer: Notepad");
+    expect(words("desktop_note", "mail: Sign with Best, Sam")).toBe("Kept a note for mail: Sign with Best, Sam");
     expect(words("mcp__noon__desktop_act", 'press "Next", in testpad')).toBe('Pressed "Next", in testpad');
     expect(words("desktop_act", 'add "Bo" to "Notes", in testpad')).toBe('Added "Bo" to "Notes", in testpad');
+    expect(words("desktop_act", "collect the list, in maps")).toBe("Collected the list, in maps");
+    expect(words("desktop_act", 'point at "File", in pad')).toBe('Pointed at "File", in pad');
+    expect(words("desktop_act", 'drag "a.txt" onto "Bin", in pad', "failed")).toBe('Could not drag "a.txt" onto "Bin", in pad');
     expect(words("desktop_list_windows", "")).toBe("Looked which apps are open");
+    expect(words("mcp__noon__desktop_show", "testpad")).toBe("Showed you how in testpad");
+    expect(words("desktop_show", "testpad", "running")).toBe("Show you how in an app: testpad");
+  });
+
+  it("says all of the steps that were done in one go", () => {
+    const steps = 'in "testpad", press "Next"';
+    expect(words("mcp__noon__do_steps", steps)).toBe(`Did these steps: ${steps}`);
+    expect(words("do_steps", steps, "running")).toBe(`Do these steps: ${steps}`);
+    expect(words("do_steps", steps, "failed")).toBe(`Could not do these steps: ${steps}`);
   });
 
   it("says what is going on, and what did not work", () => {
@@ -122,7 +136,7 @@ describe("a flow of what was done", () => {
   };
 
   it("is offered once something was done that may be wanted again", () => {
-    for (const name of ["browser_navigate", "mcp__noon__desktop_act", "WebSearch", "Write", "mcp__gmail__send_mail"])
+    for (const name of ["browser_navigate", "mcp__noon__desktop_act", "do_steps", "WebSearch", "Write", "mcp__gmail__send_mail"])
       expect(couldBeFlow([you(), tool(name, "x"), said]), name).toBe(true);
     for (const name of ["Read", "Grep", "TodoWrite", "mcp__noon__list_flows", "desktop_list_windows"])
       expect(couldBeFlow([you(), tool(name, "x"), said]), name).toBe(false);
@@ -131,6 +145,9 @@ describe("a flow of what was done", () => {
     expect(couldBeFlow([you(), tool("Write", "a.txt"), ask("Bash", "x", "denied"), said])).toBe(false);
     expect(couldBeFlow([you(), tool("Write", "a.txt"), tool("Bash", "x", "failed"), said])).toBe(false);
     expect(couldBeFlow([you(), tool("Bash", "x", "failed"), tool("Bash", "y"), said])).toBe(true);
+    // The person did it themself.
+    const shown = [tool("desktop_observe", "testpad"), tool("mcp__noon__desktop_show", "testpad")];
+    expect(couldBeFlow([you(), ...shown, said])).toBe(false);
   });
 
   it("stays through small talk, and waits for the answer", () => {

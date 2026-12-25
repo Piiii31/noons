@@ -1,12 +1,14 @@
 //! What Linux lets programs such as screen readers see and do in the windows that are open:
-//! AT-SPI, over D-Bus. It is the same on X11 and on Wayland, and nothing here touches the person's
-//! mouse or keyboard.
+//! AT-SPI, over D-Bus. It is the same on X11 and on Wayland, and nothing in it touches the person's
+//! mouse or keyboard. Their mouse is used only where that did nothing, and only with X11.
 //!
 //! How it connects, how a press is told from other actions and that a password box is never read
 //! come from Freefall (MIT, see THIRD_PARTY_NOTICES.md).
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::ffi::c_ulong;
+use std::fmt::Debug;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -16,17 +18,22 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 use std::{env, fs, io};
 
+use futures_util::future::{join, join3, join5};
+use futures_util::stream::{FuturesUnordered, StreamExt};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use zbus::blocking::connection::Builder;
 use zbus::blocking::{Connection, Proxy};
 use zbus::zvariant::{DynamicType, OwnedObjectPath, OwnedValue, Type, Value};
+use zbus::Message;
 
-use super::apps::{self, Deed, Desk, Go, Opened, Thing};
+use super::apps::{self, mouse, Deed, Desk, Go, Hand, Opened, Thing};
 use super::{desktop, x11};
 
 /// The most that is read of a window: things in all, things in one other thing, and for how long.
 const MOST_THINGS: usize = 1_500;
+/// The same with what is out of sight.
+const MOST_AWAY: usize = 10_000;
 const MOST_IN_ONE: usize = 100;
 const MOST_TIME: Duration = Duration::from_secs(5);
 /// The most entries of one list that are looked at. A sheet has millions, and an app that is asked
@@ -59,6 +66,8 @@ pub(super) const FRAMES: &str = "mutter-x11-frames";
 /// Stands in a text where another thing is.
 const PART: char = '\u{FFFC}';
 const SHUT: &str = "what it opens would take the person's keyboard, so Noon leaves it closed. Ask the person to choose there";
+const LOST: &str = "the window does not tell where it is";
+const NO_FOCUS: &str = "On Linux Noon works in apps without the keyboard, so nothing needs the focus: use `click` or `type`";
 const NO_KEYS: &str = "On Linux Noon presses only the shortcuts that stand in an app's own menus, as others would take the person's keyboard. Use `click` on a button or on an entry of a menu, or `type`";
 
 /// What a thing says of itself, by the numbers of `atspi-constants.h`.
@@ -76,12 +85,15 @@ const SELECTED: u32 = 23;
 const SENSITIVE: u32 = 24;
 const SHOWING: u32 = 25;
 const VERTICAL: u32 = 29;
+const VISIBLE: u32 = 30;
 const MANAGES_DESCENDANTS: u32 = 31;
 const INDETERMINATE: u32 = 32;
 const HAS_POPUP: u32 = 42;
 
 const LABEL: u32 = 29;
 const PASSWORD: u32 = 40;
+/// What scrolls is in it, with its bars.
+const PANE: u32 = 49;
 const WINDOW: u32 = 69;
 
 const SCREEN: u32 = 0;
@@ -97,8 +109,14 @@ fn unfolded() -> MutexGuard<'static, Vec<String>> {
 
 /// A thing of an app: the app's name on the bus, and the thing's there.
 type Spot = (String, OwnedObjectPath);
+/// Left, top, how wide and how high.
+type Place = (i32, i32, i32, i32);
 
-struct Bus(Connection);
+struct Bus {
+    line: Connection,
+    /// Answers that were asked for ahead, by their questions (see `ahead`).
+    known: RefCell<HashMap<String, Message>>,
+}
 
 /// What is asked of each thing.
 #[derive(Clone)]
@@ -134,8 +152,25 @@ impl Node {
     }
 }
 
+/// What a thing holds is asked with this, and with `held` of `Accessible.Name` or the like.
+const HOLDS: &str = "Properties.Get";
+
+fn held(what: &str) -> Option<(String, &str)> {
+    let (kind, what) = what.split_once('.')?;
+    Some((format!("org.a11y.atspi.{kind}"), what))
+}
+
+fn question(of: &Spot, what: &str, with: &impl Debug) -> String {
+    format!("{}{} {what} {with:?}", of.0, of.1)
+}
+
 fn key_of(spot: &Spot) -> String {
     format!("{}{}", spot.0, spot.1)
+}
+
+fn spot_of(key: &str) -> Option<Spot> {
+    let (app, path) = key.split_at(key.find('/')?);
+    Some((app.into(), OwnedObjectPath::try_from(path).ok()?))
 }
 
 fn why(e: zbus::Error) -> String {
@@ -167,7 +202,12 @@ impl Bus {
         let bus = Builder::address(address()?.as_str())
             .map(|bus| bus.method_timeout(ANSWER))
             .and_then(Builder::build);
-        bus.map(Bus).map_err(why)
+        bus.map(Bus::on).map_err(why)
+    }
+
+    fn on(line: Connection) -> Self {
+        let known = RefCell::default();
+        Bus { line, known }
     }
 
     /// Asks a thing something, such as `Accessible.GetRole`.
@@ -175,14 +215,143 @@ impl Bus {
         &self,
         of: &Spot,
         what: &str,
-        with: &(impl Serialize + DynamicType),
+        with: &(impl Serialize + DynamicType + Debug),
     ) -> zbus::Result<R> {
-        let (kind, what) = what.split_once('.').unwrap_or_default();
-        let kind = format!("org.a11y.atspi.{kind}");
-        let told = self
-            .0
-            .call_method(Some(of.0.as_str()), &of.1, Some(kind), what, with)?;
+        let known = self.known.borrow().get(&question(of, what, with)).cloned();
+        let told = match known {
+            Some(told) => told,
+            None => zbus::block_on(self.asks(of, what, with))?,
+        };
         told.body().deserialize()
+    }
+
+    async fn asks(
+        &self,
+        of: &Spot,
+        what: &str,
+        with: &(impl Serialize + DynamicType),
+    ) -> zbus::Result<Message> {
+        let (kind, what) = what.split_once('.').unwrap_or_default();
+        let kind = match kind {
+            "Properties" => "org.freedesktop.DBus.Properties".into(),
+            kind => format!("org.a11y.atspi.{kind}"),
+        };
+        let line = self.line.inner();
+        line.call_method(Some(of.0.as_str()), &of.1, Some(kind), what, with)
+            .await
+    }
+
+    /// Asks it and keeps the answer.
+    async fn learns<R: DeserializeOwned + Type>(
+        &self,
+        of: &Spot,
+        what: &str,
+        with: &(impl Serialize + DynamicType + Debug),
+    ) -> Option<R> {
+        let told = self.asks(of, what, with).await.ok()?;
+        let question = question(of, what, with);
+        self.known.borrow_mut().insert(question, told.clone());
+        told.body().deserialize().ok()
+    }
+
+    async fn learns_what<T: TryFrom<OwnedValue>>(&self, of: &Spot, what: &str) -> Option<T> {
+        let value: OwnedValue = self.learns(of, HOLDS, &held(what)?).await?;
+        T::try_from(value).ok()
+    }
+
+    /// Asks ahead what the reading of a thing and of all in it asks anyway, many questions at once:
+    /// one after the other takes five times as long. `forgets` has to come after it, as an app goes
+    /// on.
+    fn ahead(&self, of: &Spot, to: &Reading) {
+        /// So many things are asked about at once.
+        const AT_ONCE: usize = 10;
+        let any = to.unfolded || to.away;
+        zbus::block_on(async {
+            let mut open = VecDeque::from([(of.clone(), true)]);
+            let mut busy = FuturesUnordered::new();
+            let mut left = to.most();
+            loop {
+                while busy.len() < AT_ONCE && left > 0 && Instant::now() < to.until {
+                    let Some((spot, any)) = open.pop_front() else {
+                        break;
+                    };
+                    busy.push(self.learns_all(spot, any, to.places));
+                    left -= 1;
+                }
+                let Some((pane, inner)) = busy.next().await else {
+                    return;
+                };
+                open.extend(inner.into_iter().map(|one| (one, any || pane)));
+            }
+        });
+    }
+
+    /// Asks one thing all of that. Gives what is in it, and whether that is a `PANE`.
+    async fn learns_all(&self, spot: Spot, any: bool, places: bool) -> (bool, Vec<Spot>) {
+        let of = &spot;
+        let states: Option<Vec<u32>> = self.learns(of, "Accessible.GetState", &()).await;
+        let states = states.unwrap_or_default();
+        let is = |state: u32| {
+            let part = states.get(state as usize / 32);
+            part.is_some_and(|part| part >> (state % 32) & 1 == 1)
+        };
+        if !any && !is(SHOWING) {
+            return (false, Vec::new());
+        }
+        let (can, role, _) = join3(
+            self.learns::<Vec<String>>(of, "Accessible.GetInterfaces", &()),
+            self.learns::<u32>(of, "Accessible.GetRole", &()),
+            self.learns_what::<String>(of, "Accessible.Name"),
+        )
+        .await;
+        let can = can.unwrap_or_default();
+        let can = |what: &str| can.iter().any(|one| one.ends_with(what));
+        let kind = role_of(role.unwrap_or_default());
+        // What is typed in a box is not asked for before it is known to be no password.
+        let words = ["text", "listitem", "generic", "window", "document"].contains(&kind);
+        let (inner, ..) = join5(
+            async {
+                match is(MANAGES_DESCENDANTS) || kind == "table" {
+                    true => None,
+                    false => self.learns(of, "Accessible.GetChildren", &()).await,
+                }
+            },
+            async {
+                if words && can(".Text") {
+                    let count = self.learns_what::<i32>(of, "Text.CharacterCount").await;
+                    if let Some(count @ 1..) = count {
+                        let part = (0, count.min(MOST_TEXT));
+                        self.learns::<String>(of, "Text.GetText", &part).await;
+                    }
+                }
+            },
+            async {
+                if can(".Action") {
+                    join(
+                        self.learns_what::<i32>(of, "Action.NActions"),
+                        self.learns::<String>(of, "Action.GetName", &(0,)),
+                    )
+                    .await;
+                }
+            },
+            async {
+                if places && can(".Component") {
+                    self.learns::<Place>(of, "Component.GetExtents", &(SCREEN,))
+                        .await;
+                }
+            },
+            async {
+                if kind == "link" {
+                    self.learns::<String>(of, "Hyperlink.GetURI", &(0,)).await;
+                }
+            },
+        )
+        .await;
+        (role == Some(PANE), inner.unwrap_or_default())
+    }
+
+    fn forgets(&self) {
+        self.known.borrow_mut().clear();
     }
 
     /// Asks for something that an app does at once, on a line of its own where it has one. A GTK 3
@@ -191,7 +360,7 @@ impl Bus {
         &self,
         of: &Spot,
         what: &str,
-        with: &(impl Serialize + DynamicType),
+        with: &(impl Serialize + DynamicType + Debug),
     ) -> zbus::Result<R> {
         self.line(of).as_ref().unwrap_or(self).ask(of, what, with)
     }
@@ -211,32 +380,19 @@ impl Bus {
                 .and_then(Builder::build);
             send.send(line)
         });
-        heard.recv_timeout(ANSWER).ok()?.ok().map(Self)
+        heard.recv_timeout(ANSWER).ok()?.ok().map(Self::on)
     }
 
     /// Something a thing holds, such as `Accessible.Name`.
     fn get<T: TryFrom<OwnedValue>>(&self, of: &Spot, what: &str) -> Option<T> {
-        let (kind, what) = what.split_once('.')?;
-        let told = self.0.call_method(
-            Some(of.0.as_str()),
-            &of.1,
-            Some("org.freedesktop.DBus.Properties"),
-            "Get",
-            &(format!("org.a11y.atspi.{kind}"), what),
-        );
-        let value: OwnedValue = told.ok()?.body().deserialize().ok()?;
+        let value: OwnedValue = self.ask(of, HOLDS, &held(what)?).ok()?;
         T::try_from(value).ok()
     }
 
     /// Sets a slider, a number or a scroll bar.
     fn set(&self, of: &Spot, value: f64) -> Result<(), String> {
-        let told = self.0.call_method(
-            Some(of.0.as_str()),
-            &of.1,
-            Some("org.freedesktop.DBus.Properties"),
-            "Set",
-            &("org.a11y.atspi.Value", "CurrentValue", Value::from(value)),
-        );
+        let value = ("org.a11y.atspi.Value", "CurrentValue", Value::from(value));
+        let told = zbus::block_on(self.asks(of, "Properties.Set", &value));
         told.map(|_| ()).map_err(why)
     }
 
@@ -338,9 +494,8 @@ impl Bus {
 
     /// Where it is, when that is told: from the corner of `SCREEN` or of its `OWN_WINDOW`.
     fn area(&self, of: &Spot, from: u32) -> Option<[i32; 4]> {
-        let told: zbus::Result<(i32, i32, i32, i32)> =
-            self.ask(of, "Component.GetExtents", &(from,));
-        let (left, top, wide, high) = told.ok()?;
+        let told: Place = self.ask(of, "Component.GetExtents", &(from,)).ok()?;
+        let (left, top, wide, high) = told;
         // What does not show may be told to be at the lowest number there is.
         let shows = wide > 0 && high > 0 && left > i32::MIN / 2 && top > i32::MIN / 2;
         shows.then(|| [left, top, left + wide, top + high])
@@ -364,7 +519,7 @@ impl Bus {
 
     fn process(&self, app: &Spot) -> Option<u32> {
         let bus = "org.freedesktop.DBus";
-        let told = self.0.call_method(
+        let told = self.line.call_method(
             Some(bus),
             "/org/freedesktop/DBus",
             Some(bus),
@@ -505,8 +660,9 @@ pub(super) fn windows() -> Vec<Opened> {
     all.into_iter().map(|(one, _)| one).collect()
 }
 
-/// For how long nobody has touched the keyboard or the mouse. Nothing waits where that is not told.
-fn idle() -> Duration {
+/// For how long the person has not touched the keyboard or the mouse. Nothing waits where that is not
+/// told.
+pub(super) fn idle() -> Duration {
     const GNOME: &str = "org.gnome.Mutter.IdleMonitor";
     let told = Connection::session().and_then(|bus| {
         let path = "/org/gnome/Mutter/IdleMonitor/Core";
@@ -514,7 +670,7 @@ fn idle() -> Duration {
         told.body().deserialize::<u64>()
     });
     let told = told.ok().map(Duration::from_millis);
-    told.or_else(x11::idle).unwrap_or(Duration::MAX)
+    x11::persons(told.or_else(x11::idle).unwrap_or(Duration::MAX))
 }
 
 fn role_of(role: u32) -> &'static str {
@@ -540,7 +696,8 @@ fn role_of(role: u32) -> &'static str {
         91 => "treeitem",
         55 | 66 => "table",
         10 | 57 => "columnheader",
-        26 | 27 => "img",
+        // A canvas is one too.
+        6 | 26 | 27 => "img",
         54 => "status",
         63 => "toolbar",
         82 | 92..=96 => "document",
@@ -568,13 +725,42 @@ struct Reading {
     unfolded: bool,
     /// The same for each menu in it, also when nobody asked for that one.
     whole: bool,
+    /// So is what is only out of sight.
+    away: bool,
+    /// What is taken in now is in a `PANE`. Of a part that was scrolled there, GTK 3 says that it
+    /// does not show, and of what is in it the truth.
+    pane: bool,
     things: Vec<Thing>,
     until: Instant,
 }
 
 impl Reading {
+    fn of(window: &Opened, kit: String, top: Node) -> Self {
+        Reading {
+            page: desktop::browser(&window.app),
+            places: env::var_os("WAYLAND_DISPLAY").is_none() && kit != NEW_GTK,
+            top: Some(top),
+            kit,
+            office: window.app == OFFICE,
+            unfolded: false,
+            whole: false,
+            away: false,
+            pane: false,
+            things: Vec::new(),
+            until: Instant::now() + MOST_TIME,
+        }
+    }
+
+    fn most(&self) -> usize {
+        if self.away {
+            MOST_AWAY
+        } else {
+            MOST_THINGS
+        }
+    }
+
     fn full(&self) -> bool {
-        self.things.len() >= MOST_THINGS || Instant::now() >= self.until
+        self.things.len() >= self.most() || Instant::now() >= self.until
     }
 
     fn say(&mut self, deep: usize, key: String, words: &str) {
@@ -623,10 +809,11 @@ impl Seer {
             if to.full() {
                 return;
             }
+            to.pane = of.role == PANE;
             let taken = self.take(spot, (&of.spot, at as i32), deep, to);
             say(to);
             shown += usize::from(taken);
-            if shown == MOST_IN_ONE && at + 1 < all.len() {
+            if shown == MOST_IN_ONE && at + 1 < all.len() && !to.away {
                 let more = "There is more here: scroll, or look for it another way";
                 to.say(deep, String::new(), more);
                 return;
@@ -636,7 +823,9 @@ impl Seer {
 
     /// Takes in one thing, with what is in it. Says whether it is one that shows.
     fn take(&self, spot: &Spot, holder: (&Spot, i32), deep: usize, to: &mut Reading) -> bool {
-        let Some(mut one) = self.bus.node(spot, to.unfolded).filter(|_| deep < 200) else {
+        let one = self.bus.node(spot, to.unfolded || to.away || to.pane);
+        let shows = |one: &Node| to.unfolded || one.is(SHOWING) || one.is(VISIBLE);
+        let Some(mut one) = one.filter(|one| deep < 200 && shows(one)) else {
             return false;
         };
         one.holder = Some((holder.0.clone(), holder.1));
@@ -791,7 +980,6 @@ impl Seer {
         let area = (usable && to.places)
             .then(|| self.bus.area(spot, SCREEN))
             .flatten();
-        let [left, top, right, bottom] = area.unwrap_or_default();
         to.things.push(Thing {
             deep,
             key: key.clone(),
@@ -802,7 +990,7 @@ impl Seer {
             marks,
             usable,
             secret,
-            at: ((left + right) / 2, (top + bottom) / 2),
+            area: area.unwrap_or_default(),
         });
         if shut && open {
             self.deeds(deep + 1, to);
@@ -814,12 +1002,12 @@ impl Seer {
                 "textbox" | "spinbutton" | "slider" | "progressbar" | "scrollbar"
             )
         {
-            let before = to.unfolded;
+            let before = (to.unfolded, to.away);
             if matches!(role, "submenu" | "combobox") {
-                to.unfolded = open || to.whole;
+                (to.unfolded, to.away) = (open || to.whole, false);
             }
             self.inside(&one, &words, deep + 1, to);
-            to.unfolded = before;
+            (to.unfolded, to.away) = before;
         }
         self.found.borrow_mut().insert(key, one);
         true
@@ -905,6 +1093,8 @@ impl Seer {
             office: false,
             unfolded: true,
             whole: true,
+            away: false,
+            pane: false,
             things: Vec::new(),
             until: Instant::now() + MOST_TIME,
         };
@@ -932,6 +1122,10 @@ impl Seer {
     }
 
     fn press(&self, one: &Node, role: &str, page: bool) -> Result<(), String> {
+        // The only press that GTK has for a box is Enter.
+        if matches!(role, "textbox" | "spinbutton") && !web(&self.bus.kit(&one.spot)) {
+            return Err(NO_FOCUS.into());
+        }
         unfolded().clear();
         // Of an entry in a list, the action may be what a double click does.
         if !page && matches!(role, "option" | "tab" | "treeitem") && self.select(one) {
@@ -990,9 +1184,13 @@ impl Seer {
             false => self.bus.ask(spot, "EditableText.SetTextContents", &(text,)),
         };
         let taken: bool = done.map_err(why)?;
-        sleep(SETTLE);
         // Some say yes to everything.
-        let same = !text.is_empty() && self.bus.text(spot) == before;
+        let since = Instant::now();
+        let mut same = !text.is_empty();
+        while same && self.bus.text(spot) == before && since.elapsed() < SETTLE {
+            sleep(Duration::from_millis(20));
+        }
+        same &= self.bus.text(spot) == before;
         match taken && (!same || (!add && before == text)) {
             true => Ok(()),
             false => Err("the app did not take the text".into()),
@@ -1109,7 +1307,7 @@ impl Seer {
         let before = told("Value.CurrentValue");
         let to = (before + step * steps).clamp(from, most.max(from));
         if to == before {
-            return Err("it does not go further that way".into());
+            return Err(apps::AT_END.into());
         }
         self.bus.set(spot, to)
     }
@@ -1153,13 +1351,63 @@ impl Seer {
                 }
             }
         }
-        let (_, next) = next.ok_or("it does not go further that way")?;
+        let (_, next) = next.ok_or(apps::AT_END)?;
         let edge = if up { BOTTOM_EDGE } else { TOP_EDGE };
         match self.bus.ask(&next, "Component.ScrollTo", &(edge,)) {
             Ok(true) => Ok(()),
             Ok(false) => Err("the page did not scroll".into()),
             Err(e) => Err(why(e)),
         }
+    }
+
+    /// Where a window is on the bus, which one it is for X11, and where on the screen.
+    fn on_x11(&self, window: isize) -> Option<(Spot, c_ulong, [i32; 4])> {
+        let spot = self.windows.borrow().get(&window).cloned()?;
+        let area = self.bus.area(&spot, SCREEN)?;
+        let own = x11::window_of(self.bus.process(&spot)?, area)?;
+        Some((spot, own, area))
+    }
+
+    /// Clicks in the middle of a thing, or turns the wheel there or in the middle of the window, with
+    /// the person's mouse.
+    fn there(
+        &self,
+        window: &Opened,
+        thing: Option<&Thing>,
+        deed: &Deed,
+        go: Go,
+    ) -> Result<(), String> {
+        let (spot, own, area) = self.on_x11(window.window).ok_or(LOST)?;
+        let [left, top, right, bottom] = thing.map_or(area, |thing| thing.area);
+        let at = ((left + right) / 2, (top + bottom) / 2);
+        apps::hands_off(idle, apps::TO_REST, go)?;
+        x11::bring(own);
+        let clear = |place| {
+            // Where something is let go only the window counts.
+            let its =
+                || place != at || thing.is_none_or(|thing| self.lies(&spot, &thing.key, place));
+            x11::is_at(own, place) && its()
+        };
+        // No app goes on by more than about so many dots for each, and nothing may be left out.
+        let notches = ((bottom - top) / 120).clamp(1, 10) as usize;
+        mouse::lent(&x11::Own, at, deed, notches, &clear, go)
+    }
+
+    /// Whether a click at a place goes to this thing or to something in it. An app that does not
+    /// tell so exactly names something around it, or nothing.
+    fn lies(&self, window: &Spot, key: &str, (x, y): (i32, i32)) -> bool {
+        let there =
+            (self.bus).ask::<Spot>(window, "Component.GetAccessibleAtPoint", &(x, y, SCREEN));
+        let Some(there) = there.ok().filter(|there| !there.1.ends_with("/null")) else {
+            return true;
+        };
+        let found = self.found.borrow();
+        let up = |key: &String| Some(key_of(&found.get(key)?.holder.as_ref()?.0));
+        let holds = |outer: &str, inner: &str| {
+            std::iter::successors(Some(inner.to_string()), up).any(|key| key == outer)
+        };
+        let there = key_of(&there);
+        holds(key, &there) || holds(&there, key)
     }
 }
 
@@ -1192,7 +1440,7 @@ impl Desk for Seer {
         let all = self.bus.windows();
         let spots = all.iter().map(|(one, spot)| (one.window, spot.clone()));
         *self.windows.borrow_mut() = spots.collect();
-        // Which lies above which is not told, so none counts as hidden by another one.
+        // Which lies above which is told by X11 only (see `over`).
         let area = [0; 4];
         all.into_iter()
             .map(|(one, _)| Opened { area, ..one })
@@ -1213,20 +1461,12 @@ impl Desk for Seer {
             self.bus.ask(&top.spot, "Accessible.GetAttributes", &());
         let mut turn = 0;
         loop {
-            let mut reading = Reading {
-                page: desktop::browser(&window.app),
-                places: env::var_os("WAYLAND_DISPLAY").is_none() && kit != NEW_GTK,
-                top: Some(top.clone()),
-                kit: kit.clone(),
-                office: window.app == OFFICE,
-                unfolded: false,
-                whole: false,
-                things: Vec::new(),
-                until: Instant::now() + MOST_TIME,
-            };
+            let mut reading = Reading::of(window, kit.clone(), top.clone());
+            self.bus.ahead(&top.spot, &reading);
             self.inside(&top, "", 0, &mut reading);
+            self.bus.forgets();
             // Browsers begin to tell what is in a page, and where it is, when they are first asked.
-            let placed = |at: usize| !reading.places || reading.things[at].at != (0, 0);
+            let placed = |at: usize| !reading.places || reading.things[at].area != [0; 4];
             let page = reading.things.iter().position(|t| t.role == "document");
             let empty = match page {
                 Some(at) if reading.page && !placed(at) => true,
@@ -1249,13 +1489,90 @@ impl Desk for Seer {
         }
     }
 
+    fn all_in(&self, window: &Opened, on: &Thing) -> Result<Vec<Thing>, String> {
+        let one = self.found.borrow().get(&on.key).cloned();
+        let one = one.ok_or(apps::CHANGED)?;
+        let (holder, at) = one.holder.clone().ok_or(apps::CHANGED)?;
+        let mut to = Reading::of(window, self.bus.kit(&one.spot), one.clone());
+        to.away = true;
+        self.bus.ahead(&one.spot, &to);
+        self.take(&one.spot, (&holder, at), 0, &mut to);
+        self.bus.forgets();
+        // The first one is the list itself.
+        Ok(to.things.split_off(1.min(to.things.len())))
+    }
+
+    fn over(&self, window: isize) -> Option<([i32; 4], Vec<[i32; 4]>)> {
+        x11::over(self.on_x11(window)?.1)
+    }
+
+    fn brings(&self, _: &Opened, key: &str) -> Result<(), String> {
+        const ANYWHERE: u32 = 6;
+        let mut one = spot_of(key).ok_or(apps::CHANGED)?;
+        if let Ok(true) = self.bus.ask(&one, "Component.ScrollTo", &(ANYWHERE,)) {
+            return Ok(());
+        }
+        // GTK does not know that. So the bar beside the list goes down as far as this is in it.
+        let bar = |one: &Spot| {
+            let one = self.bus.node(one, false)?;
+            (role_of(one.role) == "scrollbar" && one.is(VERTICAL)).then_some(one.spot)
+        };
+        let (mut far, mut most) = (0.0, 1);
+        for _ in 0..20 {
+            let holder: Spot = self
+                .bus
+                .get(&one, "Accessible.Parent")
+                .ok_or(apps::CHANGED)?;
+            let count: i32 = self.bus.get(&holder, "Accessible.ChildCount").unwrap_or(0);
+            // Such a bar stands beside few other things.
+            let all = if count < 10 {
+                self.bus.children(&holder)
+            } else {
+                Vec::new()
+            };
+            if let Some(bar) = all.iter().find_map(bar) {
+                let told = |what| self.bus.get::<f64>(&bar, what).unwrap_or(0.0);
+                let (from, to) = (told("Value.MinimumValue"), told("Value.MaximumValue"));
+                return self.bus.set(&bar, from + (to - from) * far);
+            }
+            if count > most {
+                let at = self.bus.ask(&one, "Accessible.GetIndexInParent", &());
+                (far, most) = (f64::from(at.unwrap_or(0i32)) / f64::from(count - 1), count);
+            }
+            one = holder;
+        }
+        Err(apps::CHANGED.into())
+    }
+
+    fn glance(&self, window: isize, part: [i32; 4]) -> Option<Vec<[u8; 4]>> {
+        let (_, own, _) = self.on_x11(window)?;
+        x11::photo(own, part).map(|shot| shot.part(part))
+    }
+
+    fn lets_go(&self) {
+        mouse::back(&x11::Own);
+    }
+
+    fn hands(&self, deed: &Deed) -> &'static [Hand] {
+        match deed {
+            Deed::Press | Deed::Scroll { .. } if x11::has_mouse() => &[Hand::Quiet, Hand::Mouse],
+            Deed::Hover | Deed::Drag { .. } if x11::has_mouse() => &[Hand::Mouse],
+            Deed::Hover | Deed::Drag { .. } => &[],
+            _ => &[Hand::Quiet],
+        }
+    }
+
     fn does(
         &self,
         window: &Opened,
         thing: Option<&Thing>,
         deed: &Deed,
+        hand: Hand,
         go: Go,
     ) -> Result<(), String> {
+        if hand == Hand::Mouse {
+            return self.there(window, thing, deed, go);
+        }
         let one = thing.and_then(|thing| self.found.borrow().get(&thing.key).cloned());
         let role = thing.map(|thing| thing.role.as_str()).unwrap_or_default();
         let needed = || one.as_ref().ok_or("it is gone".to_string());
@@ -1281,7 +1598,15 @@ impl Desk for Seer {
             Deed::Add(text) => self.write(needed()?, role, text, true)?,
             Deed::Keys(_) if page && role != "slider" => return Err(NO_KEYS.into()),
             Deed::Keys(keys) => self.keys(one.as_ref(), &keys.said)?,
-            Deed::Focus => return Err("On Linux Noon works in apps without the keyboard, so nothing needs the focus: use `click` or `type`".into()),
+            Deed::Focus if thing.is_none() && x11::has_mouse() => {
+                let (_, own, _) = self.on_x11(window.window).ok_or(LOST)?;
+                apps::hands_off(idle, apps::TO_REST, go)?;
+                x11::bring(own);
+            }
+            Deed::Focus => return Err(NO_FOCUS.into()),
+            Deed::Click { .. } | Deed::Hover | Deed::Drag { .. } => {
+                return Err(apps::NO_PLACES.into())
+            }
             Deed::Scroll { up } if role == "document" => self.scroll_page(needed()?, *up)?,
             Deed::Scroll { up } => {
                 // So many of its steps are about a page. Those of LibreOffice are lines.
@@ -1289,7 +1614,6 @@ impl Desk for Seer {
                 self.moved(&needed()?.spot, if *up { -page } else { page })?
             }
         }
-        sleep(SETTLE);
         Ok(())
     }
 

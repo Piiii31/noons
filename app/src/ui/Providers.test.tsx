@@ -3,7 +3,7 @@ import { describe, expect, test, vi } from "vitest";
 import type { ProviderStatus } from "../api";
 import type { ProviderId } from "../flow/providers";
 import { setServices } from "../flow/services";
-import { AddService, CliCheck, ProviderList, type CardActions } from "./Providers";
+import { AddService, AccountLimits, ProviderList, type CardActions } from "./Providers";
 
 const status = (patch: Partial<ProviderStatus> & { id: string }): ProviderStatus => ({
   reach: "server",
@@ -125,12 +125,11 @@ describe("the providers page", () => {
     expect(html).toContain("<code>gemini:gemini-2.5-pro</code> in a flow file");
   });
 
-  test("a CLI probe requires an explicit choice and warns about cost", () => {
-    const html = renderToStaticMarkup(<CliCheck provider="codex" models={["gpt-6-luna"]} />);
-    expect(html).toContain("gpt-6-luna");
-    expect(html).toContain("Choose a model");
-    expect(html).toContain("incur a charge");
-    expect(html).toMatch(/<button[^>]+disabled[^>]*>Test selected model/);
+  test("a program is asked for the limits of its account, not for an answer of each model", () => {
+    const html = renderToStaticMarkup(<AccountLimits provider="codex" />);
+    expect(html).toContain("5-hour and weekly limits");
+    expect(html).toContain("no model is used");
+    expect(html).not.toContain("Test selected model");
   });
 
   test("program catalogs refresh separately from server model lists", () => {

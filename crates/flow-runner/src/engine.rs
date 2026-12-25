@@ -1,16 +1,29 @@
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::mpsc::UnboundedSender;
+use tokio::task::JoinHandle;
 
-use crate::claude::{build_args, may_have_helpers, ClaudeRequest};
+use crate::claude::{build_args, may_have_helpers, ClaudeRequest, Session};
 use crate::events::{parse_line, ClaudeEvent, NodeResult};
 use crate::hooked;
+
+/// Programs that have answered and are still ending, by their conversation.
+static ENDING: Mutex<BTreeMap<String, JoinHandle<()>>> = Mutex::new(BTreeMap::new());
+
+fn ending() -> MutexGuard<'static, BTreeMap<String, JoinHandle<()>>> {
+    ENDING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// How long such a program may take to end.
+const ENDS: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// How much of stderr an error message keeps.
 pub(crate) const STDERR_TAIL: usize = 2000;
@@ -178,6 +191,13 @@ impl Engine for ClaudeCli {
         req: ClaudeRequest,
         events: UnboundedSender<ClaudeEvent>,
     ) -> Result<NodeResult, EngineError> {
+        // What the conversation was is only all written down once its program has ended.
+        if let Session::Resume(id) = &req.session {
+            let before = ending().remove(id);
+            if let Some(before) = before {
+                let _ = before.await;
+            }
+        }
         let mut args = build_args(&req);
         // Server settings can hold keys. They go in a file that is removed as
         // soon as Claude has read it: arguments are visible to every process.
@@ -237,6 +257,8 @@ impl Engine for ClaudeCli {
         };
 
         let limit = req.timeout;
+        let soon = req.soon;
+        let session = req.session;
         // A prompt starting with `/` would be run as a Claude Code command.
         let prompt = if req.prompt.trim_start().starts_with('/') {
             format!("Task:\n{}", req.prompt)
@@ -249,13 +271,19 @@ impl Engine for ClaudeCli {
             // If claude exits early, the missing result explains it better.
             let _ = stdin.write_all(prompt.as_bytes()).await;
         };
+        let mut reader = BufReader::new(stdout);
         let read = async {
-            let mut reader = BufReader::new(stdout);
             let mut line = Vec::new();
             let mut result = None;
             while reader.read_until(b'\n', &mut line).await? > 0 {
                 match parse_line(&String::from_utf8_lossy(&line)) {
-                    Some(ClaudeEvent::Done(done)) => result = Some(done),
+                    Some(ClaudeEvent::Done(done)) => {
+                        let over = soon && !done.is_error;
+                        result = Some(done);
+                        if over {
+                            break;
+                        }
+                    }
                     // Nobody listening is not a reason to stop the run.
                     Some(event) => {
                         if matches!(event, ClaudeEvent::Init { .. }) {
@@ -269,14 +297,15 @@ impl Engine for ClaudeCli {
             }
             Ok::<_, std::io::Error>(result)
         };
-        let errors = async {
+        // Read beside it, so that a program that is let go can still write there.
+        let errors = tokio::spawn(async move {
             let mut bytes = Vec::new();
-            stderr.read_to_end(&mut bytes).await?;
-            Ok::<_, std::io::Error>(bytes)
-        };
+            let _ = stderr.read_to_end(&mut bytes).await;
+            bytes
+        });
 
-        let work = async { tokio::join!(write, read, errors) };
-        let ((), result, errors) = match limit {
+        let work = async { tokio::join!(write, read).1 };
+        let result = match limit {
             Some(limit) => match tokio::time::timeout(limit, work).await {
                 Ok(done) => done,
                 Err(_) => {
@@ -285,13 +314,31 @@ impl Engine for ClaudeCli {
                 }
             },
             None => work.await,
-        };
+        }?;
+        if let Some(result) = result.as_ref().filter(|done| soon && !done.is_error) {
+            let ends = tokio::spawn(async move {
+                let rest = async {
+                    let _ = tokio::io::copy(&mut reader, &mut tokio::io::sink()).await;
+                    let _ = child.wait().await;
+                };
+                if tokio::time::timeout(ENDS, rest).await.is_err() {
+                    let _ = child.kill().await;
+                }
+            });
+            if let Session::New(id) | Session::Resume(id) = session {
+                let mut ending = ending();
+                ending.retain(|_, one| !one.is_finished());
+                ending.insert(id, ends);
+            }
+            return Ok(result.clone());
+        }
         let status = child.wait().await?;
 
-        match result? {
+        match result {
             Some(result) => Ok(result),
             None => {
-                let text = String::from_utf8_lossy(&errors?).trim().to_string();
+                let errors = errors.await.unwrap_or_default();
+                let text = String::from_utf8_lossy(&errors).trim().to_string();
                 let skip = text.chars().count().saturating_sub(STDERR_TAIL);
                 Err(EngineError::NoResult {
                     code: status.code(),
