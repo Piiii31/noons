@@ -3978,8 +3978,9 @@ async fn little(at: &Path) -> tokio::process::Child {
 }
 
 /// `cargo test -p flow-app --test reach a_real_window -- --ignored`. On Windows keys are sent, only
-/// while nobody uses the keyboard and the mouse. On Linux it needs python3-gi and gir1.2-gtk-3.0. On
-/// a Mac it needs Xcode's tools, and the terminal needs the permission to control the computer.
+/// while nobody uses the keyboard and the mouse. On Linux it needs python3-gi, gir1.2-gtk-3.0 and a
+/// window manager. On a Mac it needs Xcode's tools, and the terminal needs the permission to control
+/// the computer.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a small window on this computer and works in it"]
 async fn a_real_window_is_worked_in_and_its_app_hears_of_it() {
