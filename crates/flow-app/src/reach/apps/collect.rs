@@ -144,8 +144,10 @@ pub(super) fn collect(
             sleep(span(STEP));
             continue;
         }
-        // The last time it was scrolled gets its time too.
-        if !moved && waited && now - since >= span(TO_ACT) {
+        // The last time it was scrolled gets its time too, and an app that is slow to read is tried in
+        // every way first.
+        let tried = by_hand && (works || ends || way + 1 >= hands.len());
+        if tried && !moved && waited && now - since >= span(TO_ACT) {
             break Ended::AtEnd;
         }
         // More may have come since that the app does not tell of, so it is tried again.
@@ -1093,6 +1095,29 @@ mod tests {
             };
             let (said, entries) = of(&feed, SOME);
             assert_eq!(which(&entries), Vec::from_iter(0..34), "{low}: {said}");
+        }
+    }
+
+    #[test]
+    fn a_slow_app_is_scrolled_in_every_way_before_its_list_is_at_its_end() {
+        for (slow, hand, places) in [
+            // By the time it is read again, the time a scroll gets is over.
+            (
+                span(TO_ACT) * 4 / 3,
+                Hand::Quiet,
+                (|_| false) as fn(&str) -> bool,
+            ),
+            (span(TO_ACT) / 2, Hand::Mouse, |_| true),
+        ] {
+            let feed = Feed {
+                slow,
+                hand,
+                places,
+                low: true,
+                ..feed(14)
+            };
+            let (said, entries) = of(&feed, SOME);
+            assert_eq!(which(&entries), Vec::from_iter(0..14), "{hand:?}: {said}");
         }
     }
 
