@@ -42,7 +42,7 @@ the top right: File, Edit, View, Run and Help.
 **Closing the window does not end Noon.** Its icon stays beside the clock (on a Mac at the
 top of the screen, on Linux in the panel), and chats and flows go on. Press the icon to
 open the window again (on Linux its menu has **Open Noon**). **Quit Noon** is in the icon's menu
-and under **More**; it asks first when something is not saved. Some Linux desktops show no such icons, as GNOME without an
+and under **More**. A flow you did not save is kept. Some Linux desktops show no such icons, as GNOME without an
 extension: there, closing the window ends Noon.
 
 The **Playground** has the chat at the left, the flow in the middle and the details
@@ -75,7 +75,9 @@ In the app you can:
   and skills, `@` for a file, a mode button (**Ask me first**, **Accept edits**,
   **Plan first**, **Approve for me**, each with a line on what it does; Shift+Tab changes
   it), a gauge of how full the conversation is, and your past conversations for that folder. Claude asks before it
-  changes anything unless you let it edit on its own;
+  changes anything unless you let it edit on its own. Claude Code and Codex stay open for up to ten minutes after an
+  answer, and start again while you type, so that the next answer begins sooner. On Windows the folder they work in
+  cannot be renamed or deleted in that time;
 - choose the model and how hard it thinks with one button in the box: "Haiku 5.5 High".
   Models without levels show their name only;
 - see on the strip above the box what the chat can use: **This computer** says whether
@@ -87,9 +89,14 @@ In the app you can:
   copies its full address;
 - see the model and effort Noon suggests for each step of a new flow, such as
   "Haiku 5.5 · Low effort", before you create it;
-- on Windows, speak instead of typing: the round button with the sound wave opens
-  Windows voice typing. Noon never records; Windows turns your speech into
-  text under your own speech settings;
+- speak instead of typing: press the round button with the sound wave, speak, and press it
+  again. Or hold **Ctrl+Shift+Space** in any app, speak, and let go. The first time Noon asks
+  before it downloads its speech model, about 735 MB. The sound stays in your computer's
+  memory and is never kept or sent; only the words go to the model you use. "Open Steam",
+  "scroll down" or "go back" need no model at all. "Here" and "this" mean the app you were
+  in. The model knows 25 languages of Europe, but not Arabic, Chinese or Japanese. Other
+  keys, reading answers aloud, and deleting the model are under **This computer**, then
+  **Talk to Noon**. On Windows, the button can open Windows voice typing instead;
 - build a flow from ready-made steps (writing or reviewing code, searching the
   web, working with files, working in parallel, asking for your approval), or
   describe what you want, on the empty canvas or through **Create with AI**.
@@ -159,6 +166,10 @@ In the app you can:
 - find the flows you saved or opened under **Flows**, newest first: open one, search
   them, duplicate one (the copy opens unsaved, the original stays as it is), or
   take one off the list (the file stays on disk);
+- come back to a flow you did not save: Noon keeps each one by itself, a second after a
+  change, and lists it at the top of **Flows**, under **Not saved yet**. Open one, press
+  **Save** to give it a file, or delete it. So opening another flow never loses the one
+  before, and the flow that was open when you quit is there again the next time;
 - see on **Skills & tools** what is **Installed**, **Discover** skills on GitHub, and
   put right what the open flow is missing under **Needs setup**;
 - answer a question that wants a picture, a PDF, a file or a folder by dropping it
@@ -185,7 +196,7 @@ that does that job, under the same name, keeps the version before in a `.old`
 folder beside it, and leaves the others alone. When a step needs a skill, a program or
 a connector you do not have, it offers to look, shows you what it found (the
 files, or the commands its setup runs), and adds it only after your yes. The
-first search in a chat asks too, because the search words go to GitHub and the web. It can also set a flow to run on its own: at set times,
+search words go to GitHub and the web. It can also set a flow to run on its own: at set times,
 after another flow ends well (which hands on its result), or when a new file
 arrives in a folder (which hands over the file, while Noon is open). It asks you
 first every time. Such a run cannot stop to ask you anything, and you remove it
@@ -200,8 +211,9 @@ ones.
 
 **Settings** shows one section at a time: Appearance, Other models, Accounts,
 Spending, Notifications, and Advanced and data. The working folder and the models are
-not there: you choose them in the chat, and at the top of the Playground. Its search
-box finds a setting by name and takes you to it. **Help** is a page you can search: how
+not there: you choose them on the box you write in, in a chat and on an empty canvas. The
+model for steps with none of their own is under **Run settings** in the Playground. The search
+box of Settings finds a setting by name and takes you to it. **Help** is a page you can search: how
 to start, answers to "How do I…", the words the app uses and the keys. On the
 Playground, F1 opens a short guide to that screen
 first, with a button on to the full Help. To add another Claude account, type a
@@ -217,8 +229,7 @@ At the bottom of the menu, round logos show what Noon can work with: Claude Code
 first, then a logo for every other company or program that is set up and works.
 A green ring means it works; one that needs you is dimmed with a dashed ring.
 Hover a logo to see them in words, and press it to open **Other models** in Settings.
-Everything can be done from the keyboard. Work that was not saved is offered
-back the next time.
+Everything can be done from the keyboard.
 
 ### Where things moved
 
@@ -249,7 +260,7 @@ After v0.7 these pages left Settings:
 
 | Before | Now |
 |---|---|
-| **Folders and defaults** | The folder and the model: in the chat, and at the top of the Playground. That model is for every step without one of its own, also on a schedule |
+| **Folders and defaults** | The folder and the model: on the box you write in, in a chat and on an empty canvas. The model for every step without one of its own, also on a schedule: **Run settings** in the Playground |
 | Which models steps may use, weighing big jobs, how many weigh them | Noon decides for each job. With **Developer mode** on, the three are under **Advanced and data** |
 | **GitHub** | Gone. A token that Noon had saved is deleted |
 | **Web and apps** | Noon's installer brings what it needs. The sites you signed in to are under **Accounts** |
@@ -302,9 +313,13 @@ Noon asks each program and each provider which models it has: at the start, afte
 
 ### Model checks
 
-When Noon chooses models automatically, it screens the connected catalog and checks candidates before using them. Recent successful checks are shared for five minutes. These tests can use account quota. Codex can also report exhausted usage windows. Other providers may only report that a request has been refused.
+When Noon chooses models by itself, it checks them before it uses them. A good answer counts for five minutes.
 
-Each step of a proposed flow takes one line: its card, its model, the effort, and "Tested" when the model answered a check. What still waits for you, such as a skill to install or a model to test, stands under that line. Use **Test this model** to approve a check that could cost money or retry a failed check. You can also request an alternative. A daily limit on OpenRouter free routes pauses other free routes as well.
+- **Claude Code and Codex** are asked how much of the 5-hour and the weekly limit is used. No model is called, so it costs nothing, and one answer counts for all models of that account. When a limit is used up, Noon leaves the account alone until it opens again, and says when. You see both numbers on **Settings > Other models**, on the card of Claude Code and of Codex. Noon asks as the program itself does; an older one that cannot say counts as ready.
+- **Gemini CLI, Antigravity CLI and Hermes Agent** cannot be asked. They count as ready when they are installed and signed in. When one reports a limit, Noon remembers it.
+- **Companies with an API key, and models on your computer,** get a small test message for each model, which can cost a little.
+
+Each step of a proposed flow takes one line: its card, its model, the effort, and "Ready" or "Tested" when the check went well. What still waits for you, such as a skill to install or a model to test, stands under that line. Use **Test this model** to approve a check that could cost money or retry a failed check. You can also request an alternative. A daily limit on OpenRouter free routes pauses other free routes as well.
 
 ### Review a proposed flow
 
@@ -409,12 +424,12 @@ again in Rust here; nothing of its code is used.)
 
 The chat works with any of these models too. Pick one from the
 model button under the box, which opens the window every model is chosen in. A
-model Noon runs itself reads and searches the folder by itself, asks you
-before it changes a file, runs a command or opens a page, keeps a list of its own
+model Noon runs itself reads the folder and the web by itself, asks you
+before it changes a file or runs a command, keeps a list of its own
 steps, can hand a wide search to a helper that only looks, and can load your skills
 when a job needs one. Gemini CLI and Codex CLI are only let to read by
 themselves, since they cannot ask you from there. To write a file, run a command or
-work with your flows they ask Noon in words, and Noon does it under the same rules as
+work with your flows they ask Noon, and Noon does it under the same rules as
 for any model. Remote Control stays with Claude.
 
 **A job with several parts is planned as flows first.** Ask for a site with a few
@@ -489,8 +504,8 @@ beside a model keeps it under **Favorites**.
 A name such as "Opus 5.6" can be there twice: one is always the newest Opus, the other
 stays on that version. The line beside each says which.
 
-The model that reads skills for your steps stands at the top of that window, in the chat
-and in the Playground, under **Reads skills**. You can also choose it on Skills & tools, under
+The model that reads skills for your steps stands at the top of that window when you open it
+from the box you write in, under **Reads skills**. You can also choose it on Skills & tools, under
 **Discover**, and on the skill card in the chat.
 
 **What a model reads and writes** is said under its name, such as "Reads text and
@@ -520,7 +535,7 @@ window or written to a log. A key in an environment variable (`OPENAI_API_KEY`,
 `MISTRAL_API_KEY`) is used when none is saved. A server that needs a key is only
 reached over `https`, except on your own computer.
 
-Not yet tried for real: runs with Gemini CLI, Codex CLI, Antigravity CLI and Hermes Agent (written
+Not yet tried for real: runs with Gemini CLI, Antigravity CLI and Hermes Agent (written
 from their documentation and tested against stand-in programs), the updates of the last two (those of
 Claude Code, Codex and Gemini CLI were tried on Windows), the first installs (only on
 Windows, and never run for real in tests), any provider's live service except OpenRouter's
@@ -544,44 +559,62 @@ you built without the installer downloads the same files instead, about 125 MB o
   clicks and types with. It is on your computer already; Noon adds what drives it. That
   needs Node.js, so on a computer without it Noon uses a copy of its own.
 
-Obscura and Freefall (see below) are made by others and are not signed. Noon uses one fixed
-version of each and checks it first, but an antivirus may still ask you about them. Their
-licenses are in the folder `tools` beside Noon.
+Obscura is made by others and is not signed. Noon uses one fixed version of it and checks it
+first, but an antivirus may still ask you about it. The licenses of what the installer brings are
+in the folder `tools` beside Noon.
 
 Neither uses your own browser or its sign-ins, and neither opens addresses on your
-computer or home network, except a site of your own that you allow (see below). A search goes through Obscura to the free service
-`api.keenable.ai`, and a chat tells you so before it sends your search words.
+computer or home network, except a site of your own (see below). A search goes through Obscura to the free service
+`api.keenable.ai`, which gets your search words.
 
-**In a chat**, ask your question. Noon asks once whether the model may read public
-pages. It asks again only for an address that you did not type and that no page or search
-showed, since a page could make a model send something out through a link. Under the
-answer, **Sources** says which addresses were opened and when, which a search only listed,
-and which nobody opened. "Opened" means that Noon read the page and kept a copy, not that
-the page is right.
+**In a chat**, ask your question. Noon runs up to four searches and reads up to 14 public pages, all at
+the same time and without asking you, and gives the model only the parts that fit the question. That is
+the same for every model.
+
+- A number in the answer, such as **[2]**, belongs to a page. The site stands beside it, and a press
+  copies the address.
+- **Sources** under the answer says which addresses were opened and when, which a search only listed,
+  and which nobody opened. "Opened" means that Noon read the page and kept a copy, not that the page
+  is right.
+- **Checked: 14 of 14 numbers, dates and names stand in the 8 pages Noon read** is no model's word:
+  Noon compares the answer with its copies. **Not there** lists what it did not find. That may be
+  worked out, translated or from the model's memory, so look there first. A page can be wrong too, and
+  the line does not say that a number belongs to the right thing. It is left out when the answer also
+  rests on a file, an app or a page where you are signed in.
 
 **On a website**, a model can also open a page, press buttons, type, choose from a list and
 go back:
 
 > On example.com/contact, fill in my name and choose "Sales". Do not send it.
 
-- Noon asks once for each site, and once for each button it does not know to be harmless.
-  To send, buy, pay, publish, upload, delete or install something it asks every time, also
-  with **Approve for me**. It takes the name of the button from the page, not from what the
-  model says.
+- Opening, pressing, typing and choosing go ahead at once. Before it sends, buys, pays,
+  publishes, uploads, deletes or installs something, or signs in, it asks you every time, also
+  with **Approve for me**.
+- Ask for all of a list, such as search results or comments, and Noon goes down the page to its end
+  by itself. The model gets each entry once: 100, or up to 300 when you ask for more.
+- After a press Noon looks whether the page says something else. When nothing has changed, or
+  something lies over the button, the model is told so.
+- A whole form or search can be done in one go: see **A whole job** below.
+- It finds these by the words on the button, which it takes from the page, not from what the
+  model says. It knows them in about 25 languages. In another language it can miss one, so watch
+  it there. A button without a name is asked about too.
+- The text of a page can try to steer a model, for example to open an address with what it has
+  read in it. Noon does not ask about that. Do not give a chat your secrets when it is to
+  read pages you do not trust.
 - Noon types no passwords, card numbers or codes. When a site needs a sign-in, it opens a
   window for you: sign in, tick "Keep me signed in" if the site offers it, and close the
   window (on a Mac, press Cmd+Q in it). Noon is not connected to that window. The sign-in is kept for that site and that
-  folder, apart from your own browser, and a chat asks before it uses it. Settings, under
+  folder, apart from your own browser, and chats and flows in that folder use it again. Settings, under
   **Accounts**, lists these sign-ins, each with **Forget**.
-- A site of your own on this computer, such as `localhost:3000`, can be opened after a
-  question of its own. The yes is for that address and nothing else on your computer.
+- A site of your own on this computer, such as `localhost:3000`, opens by its address. Nothing
+  else on your computer does, and no page can lead there.
 - **This computer** above the message box has **What this chat may do…**: every yes that
   still holds, each with **Take back**. **Stop** ends the browser at once.
 - It cannot upload files, and what a page wants to download is not kept.
-- In a flow, a step that may open pages can do the same, and asks during the run. When
-  nobody is there, as in a scheduled run, the answer is no.
+- In a flow, a step that may open pages can do the same, and what is asked comes up during the
+  run. When nobody is there, as in a scheduled run, the answer is no.
 
-**In a flow**, add the card **Research the web**, or turn on **Open full pages** for the
+**In a flow**, add the card **Research the web**, or turn on **Use websites** for the
 steps. A flow file says `Browse`, or `Browse(example.com)` for one site. The sources are
 shown with the result of the run. Copies of pages stay on your computer: a flow you share
 carries what it may open, never what it read. Whoever opens it is told what to install.
@@ -589,40 +622,121 @@ carries what it may open, never what it read. Whoever opens it is told what to i
 **In an app on your computer**, any model can read a window as text, press its buttons, choose
 from its lists and type in it, also a model that cannot see pictures. This part, with your own
 browser, works on Windows and Linux. On a Mac it is new. There is nothing to install or to turn
-on, and Noon asks you for each app. To switch it off for a chat, press **This computer** above the
+on. What a window shows goes to the company whose model you use. To switch it off for a chat, press **This computer** above the
 message box, then **Apps on this computer**. The same chat or step can read
 a page and put what it found into an app:
 
 > Read the price on example.com/keyboard and type it into Notepad.
 
-- Noon asks twice for each app: once to read it, and it says which company's model gets the
-  words, and once to use it. It also asks before it opens an app.
-- It asks before it presses a button it does not know to be harmless. To send, buy, pay,
-  publish, delete or install something, or to replace a longer text, it asks every time, and
-  shows you what is filled in. In a run nobody watches, the answer is no.
+- Opening an app, reading it, pressing and typing go ahead at once. Before it sends, buys, pays,
+  publishes, deletes or installs something, signs in, or replaces a longer text, it asks you every
+  time, and shows you what is filled in. In a run nobody watches, the answer is no.
 - It types no passwords, card numbers or codes, and does not show them to the model.
 - Password managers, banking apps, terminals, file managers, the settings of your computer and
   Noon itself are left alone.
-- Your own browser works too: "Open my Chrome and open youtube.com". Noon asks about each site
-  there. It sees only the page in front, not your other tabs or the address bar, and leaves
-  sites alone that may hold passwords or money. Keep a part of the browser's window free: a
-  browser stops a page that nobody can see.
+- Your own browser works too: "Open my Chrome and open youtube.com". You are signed in there, so
+  Noon sees what you see on a page. It sees only the page in front, not your other tabs or the address bar, and leaves
+  sites alone that may hold passwords or money. A browser stops a page that nobody can see, so when
+  other windows hide all of it, Noon brings it to the front. Keep a part of it free, and it stays
+  where it is.
 - It finds a button by what it is, not by its place on the screen, and looks at the window
   again before each press. When something has changed there, it presses nothing.
+- After a click Noon looks whether it did something, and tries another way when it did not. What
+  sends, pays, deletes or signs in it presses once for each yes of yours. When no way helps, it says so.
+- It scrolls, or goes to the end of a list by itself and gives the model each entry once: "Which
+  restaurants on the Google Maps page in my Chrome have more than 4.5 stars?"
 - While it works, the sides of the screen light up, a cursor marked **Noon** goes to what it
   uses, and a small card says which app it is in. Press **Stop** on the card or in Noon to end
   it at once.
-- Your mouse does not move. On Windows some apps take text only from the keyboard: Noon then
-  brings their window to the front, once you are not typing. When Noon's own window lies over the
-  app, it steps aside.
+- Your mouse stays yours. Only when a quiet click did nothing does Noon take it: it waits until
+  your hands rest, brings the window to the front, clicks and puts the mouse back, in about a tenth
+  of a second. It stops when you move the mouse. Menus that open only under the mouse, and dragging,
+  need it too. To keep the mouse and what is in front to yourself, press **This computer**, then
+  **My mouse**.
+- On Windows some apps take text only from the keyboard, and so do the
+  dates and some lists on a web page: Noon then brings their window to the front, once you are not
+  typing. When Noon's own window lies over the app, it steps aside.
 - A flow names each app: `Desktop(notepad)` in the file, or **Add app** in the flow's settings.
   With `Desktop(chrome)` its steps can open pages in your Chrome.
-- It cannot read apps that draw everything themselves, such as games, or apps that run as
-  administrator. On Windows it was tried with Google Chrome, the classic Notepad and small test
-  apps, not yet with Office or with apps from the Store.
+- It cannot read apps that run as administrator, or apps that draw everything themselves. For the
+  second kind there is another way on Windows, see below. On Windows it was tried with Google
+  Chrome, the classic Notepad and small test apps, not yet with Office or with apps from the Store.
 
-**On Linux** Noon uses the accessibility service, as screen readers do, and turns it on the first
-time you let it use an app. Some things are different there:
+**A whole job** can have many steps, in several apps and pages. Say all of it in one message:
+
+> Read the price on example.com/keyboard, open Notepad, type it there and save it.
+
+- The model writes all steps down at once, and Noon does them one after the other. That is much
+  faster than a model that thinks about every click.
+- Noon waits by itself until a page, a window or a button is there. It also waits while something is
+  still being worked on, such as an answer that an AI on a page is writing.
+- When something is not as the model thought, Noon stops there and shows the model what it sees.
+- What asks you each time asks you at its step. The rest of the job waits for your answer.
+
+**An app that draws everything itself**, as many games do, tells Noon nothing about its buttons. On
+Windows Noon reads the words in the picture of the window and clicks on them. That happens on your
+computer, in the languages that Windows has there, and works with any model, also one that cannot
+see pictures. A letter can be read wrong. What has no words, such as a drawn symbol, needs a model
+that can see pictures: it looks, does a few things and looks again, until the job is done. On Linux
+and on a Mac Noon cannot work in such an app yet.
+
+> In Inkboard, write "Milk, bread, eggs" on the board and save it.
+
+- The job ends at the latest after 20 looks or ten minutes, and at once when you press **Stop**. At a
+  step you are asked about each time, it stops and the chat asks you.
+- Boxes for passwords, card numbers and codes are black in the picture, and of your own browser it
+  shows only the page. The picture goes to the company whose model you use, as the text does. On a
+  Mac you allow pictures first: **This computer**, then **What apps look like**. On Linux there are none.
+- What is at a place in the picture Noon knows only from the model there, so stay near when it
+  matters. It never clicks by a place in a browser.
+- What the model costs in such a job is not counted in the limit of a chat or a run.
+- How the model works there comes from [Freefall](https://github.com/walidboulanouar/freefall), a
+  free program made by others. Noon has its own version of these parts and does not need that program.
+
+**Notes for an app.** Tell the chat how you want things done in an app from now on:
+
+> In Mail, always sign with Best, Sam.
+
+Noon asks you once, keeps the note on your computer, and follows it only in that app, in all chats
+and flows. A note allows nothing that is asked about each time. **This computer**, then **Notes for
+apps…** lists them, each with **Delete**.
+
+**Jobs Noon remembers.** When something you asked for in an app or on a page worked, Noon keeps the
+steps under your words:
+
+> Open Steam and search for Portal in the library.
+
+- **The same words again**, or with one name changed, such as another game: Noon does the steps at
+  once. The first time a model still looks at the end. After it worked twice, no model is needed,
+  and it costs nothing. When you ask a question, a model always answers.
+- **Other words for the same job:** the model gets the steps that worked and changes what differs.
+- **A button is gone or has another name:** Noon stops there, a model goes on, and the job is put
+  right.
+- **It asks as always** before it sends, pays, deletes or signs in. Noon types no passwords, so none
+  are kept.
+- **Stop** while Noon does such a job makes it forget the job. So does a new note for the app.
+
+Name the app or the site in your message, or nothing is remembered. The list stays on your
+computer: **This computer**, then **Jobs Noon remembers…** shows each job with its steps and
+**Delete**. A job you gave to a model on your own computer is told to no other model.
+
+**Noon can show you how**, when you want to do it yourself:
+
+> Show me how to put a table into my letter in Word.
+
+- It marks on your screen what you use next, with a few words beside it. You do it, and Noon marks
+  the next step, also in the menus and windows that open. When you pressed something else, it sees
+  that and shows you the way back.
+- It presses and types nothing in apps until your next message.
+- The marks go along when you move the window. They go away once you did what they say, when you
+  write a message, when you press **Clear** on the small card, and after five minutes.
+- Any model can do this, also with **Plan first**.
+- It can mark only what it can read, so nothing in apps that draw everything themselves. With
+  Wayland it tells you the steps in words. On Linux it cannot bring the app to the front for you: do
+  that yourself when another window lies over it. On a Mac this was not tried yet.
+
+**On Linux** Noon uses the accessibility service, as screen readers do. The first time it uses an
+app it asks you, once, whether it may turn that on. Some things are different there:
 
 - Close Chrome and open it again once after that, so that Noon can read its pages.
 - In Chrome, and in apps made with it such as VS Code, only you can type. Noon reads them, presses
@@ -631,7 +745,8 @@ time you let it use an app. Some things are different there:
   never uses your keyboard.
 - Some lists, check boxes and menus open only with your keyboard, mostly in newer GNOME apps. Noon
   leaves them closed, and the model asks you to choose there.
-- With Wayland no program is told where the things of another one are, so there is a light and a
+- With Wayland no program may move the mouse, so Noon does without it there, and scrolls only what
+  the app itself lets it scroll. Nor is a program told where the things of another one are, so there is a light and a
   card, but no cursor. A new window or a question that an app opens there takes your keyboard.
   GNOME stops that after `gsettings set org.gnome.desktop.wm.preferences focus-new-windows strict`.
 - On a screen at 125 or 150 % an older GNOME, such as the one of Ubuntu 24.04, shows Noon a little
@@ -644,6 +759,8 @@ computer** above the message box says so, and a press on that line opens the rig
 Mac's settings: turn on Noon there.
 Some things are different on a Mac:
 
+- Clicks with your mouse, scrolling and going to the end of a list are new there, and nobody has
+  tried them on a Mac yet.
 - An app that is behind switches off many entries of its menus. For those, and for keys such as
   Tab, Noon brings the app to the front, once you are not typing.
 - Noon presses a shortcut with a letter or a digit only when it stands in one of the app's menus.
@@ -654,23 +771,6 @@ Some things are different on a Mac:
   apps there. When one is missing, Noon says which. This was not tried yet.
 - It was tried on a test Mac with macOS 26, in TextEdit and Calculator, and it read Notes, Reminders
   and Calendar. It was not tried with Safari, Chrome or Firefox.
-
-**Freefall** is a second way, on Windows only, for apps that Noon cannot read. It looks at
-pictures of the window, so it needs a model that can see them.
-[Freefall](https://github.com/walidboulanouar/freefall) is a free program made by others, and a
-preview. Noon's installer brings one fixed version of it, and Noon keeps it in its own folder, so
-you do not see it among the programs of Windows. A model uses it when Noon's own way does
-not work, or when you ask for it.
-
-- The app has to be open already. Freefall adds text to a box. It cannot clear or replace text
-  that is there.
-- In your own browser Freefall only looks, and Noon presses and types itself, so your keyboard
-  stays yours. The pictures show the whole window, with the names of your tabs.
-- Noon says which company's model is sent the pictures. With a model on this computer they
-  stay here.
-- The line round the app is Windows' own, and says that its window is being looked at. Pressing
-  **Esc** twice ends it too.
-- What the model costs inside Freefall is not counted in the limit of a chat or a run.
 
 ## Pictures, sound and files
 
@@ -853,6 +953,7 @@ Left out, a step is in safe mode: it uses only what the flow allows.
 | Type | What it does |
 |---|---|
 | `agent` | One Claude Code run with its own model, skills and MCP servers |
+| `do` | Noon itself opens, reads, searches, collects, presses and types, by the lines in `steps`. No model, no cost |
 | `split` | Hands the same task to several steps (`mode: same`), or writes a different assignment for each (`mode: divide`) |
 | `debate` | Participants take turns, each in its own conversation, until a judge finds they agree or `max_rounds` is reached |
 | `merge` | Turns several results into one: `combine`, `pick_best` or `vote` |
@@ -877,6 +978,27 @@ its own:
     edges:
       - find -> sum
 ```
+
+A `do` step has one line for each thing to do:
+
+```yaml
+permissions: [Browse]          # Desktop(name) for each app it works in
+...
+- id: look
+  type: do
+  steps:
+    - 'search "used bikes in {{inputs.city}}"'
+    - 'open https://shop.example/bikes'
+    - collect
+  on_fail: { retry: 1, model: haiku }
+```
+
+What its lines read is its result, up to 40,000 letters. Lines are checked when
+the flow is saved. A value from the flow fills a place in a line and can never
+become a line of its own. When a page or an app has changed, the step fails, or
+the model in `on_fail` does the job. Before it sends, buys, pays, publishes,
+deletes or signs in, it asks you, as a chat does, so a run with nobody there
+stops at that line. The app lists what a line can say under the step's box.
 
 Inside a loop, `{{loop-id.output}}` is the previous round's result and
 `{{loop-id.feedback}}` is what the judge asked to improve.
@@ -973,6 +1095,17 @@ short system prompt, and gets only the tools and skills the flow asks for. A
 step with no tools starts at under 1,000 input tokens. The same request in a
 heavily customised Claude Code took about 74,000.
 See [the measurements](spikes.md).
+
+What needs no thinking needs no model: a `do` step reads a page or a list for
+nothing.
+
+**Make it better**, under **Run settings** over the canvas, finds the steps a smaller model could
+do. It takes your last good runs, at most three, gives your small model what each
+step was given, and lets the step's own model compare the two answers. It says
+first what that costs at most, and offers a change only where the smaller model was
+as good each time and cheaper. The flow itself is not run. Steps that used tools,
+skills or connectors are left alone, because trying them would do their work again.
+Three runs are few: look at the next results after you took a change.
 
 ## Safety
 

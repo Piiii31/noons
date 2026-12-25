@@ -76,8 +76,8 @@ npm run tauri build     # or make installers, in target/release/bundle
 Without an installer, Noon downloads its tools for web pages and apps when it first starts
 (about 125 MB on Windows).
 
-On Linux, Tauri also needs `libwebkit2gtk-4.1-dev`, `libappindicator3-dev`,
-`librsvg2-dev` and `patchelf`.
+On Linux, Tauri also needs `libwebkit2gtk-4.1-dev`, `libasound2-dev`,
+`libappindicator3-dev`, `librsvg2-dev` and `patchelf`.
 
 Noon was called FlowAgent before v0.3. The `flowagent` command and the
 `~/FlowAgent` folder keep that name, so nothing you saved is lost.
@@ -112,6 +112,10 @@ what needs you. Press F1 for a short guide to the screen you are on.
   helpers.
 - **Do it once, keep it as a flow.** When a chat has done a job you may want again,
   Noon offers to make a flow of it.
+- **Steps that cost nothing.** Opening a page, reading a list or pressing buttons needs
+  no model: Noon does it itself, the same way each time.
+- **Make it better.** Noon tries a smaller model on your last good runs and shows
+  where it was as good, and how much cheaper.
 - **Visual flows.** Join steps on a canvas yourself, or let an AI plan them.
 - **One file per flow.** Plain markdown: easy to read, review and share. Every
   flow you save or open is listed under **Flows**.
@@ -170,17 +174,33 @@ what needs you. Press F1 for a short guide to the screen you are on.
 ## Reading the web and working in your apps
 
 Any model can do this, free and local ones too. There is nothing to set up: the
-installer brings the tools, and Noon asks before a chat uses a site or an app.
+installer brings the tools. Noon asks you only before something is sent, paid, deleted
+or signed in, and then every time.
 
 > Read the price on example.com/keyboard and type it into Notepad.
 
-- **Read web pages**, also those that a script builds. The answer says which pages
-  were opened.
+- **Read web pages**, also those that a script builds. Noon searches and reads
+  up to 14 pages at once, for any model.
+- **Answers you can check.** Noon compares the numbers, dates and names of an answer with
+  the pages it read, and says below it what it did not find there.
 - **Use a website:** press, type and choose. Noon types no passwords: you sign in
   yourself, in a window of its own.
+- **Get the whole list.** Noon goes to the end of search results, videos or comments by
+  itself and gives the model each entry once.
 - **Work in your apps** in the background, while you use your mouse for something
   else. Noon finds a button by its name, so the model does not need to see pictures.
-- **Use the Chrome you have open**, with your sign-ins, after a yes for each site.
+- **Clicks that work.** Noon looks whether a click did something. If not, it tries another
+  way, and your mouse for a moment as the last one. One switch keeps your mouse to yourself.
+- **Give it a whole job.** The model writes all steps down at once, and Noon does them one
+  after the other, in apps and on websites. The model thinks again only when something is
+  different.
+- **The second time is faster.** Noon keeps the steps of a job that worked. Ask again in the
+  same words and it does them at once, soon without a model and for nothing.
+- **Say once how you want it:** "In Mail, always sign with Best, Sam." Noon keeps the note
+  and follows it in that app only.
+- **Let it show you how:** "Show me how to put a table into my letter in Word." Noon marks
+  on your screen what to press, step by step, and you do it.
+- **Use the Chrome you have open**, with your sign-ins.
 
 ![Noon writes a shopping list in a text editor on Linux while somebody types in the window in front. The sides of the screen light up, a cursor marked Noon shows where it works, and a card has a Stop button](docs/images/apps.png)
 
@@ -188,8 +208,12 @@ installer brings the tools, and Noon asks before a chat uses a site or an app.
 |---|---|---|---|
 | Read the web and use websites | Yes | Yes | Yes |
 | Work in your apps | Yes | Yes | New, after you allow it |
+| Work in apps that Noon cannot read, from a picture of them | Yes, with a model that sees pictures | No | No |
 | Work in your own browser | Yes | Yes | Not tried yet |
+| Go to the end of a list in an app | Yes | Yes. With Wayland only in some apps | Not tried yet |
+| Take your mouse for a moment when a quiet click did nothing | Yes | Yes. Not with Wayland | Not tried yet |
 | Light, cursor and card on the screen | Yes | Yes. No cursor on Wayland | Yes |
+| Show you how, with marks on the screen | Yes | Yes. In words on Wayland | Not tried yet |
 
 The [guide](docs/GUIDE.md#reading-the-web-and-working-in-apps) says what it asks, what
 it never does, and which apps it was tried with.
@@ -205,15 +229,14 @@ after your yes.
 | **[Obscura](https://github.com/h4ckf0r0day/obscura)** | A small browser with no window. Reads full web pages |
 | **Microsoft Edge** or **Google Chrome** | Presses and types on websites. Noon starts one of its own, apart from the browser you use |
 | **Your own Chrome or Edge** | Works on a page you have open, with your sign-ins |
-| **Apps on your computer** | Reads a window as text, presses its buttons and types |
-| **[Freefall](https://github.com/walidboulanouar/freefall)** (preview, Windows) | A second way into apps, from pictures of the window |
-| **Web search** | Claude, Gemini and Codex search on their own. Every other model searches through Obscura |
+| **Apps on your computer** | Reads a window as text, presses its buttons and types. Does whole jobs of several steps there |
+| **Web search** | In a chat, Noon searches for every model and reads up to 14 pages at once. In a flow, Claude, Gemini and Codex can also search on their own |
 | **Connectors** (MCP servers) | GitHub, Linear, Stripe, Sentry, Context7 and a separate browser are ready to add. Any other one works too |
 | **Skills** | Found on GitHub from inside Noon. You can read every file before you install one |
 | **Programs from GitHub** | A flow can name a public program for a job. You see it and its setup first, and nothing downloads until you say |
 | **Other flows** | A whole flow can be one step of another |
 | **Token saver** | Microsoft's [TokenEconomizer](https://github.com/microsoft/TokenEconomizer) makes long tool results shorter. Off until you turn it on |
-| **Voice** | Speak instead of typing, on Windows |
+| **Voice** | Hold Ctrl+Shift+Space in any app and speak. Your voice stays on your computer. Needs a speech model, about 735 MB, which Noon gets only when you say so |
 
 ## Any model
 
@@ -230,9 +253,9 @@ after your yes.
 
 ![The window a model is chosen in, with OpenRouter models, their prices and what each can read](docs/images/models.png)
 
-> Claude is the best tried, and free models on OpenRouter were tried for real. The
-> others are written from their documentation and tested against stand-in programs
-> and a fake server, not real installs, so please
+> Claude is the best tried. Codex and free models on OpenRouter were tried for real
+> too. The others are written from their documentation and tested against stand-in
+> programs and a fake server, not real installs, so please
 > [open an issue](https://github.com/Piiii31/noons/issues) if one does not behave.
 
 ## How it works
@@ -276,7 +299,7 @@ Ideas we would like help with. None is promised.
   macOS 27.3. So far it only ran on a test Mac.
 - Using it on macOS and Linux. The installers are built there, but we have not
   heard from anybody who tried them.
-- Trying Gemini CLI, Codex CLI, Antigravity CLI, Hermes Agent and local servers for real,
+- Trying Gemini CLI, Antigravity CLI, Hermes Agent and local servers for real,
   and fixing what that shows.
 - More example flows.
 
@@ -299,6 +322,7 @@ Where the code is:
 | `crates/flow-runner` | Runs a flow on Claude Code, Gemini CLI or Codex CLI |
 | `crates/flow-agent` | Turns an API key or a local model into an agent that can use your computer |
 | `crates/flow-app` | History, schedules, drafting, and the hands for websites and apps |
+| `crates/flow-hands` | The short lines a model writes to work in an app, taken from [Freefall](https://github.com/walidboulanouar/freefall) |
 | `crates/skill-hub` | Finds and installs skills |
 | `crates/flowagent-cli` | The `flowagent` command |
 | `examples/` | Flows to learn from |
